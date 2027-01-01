@@ -1918,6 +1918,8 @@ mod tests {
         let CliParse::Help = parse_export_cli_args(&s(&["--help"])).unwrap() else {
             panic!("expected help");
         };
+        let custom_out = std::env::temp_dir().join("maple-custom-out");
+        let custom_out_str = custom_out.to_string_lossy().into_owned();
         let CliParse::Run(opts) = parse_export_cli_args(&s(&[
             "pneuma",
             "--bitrate",
@@ -1929,7 +1931,7 @@ mod tests {
             "--no-tabs",
             "--no-zip",
             "--out",
-            "/tmp/custom-out",
+            &custom_out_str,
         ]))
         .unwrap() else {
             panic!("expected parsed options");
@@ -1940,7 +1942,7 @@ mod tests {
         assert_eq!(opts.instruments, Some(s(&["bass", "drums"])));
         assert!(!opts.include_tabs);
         assert!(!opts.zip);
-        assert_eq!(opts.out, Some(PathBuf::from("/tmp/custom-out")));
+        assert_eq!(opts.out, Some(custom_out));
 
         assert!(parse_export_cli_args(&s(&[])).is_err());
         assert!(parse_export_cli_args(&s(&["Bad_Slug"])).is_err());
@@ -1948,12 +1950,13 @@ mod tests {
         assert!(parse_export_cli_args(&s(&["pneuma", "--instruments", ""])).is_err());
         assert!(parse_export_cli_args(&s(&["pneuma", "--instruments="])).is_err());
 
-        let CliParse::Run(imp) =
-            parse_import_cli_args(&s(&["/tmp/pneuma.zip", "--force"])).unwrap()
+        let zip_path = std::env::temp_dir().join("maple-pneuma.zip");
+        let zip_path_str = zip_path.to_string_lossy().into_owned();
+        let CliParse::Run(imp) = parse_import_cli_args(&s(&[&zip_path_str, "--force"])).unwrap()
         else {
             panic!("expected import opts");
         };
-        assert_eq!(imp.source, PathBuf::from("/tmp/pneuma.zip"));
+        assert_eq!(imp.source, zip_path);
         assert!(imp.force);
         assert!(parse_import_cli_args(&s(&[])).is_err());
     }

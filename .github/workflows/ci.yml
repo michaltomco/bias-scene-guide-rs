@@ -23,8 +23,23 @@ jobs:
             python3-soundfile \
             shellcheck \
             xvfb
+      - name: Install actionlint
+        run: |
+          ACTIONLINT_VERSION="1.7.12"
+          BASE_URL="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          ARCHIVE="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          CHECKSUMS="actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${TMPDIR}/${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          (cd "$TMPDIR" && sha256sum --ignore-missing --check "$CHECKSUMS")
+          tar -xzf "${TMPDIR}/${ARCHIVE}" -C "$TMPDIR" actionlint
+          sudo install -m 0755 "${TMPDIR}/actionlint" /usr/local/bin/actionlint
       - name: Lint shell scripts
         run: ./scripts/check --shellcheck
+      - name: Lint GitHub Actions workflows
+        run: ./scripts/check --actionlint
       - uses: astral-sh/setup-uv@v5
       - name: Lint Python scripts
         run: |

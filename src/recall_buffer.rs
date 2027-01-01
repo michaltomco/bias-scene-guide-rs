@@ -1478,12 +1478,12 @@ mod tests {
         let p3 = resolve_export_path(&dir, "Cool Riff", "fb", RecallExportFormat::Flac);
         assert_eq!(p3.file_name().unwrap(), "cool-riff-3.flac");
 
-        let home = Path::new("/home/tester");
-        let def = Path::new("/home/tester/Documents/BIAS-FX2/recalls");
-        assert_eq!(expand_export_dir("", home, def), def);
+        let home = std::env::temp_dir().join("maple_tester");
+        let def = home.join("Documents").join("BIAS-FX2").join("recalls");
+        assert_eq!(expand_export_dir("", &home, &def), def);
         assert_eq!(
-            expand_export_dir("~/music/riffs", home, def),
-            PathBuf::from("/home/tester/music/riffs")
+            expand_export_dir("~/music/riffs", &home, &def),
+            home.join("music/riffs")
         );
 
         let _ = fs::remove_dir_all(&dir);

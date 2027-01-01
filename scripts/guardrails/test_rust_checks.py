@@ -885,5 +885,318 @@ mod tests {
         self.assertFalse(_is_fn_def_header("let x = fn_like(app);", 8))
 
 
+    def test_windows_needless_return_guardrail(self) -> None:
+        ok_repo = self.make_repo("win-return-ok")
+        write_file(
+            ok_repo / "src/win_ok.rs",
+            """pub fn direct_block(flag: bool, opt: Option<i32>) -> i32 {
+    #[cfg(windows)]
+    {
+        if flag {
+            return 1;
+        }
+        let Some(v) = opt else {
+            return 2;
+        };
+        let _s = "return 99;";
+        let _r = r#"return 100;"#;
+        // return 101;
+        /* return 102; */
+        v
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (flag, opt);
+        return 0;
+    }
+}
+
+#[cfg(windows)]
+pub fn early_returns_in_control_flow(x: Option<i32>, xs: &[i32]) -> i32 {
+    match x {
+        Some(v) => return v,
+        None => {}
+    }
+    for &item in xs {
+        if item > 0 {
+            return item;
+        }
+    }
+    while xs.is_empty() {
+        return 0;
+    }
+    loop {
+        return 3;
+    }
+}
+
+pub fn non_windows_trailing_return() -> i32 {
+    return 42;
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+        cases = [
+            (
+                "direct-block",
+                """pub fn f(flag: bool) -> i32 {
+    #[cfg(windows)]
+    {
+        if flag {
+            return 1;
+        }
+        return 2;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = flag;
+        0
+    }
+}
+""",
+                ("src/win_bad.rs:7:", "needless trailing return"),
+            ),
+            (
+                "cfg-fn",
+                """#[cfg(windows)]
+pub fn win_fn() -> i32 {
+    let x = 1;
+    return x + 1;
+}
+""",
+                ("src/win_bad.rs:4:", "needless trailing return"),
+            ),
+            (
+                "cfg-mod-fn",
+                """#[cfg(windows)]
+mod win_mod {
+    pub fn helper() -> i32 {
+        return 7;
+    }
+}
+""",
+                ("src/win_bad.rs:4:", "needless trailing return"),
+            ),
+            (
+                "cfg-impl-fn",
+                """pub struct S;
+
+#[cfg(windows)]
+impl S {
+    pub fn value(&self) -> i32 {
+        return 9;
+    }
+}
+""",
+                ("src/win_bad.rs:6:", "needless trailing return"),
+            ),
+            (
+                "struct-literal-return",
+                """pub struct Foo {
+    pub a: i32,
+}
+
+#[cfg(windows)]
+pub fn make_foo() -> Foo {
+    return Foo { a: 1 };
+}
+""",
+                ("src/win_bad.rs:7:", "needless trailing return"),
+            ),
+        ]
+        for name, content, expected in cases:
+            with self.subTest(name=name):
+                repo = self.make_repo(f"win-return-{name}")
+                write_file(repo / "src/win_bad.rs", content)
+                self.assert_checks_fail(repo, *expected)
+
+    def test_ungated_unix_test_paths_guardrail(self) -> None:
+        ok_repo = self.make_repo("unix-paths-ok")
+        write_file(
+            ok_repo / "src/paths_ok.rs",
+            """use std::path::{Path, PathBuf};
+
+pub fn prod_path() -> PathBuf {
+    PathBuf::from("/usr/share/maple")
+}
+
+#[cfg(all(test, unix))]
+mod all_test_unix_mod {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn allowed_all_test_unix() {
+        let _a = PathBuf::from("/tmp/example");
+        let _b = Path::new("/opt/tool");
+        let _c = Some("/home/user/.config");
+    }
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod stacked_unix_mod {
+    use std::path::PathBuf;
+
+    #[test]
+    fn allowed_stacked_unix() {
+        let _a = PathBuf::from("/tmp/stacked");
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(windows))]
+mod not_windows_mod {
+    use std::path::PathBuf;
+
+    #[test]
+    fn allowed_not_windows() {
+        let _a = PathBuf::from("/tmp/not-win");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_non_unix_literals_and_temp_dir() {
+        let _t = std::env::temp_dir().join("maple-test");
+        let _root = Path::new("/");
+        let _unc = Path::new("//server/share");
+        let _url = Some("https://example.com/foo/bar");
+        let _fmt = Some("/songs/{id}/stems");
+        let _rel = PathBuf::from("relative/path");
+        let _raw_fmt = Some(r#"/items/{name}"#);
+        // PathBuf::from("/tmp/in-line-comment")
+        /* Path::new("/tmp/in-block-comment") */
+        let _plain_str = "/tmp/not-in-constructor";
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allowed_inner_cfg_unix_test() {
+        let _a = PathBuf::from("/tmp/unix-only");
+        let _b = Path::new("/var/log/maple");
+        let _c = Some("/etc/maple");
+    }
+
+    #[cfg(all(test, unix))]
+    #[test]
+    fn allowed_inner_cfg_all_unix_test() {
+        let _a = PathBuf::from("/tmp/all-unix-only");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn allowed_inner_cfg_not_windows_test() {
+        let _a = PathBuf::from("/tmp/not-win-only");
+    }
+
+    #[test]
+    fn allowed_method_call_named_some() {
+        struct Holder;
+        impl Holder {
+            fn Some(&self, _p: &str) {}
+        }
+        Holder.Some("/tmp/method-not-option");
+    }
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+        cases = [
+            (
+                "pathbuf-from",
+                """#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    #[test]
+    fn bad() {
+        let _p = PathBuf::from("/tmp/maple-test");
+    }
+}
+""",
+                ("src/paths_bad.rs:6:", "/tmp/maple-test", "temp_dir()"),
+            ),
+            (
+                "path-new",
+                """#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    #[test]
+    fn bad() {
+        let _p = Path::new("/home/mito/.config/maple");
+    }
+}
+""",
+                ("src/paths_bad.rs:6:", "/home/mito/.config/maple", "#[cfg(unix)]"),
+            ),
+            (
+                "option-some",
+                """#[cfg(test)]
+mod tests {
+    #[test]
+    fn bad() {
+        let _p = Some("/var/tmp/song-bundle");
+    }
+}
+""",
+                ("src/paths_bad.rs:5:", "/var/tmp/song-bundle", "temp_dir()"),
+            ),
+            (
+                "raw-string",
+                """#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    #[test]
+    fn bad() {
+        let _p = PathBuf::from(r#"/opt/maple/data"#);
+    }
+}
+""",
+                ("src/paths_bad.rs:6:", "/opt/maple/data", "#[cfg(unix)]"),
+            ),
+            (
+                "std-path-qualified",
+                """#[cfg(test)]
+mod tests {
+    #[test]
+    fn bad() {
+        let _p = std::path::PathBuf::from("/usr/local/bin/tool");
+    }
+}
+""",
+                ("src/paths_bad.rs:5:", "/usr/local/bin/tool", "temp_dir()"),
+            ),
+            (
+                "after-inner-unix-fn",
+                """#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[cfg(unix)]
+    #[test]
+    fn ok() {
+        let _p = Path::new("/tmp/ok");
+    }
+
+    #[test]
+    fn bad() {
+        let _p = Path::new("/tmp/still-bad");
+    }
+}
+""",
+                ("src/paths_bad.rs:13:", "/tmp/still-bad", "#[cfg(unix)]"),
+            ),
+        ]
+        for name, content, expected in cases:
+            with self.subTest(name=name):
+                repo = self.make_repo(f"unix-paths-{name}")
+                write_file(repo / "src/paths_bad.rs", content)
+                self.assert_checks_fail(repo, *expected)
+
+
 if __name__ == "__main__":
     unittest.main()

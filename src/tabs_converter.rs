@@ -235,9 +235,9 @@ mod tests {
     fn missing_binary_reports_unavailable() {
         let conv = SystemTabConverter::with_binary_and_timeout(None, Duration::from_secs(2));
         assert!(!conv.is_available());
-        let err = conv
-            .convert_to_gp(Path::new("/nonexistent.ptb"), Path::new("/tmp"))
-            .unwrap_err();
+        let base = std::env::temp_dir();
+        let nonexistent = base.join("nonexistent.ptb");
+        let err = conv.convert_to_gp(&nonexistent, &base).unwrap_err();
         assert_eq!(err, TabConvertError::NotInstalled);
     }
 

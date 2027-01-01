@@ -403,8 +403,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::Path;
 
+    #[cfg(unix)]
     #[test]
     fn test_real_pneuma_gp5_and_gp() {
         let gp5 = Path::new("/home/mito/Downloads/Tool - Pneuma.gp5");

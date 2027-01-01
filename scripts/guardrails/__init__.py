@@ -21,6 +21,8 @@ from .rust_checks import (
     check_pure_domain_modules,
     check_spawn_parent_death,
     check_ui_refcell_borrow_across_handle,
+    check_ungated_unix_test_paths,
+    check_windows_needless_return,
 )
 from .ui_checks import (
     check_banned_unicode_ui_glyphs,
@@ -46,6 +48,8 @@ def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     check_cfg_unix_dead_code(root, errors)
     check_cfg_unix_imports(root, errors)
     check_cfg_unix_test_helpers(root, errors)
+    check_windows_needless_return(root, errors)
+    check_ungated_unix_test_paths(root, errors)
     check_ui_refcell_borrow_across_handle(root, errors)
     check_doc_pointers(root, errors)
     check_css_color_purity(root, errors)

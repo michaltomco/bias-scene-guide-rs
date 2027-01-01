@@ -1189,12 +1189,14 @@ mod tests {
 
     #[test]
     fn test_parse_separate_cli_args_extracts_and_strips_portable_flags() {
+        let songs_dir = std::env::temp_dir().join("maple-stems-songs");
+        let songs_dir_str = songs_dir.to_string_lossy().into_owned();
         let parsed = parse_separate_cli_args(&str_vec(&[
             "--reseparate",
             "--slug",
             "pneuma",
             "--out-dir",
-            "/tmp/songs",
+            &songs_dir_str,
             "--force-lossy",
             "--quality",
             "fast",
@@ -1207,7 +1209,7 @@ mod tests {
         assert!(parsed.export_portable);
         assert_eq!(parsed.portable_format, BundleFormat::Opus);
         assert_eq!(parsed.slug.as_deref(), Some("pneuma"));
-        assert_eq!(parsed.out_dir, Some(PathBuf::from("/tmp/songs")));
+        assert_eq!(parsed.out_dir, Some(songs_dir));
         assert!(!parsed.python_args.iter().any(|a| a == "--export-portable"));
         assert!(!parsed.python_args.iter().any(|a| a == "--portable-format"));
         assert!(parsed.python_args.iter().any(|a| a == "--force-lossy"));
@@ -1215,16 +1217,18 @@ mod tests {
         assert!(parsed.python_args.iter().any(|a| a == "--slug"));
         assert!(parsed.python_args.iter().any(|a| a == "--out-dir"));
 
+        let out_dir = std::env::temp_dir().join("maple-stems-out");
+        let out_dir_arg = format!("--out-dir={}", out_dir.display());
         let eq_parsed = parse_separate_cli_args(&str_vec(&[
             "--slug=schism",
-            "--out-dir=/tmp/out",
+            &out_dir_arg,
             "--export-portable",
             "--portable-format=mp3",
         ]))
         .expect("valid equals form");
         assert_eq!(eq_parsed.portable_format, BundleFormat::Mp3);
         assert_eq!(eq_parsed.slug.as_deref(), Some("schism"));
-        assert_eq!(eq_parsed.out_dir, Some(PathBuf::from("/tmp/out")));
+        assert_eq!(eq_parsed.out_dir, Some(out_dir));
 
         assert!(
             parse_separate_cli_args(&str_vec(&[

@@ -2760,10 +2760,11 @@ mod tests {
 
     #[test]
     fn available_bundle_instruments_detects_isolated_and_backing_tracks() {
+        let base = std::env::temp_dir().join("maple_bundle_tracks");
         let mut tracks = std::collections::BTreeMap::new();
-        tracks.insert("full".to_string(), PathBuf::from("/tmp/full.flac"));
-        tracks.insert("bass".to_string(), PathBuf::from("/tmp/bass.flac"));
-        tracks.insert("no_drums".to_string(), PathBuf::from("/tmp/no_drums.flac"));
+        tracks.insert("full".to_string(), base.join("full.flac"));
+        tracks.insert("bass".to_string(), base.join("bass.flac"));
+        tracks.insert("no_drums".to_string(), base.join("no_drums.flac"));
         assert_eq!(available_bundle_instruments(&tracks), vec!["bass", "drums"]);
     }
 

@@ -1595,7 +1595,9 @@ pub fn play_click_preview_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gp_parser::{self, TabMeasure, TabPart};
+    #[cfg(unix)]
+    use crate::gp_parser;
+    use crate::gp_parser::{TabMeasure, TabPart};
     use crate::util::wait_until;
 
     #[test]
@@ -1716,6 +1718,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_real_drums_sync() {
         let mm_drums = Path::new("/home/mito/Documents/BIAS-FX2/songs/my-medicine/drums.flac");

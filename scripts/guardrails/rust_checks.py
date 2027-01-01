@@ -13,6 +13,8 @@ from .rust_scan import (
     find_cfg_item_spans,
     find_impl_or_trait_spans,
     find_matching_delimiter,
+    is_free_call,
+    extract_single_string_literal,
     is_in_spans,
     parse_call_args,
     skip_rust_literal,
@@ -72,6 +74,18 @@ DETACHED_SPAWN_FILES = {
 SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(\s*\)")
 
 CFG_UNIX_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*unix\s*\)\s*\]")
+CFG_UNIX_ITEM_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:unix|all\s*\([^)]*\bunix\b[^)]*\)|not\s*\(\s*windows\s*\))\s*\)\s*\]"
+)
+UNIX_TEST_PATH_CALL_RE = re.compile(
+    r"\b(?:(?:std::path::)?(?:PathBuf::from|Path::new)|(?:Option::)?Some)\s*\("
+)
+UNIX_ROOT_PATH_RE = re.compile(r"^/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._+@~ -]*)*$")
+CFG_WINDOWS_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*windows\s*\)\s*\]")
+LEADING_RETURN_RE = re.compile(r"\breturn\b")
+BLOCK_STMT_START_RE = re.compile(
+    r"(?:if|else|match|for|while|loop|unsafe|async|fn|struct|enum|impl|mod|const|type)\b"
+)
 CFG_ALL_TEST_UNIX_RE = re.compile(
     r"#\s*\[\s*cfg\s*\(\s*all\s*\(\s*(?:test\s*,\s*unix|unix\s*,\s*test)\s*\)\s*\)\s*\]"
 )
@@ -780,3 +794,220 @@ def check_ui_refcell_borrow_across_handle(
         masked = strip_rust_comments(raw, mask_literals=True)
         prod = strip_cfg_test_items(masked)
         _scan_ui_refcell_source(rel, prod, out_errors)
+
+def _update_delimiter_depths(
+    ch: str, brace_depth: int, paren_depth: int, bracket_depth: int
+) -> tuple[int, int, int]:
+    """Update `(brace_depth, paren_depth, bracket_depth)` for a single delimiter char."""
+    if ch == "(":
+        paren_depth += 1
+    elif ch == ")":
+        paren_depth = max(0, paren_depth - 1)
+    elif ch == "[":
+        bracket_depth += 1
+    elif ch == "]":
+        bracket_depth = max(0, bracket_depth - 1)
+    elif ch == "{":
+        brace_depth += 1
+    elif ch == "}":
+        brace_depth = max(0, brace_depth - 1)
+    return brace_depth, paren_depth, bracket_depth
+
+
+def _find_fn_body_brace(source: str, match_end: int, limit: int) -> int | None:
+    """Return the index of the opening `{` of a `fn` body starting from `FN_DEF_RE`'s end."""
+    i = match_end - 1
+    if i >= limit:
+        return None
+    if source[i] == "<":
+        angle_depth = 1
+        i += 1
+        while i < limit and angle_depth > 0:
+            sk = skip_rust_literal(source, i)
+            if sk > i:
+                i = sk
+                continue
+            if source[i] == "<":
+                angle_depth += 1
+            elif source[i] == ">":
+                angle_depth -= 1
+            i += 1
+        while i < limit and source[i].isspace():
+            i += 1
+        if i >= limit or source[i] != "(":
+            return None
+    if source[i] != "(":
+        return None
+    i = find_matching_delimiter(source, i, "(", ")")
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    while i < limit:
+        sk = skip_rust_literal(source, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = source[i]
+        at_top = paren_depth == 0 and bracket_depth == 0 and brace_depth == 0
+        if ch == "{" and at_top:
+            return i
+        if ch == ";" and at_top:
+            return None
+        brace_depth, paren_depth, bracket_depth = _update_delimiter_depths(
+            ch, brace_depth, paren_depth, bracket_depth
+        )
+        i += 1
+    return None
+
+
+def _last_top_level_statement(
+    source: str, body_start: int, body_end: int
+) -> tuple[int, str] | None:
+    """Return `(start_offset, stripped_text)` for the last non-empty top-level statement."""
+    last_stmt: tuple[int, str] | None = None
+    stmt_start = body_start
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+
+    def _record(start: int, end: int) -> None:
+        nonlocal last_stmt
+        seg = source[start:end]
+        stripped = seg.strip()
+        if stripped:
+            lead = len(seg) - len(seg.lstrip())
+            last_stmt = (start + lead, stripped)
+
+    i = body_start
+    while i < body_end:
+        sk = skip_rust_literal(source, i)
+        if sk > i:
+            i = sk
+            continue
+        ch = source[i]
+        brace_depth, paren_depth, bracket_depth = _update_delimiter_depths(
+            ch, brace_depth, paren_depth, bracket_depth
+        )
+        at_top = brace_depth == 0 and paren_depth == 0 and bracket_depth == 0
+        if ch == "}" and at_top:
+            seg_stripped = source[stmt_start : i + 1].lstrip()
+            nxt = i + 1
+            while nxt < body_end and source[nxt].isspace():
+                nxt += 1
+            next_is_semi = nxt < body_end and source[nxt] == ";"
+            if BLOCK_STMT_START_RE.match(seg_stripped) and not next_is_semi:
+                _record(stmt_start, i + 1)
+                stmt_start = i + 1
+        elif ch == ";" and at_top:
+            _record(stmt_start, i + 1)
+            stmt_start = i + 1
+        i += 1
+
+    _record(stmt_start, body_end)
+    return last_stmt
+
+
+def _skip_leading_outer_attrs(
+    source: str, start: int, limit: int
+) -> tuple[int, str]:
+    """Skip contiguous outer `#[...]` attributes starting at `start` and return `(end_offset, attrs_text)`."""
+    i = start
+    parts: list[str] = []
+    while i < limit:
+        while i < limit and source[i].isspace():
+            i += 1
+        if source.startswith("#[", i):
+            end = find_matching_delimiter(source, i + 1, "[", "]")
+            parts.append(source[i:end])
+            i = end
+        else:
+            break
+    return i, "\n".join(parts)
+
+
+def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag needless trailing `return ...;` statements inside `#[cfg(windows)]` blocks/fns."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        masked = strip_rust_comments(raw, mask_literals=True)
+        checked_braces: set[int] = set()
+        for span_start, span_end in find_cfg_item_spans(masked, CFG_WINDOWS_RE):
+            bodies: list[int] = []
+
+            attr_match = CFG_WINDOWS_RE.match(masked, span_start)
+            if attr_match:
+                i, _ = _skip_leading_outer_attrs(masked, attr_match.end(), span_end)
+                if i < span_end and masked[i] == "{":
+                    bodies.append(i)
+
+            for fn_match in FN_DEF_RE.finditer(masked, span_start, span_end):
+                brace_idx = _find_fn_body_brace(masked, fn_match.end(), span_end)
+                if brace_idx is not None:
+                    bodies.append(brace_idx)
+
+            for brace_idx in bodies:
+                if brace_idx in checked_braces:
+                    continue
+                checked_braces.add(brace_idx)
+                close_idx = find_matching_delimiter(masked, brace_idx, "{", "}")
+                last = _last_top_level_statement(masked, brace_idx + 1, close_idx - 1)
+                if last is None:
+                    continue
+                stmt_start, stmt_text = last
+                if LEADING_RETURN_RE.match(stmt_text) and stmt_text.endswith(";"):
+                    line_no = masked.count("\n", 0, stmt_start) + 1
+                    out_errors.append(
+                        f"{rel}:{line_no}: needless trailing return inside cfg(windows) block; "
+                        f"remove 'return' and the trailing ';'"
+                    )
+
+
+def _leading_outer_attrs_in_span(source: str, start: int, limit: int) -> str:
+    """Return contiguous outer `#[...]` attributes starting at `start`."""
+    _, attrs = _skip_leading_outer_attrs(source, start, limit)
+    return attrs
+
+
+def check_ungated_unix_test_paths(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+    """Flag un-gated Unix root-path literals passed to PathBuf::from/Path::new/Some in tests."""
+    src_dir = repo_root / "src"
+    if not src_dir.is_dir():
+        return
+    for path in sorted(src_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        raw = path.read_text(encoding="utf-8")
+        stripped = strip_rust_comments(raw, mask_literals=False)
+        for span_start, span_end in find_cfg_item_spans(
+            stripped, CFG_TEST_RE, allow_field=True
+        ):
+            outer_attrs = (
+                _preceding_outer_attrs(stripped, span_start)
+                + "\n"
+                + _leading_outer_attrs_in_span(stripped, span_start, span_end)
+            )
+            if CFG_UNIX_ITEM_RE.search(outer_attrs):
+                continue
+            span_src = stripped[span_start:span_end]
+            unix_subspans = find_cfg_item_spans(
+                span_src, CFG_UNIX_ITEM_RE, allow_field=True
+            )
+            test_src = blank_spans(span_src, unix_subspans)
+            for match in UNIX_TEST_PATH_CALL_RE.finditer(test_src):
+                if not is_free_call(test_src, match.start()):
+                    continue
+                args = parse_call_args(test_src, match.end() - 1)
+                if len(args) != 1:
+                    continue
+                arg_offset, arg_text = args[0]
+                lit = extract_single_string_literal(arg_text)
+                if lit is None or not UNIX_ROOT_PATH_RE.match(lit):
+                    continue
+                line_no = stripped.count("\n", 0, span_start + arg_offset) + 1
+                out_errors.append(
+                    f"{rel}:{line_no}: un-gated Unix root-path literal '{lit}' in #[cfg(test)]; "
+                    f"derive platform-absolute paths from std::env::temp_dir() or gate the test with #[cfg(unix)]"
+                )

@@ -817,14 +817,14 @@ mod tests {
     fn test_paths_send_sync_and_ai_bank_instrument() {
         assert_send_sync::<BiasLibrary>();
 
-        let lib = BiasLibrary::new(
-            PathBuf::from("/tmp/gp"),
-            PathBuf::from("/tmp/midi.json"),
-            PathBuf::from("/tmp/BIAS_FX2.settings"),
-        );
-        assert_eq!(lib.global_presets_dir(), Path::new("/tmp/gp"));
-        assert_eq!(lib.midi_path(), Path::new("/tmp/midi.json"));
-        assert_eq!(lib.settings_path(), Path::new("/tmp/BIAS_FX2.settings"));
+        let base = std::env::temp_dir().join("maple_bias_paths");
+        let gp = base.join("gp");
+        let midi = base.join("midi.json");
+        let settings = base.join("BIAS_FX2.settings");
+        let lib = BiasLibrary::new(gp.clone(), midi.clone(), settings.clone());
+        assert_eq!(lib.global_presets_dir(), gp.as_path());
+        assert_eq!(lib.midi_path(), midi.as_path());
+        assert_eq!(lib.settings_path(), settings.as_path());
 
         let def = BiasLibrary::default_paths();
         assert!(def.global_presets_dir().ends_with("BIAS_FX2/GlobalPresets"));

@@ -44,6 +44,7 @@ exit 0
             executable=True,
         )
         write_file(self.cargo_stub_bin / "shellcheck", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(self.cargo_stub_bin / "actionlint", "#!/usr/bin/env bash\nexit 0\n", executable=True)
         write_file(self.cargo_stub_bin / "ruff", "#!/usr/bin/env bash\nexit 0\n", executable=True)
         self.no_venv_home = self.tmpdir / "no-venv-home"
         self.no_venv_home.mkdir()
@@ -335,6 +336,84 @@ exit 0
 
         if shutil.which("shellcheck") or os.environ.get("CI"):
             live = run_cmd([CHECK_SCRIPT, "--shellcheck"])
+            self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+
+    def test_actionlint_flag_and_default_check_integration(self) -> None:
+        al_pass_bin = self.tmpdir / "al-pass-bin"
+        al_args_file = self.tmpdir / "al-args.txt"
+        write_file(
+            al_pass_bin / "actionlint",
+            '#!/usr/bin/env bash\nprintf \'%s\\n\' "$@" >"$AL_ARGS_FILE"\nexit 0\n',
+            executable=True,
+        )
+
+        # Stubbed pass: passes exact .github/workflows/ci.yml arg
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--actionlint"],
+            env=base_env("CI", AL_ARGS_FILE=str(al_args_file), PATH=f"{al_pass_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            al_args_file.read_text(encoding="utf-8").splitlines(),
+            [".github/workflows/ci.yml"],
+        )
+
+        # Stubbed lint failure diagnostic
+        al_fail_bin = self.tmpdir / "al-fail-bin"
+        write_file(
+            al_fail_bin / "actionlint",
+            '#!/usr/bin/env bash\necho "property \\"msys-location\\" is not defined" >&2\nexit 1\n',
+            executable=True,
+        )
+        fail = run_cmd([CHECK_SCRIPT, "--actionlint"], env=base_env("CI", PATH=f"{al_fail_bin}:{self.empty_bin}"))
+        self.assertNotEqual(fail.returncode, 0)
+        self.assertIn("msys-location", fail.stderr)
+
+        # Local missing-binary warning (exit 0)
+        skip = run_cmd([CHECK_SCRIPT, "--actionlint"], env=base_env("CI", PATH=str(self.empty_bin)))
+        self.assertEqual(skip.returncode, 0, skip.stderr)
+        self.assertIn("warning: actionlint not installed; skipping GitHub Actions workflow lint", skip.stderr)
+
+        # CI=true missing-binary failure
+        ci_fail = run_cmd([CHECK_SCRIPT, "--actionlint"], env=base_env(CI="true", PATH=str(self.empty_bin)))
+        self.assertNotEqual(ci_fail.returncode, 0)
+        self.assertIn("actionlint", ci_fail.stderr)
+        self.assertIn("CI", ci_fail.stderr)
+
+        # Default scripts/check integration in stub repo with .github/workflows/ci.yml
+        check_repo = self._make_stub_check_repo("check-actionlint-default")
+        write_file(check_repo / ".github/workflows/ci.yml", "name: CI\n")
+        py_ok_bin = self.tmpdir / "al-default-py-ok-bin"
+        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        default_args_file = self.tmpdir / "al-default-args.txt"
+        default_env = base_env(
+            "CI",
+            "WAYLAND_DISPLAY",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            HOME=str(self.no_venv_home),
+            DISPLAY=":0",
+            AL_ARGS_FILE=str(default_args_file),
+            PATH=f"{al_pass_bin}:{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
+        )
+        default_proc = run_cmd([check_repo / "scripts/check"], env=default_env)
+        self.assertEqual(default_proc.returncode, 0, default_proc.stdout + default_proc.stderr)
+        self.assertEqual(
+            default_args_file.read_text(encoding="utf-8").splitlines(),
+            [".github/workflows/ci.yml"],
+        )
+
+        # Default scripts/check fails when actionlint fails
+        default_fail_env = {**default_env, "PATH": f"{al_fail_bin}:{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}"}
+        default_fail = run_cmd([check_repo / "scripts/check"], env=default_fail_env)
+        self.assertNotEqual(default_fail.returncode, 0)
+        self.assertIn("msys-location", default_fail.stderr + default_fail.stdout)
+
+        # Live repo run when actionlint is installed or CI is set
+        if shutil.which("actionlint") or os.environ.get("CI"):
+            live = run_cmd([CHECK_SCRIPT, "--actionlint"])
             self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
 
     def test_stems_test_flag_and_default_degradation(self) -> None:
@@ -716,6 +795,7 @@ exit 0
             executable=True,
         )
         write_file(fast_bin / "shellcheck", '#!/usr/bin/env bash\n[[ -n "${FAST_LOG:-}" ]] && printf \'shellcheck\\n\' >>"$FAST_LOG"\nexit 0\n', executable=True)
+        write_file(fast_bin / "actionlint", '#!/usr/bin/env bash\n[[ -n "${FAST_LOG:-}" ]] && printf \'actionlint\\n\' >>"$FAST_LOG"\nexit 0\n', executable=True)
         write_file(fast_bin / "python3", '#!/usr/bin/env bash\n[[ -n "${FAST_LOG:-}" ]] && printf \'python3\\n\' >>"$FAST_LOG"\nexit 0\n', executable=True)
 
         fast_log = self.tmpdir / "fast-order.log"

@@ -72,6 +72,28 @@ if [[ "${1:-}" == "--shellcheck" ]]; then
   exit 0
 fi
 
+run_actionlint() {
+  if command -v actionlint >/dev/null 2>&1; then
+    local workflows=()
+    shopt -s nullglob
+    workflows=(.github/workflows/*.yml .github/workflows/*.yaml)
+    shopt -u nullglob
+    if (( ${#workflows[@]} > 0 )); then
+      actionlint "${workflows[@]}"
+    fi
+  elif [[ -n "${CI:-}" ]]; then
+    echo "error: actionlint is required in CI (install actionlint)" >&2
+    return 1
+  else
+    echo "warning: actionlint not installed; skipping GitHub Actions workflow lint" >&2
+  fi
+}
+
+if [[ "${1:-}" == "--actionlint" ]]; then
+  run_actionlint
+  exit 0
+fi
+
 run_ruff() {
   if command -v ruff >/dev/null 2>&1; then
     ruff check --select E,F,W,B --ignore E501,E402,B905 scripts/guardrails stems
@@ -233,6 +255,7 @@ record_verified_tree() {
 }
 
 run_shellcheck
+run_actionlint
 run_ruff
 ./scripts/check-guardrails
 cargo clippy --locked --all-targets -- -D warnings

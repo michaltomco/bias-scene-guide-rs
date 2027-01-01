@@ -1567,24 +1567,20 @@ mod tests {
 
     #[test]
     fn finished_status_surfaces_export_path_and_trailing_warning_without_duplicating() {
-        let path = PathBuf::from("/tmp/exports/demo-portable.zip");
+        let path = std::env::temp_dir().join("demo-portable.zip");
+        let path_str = path.display().to_string();
         let s = format_stem_finished_status(
             "Separation complete.",
             Some(&path),
             Some("ffmpeg exited 1"),
         );
         assert!(s.contains("Separation complete."));
-        assert!(s.contains("/tmp/exports/demo-portable.zip"));
+        assert!(s.contains(&path_str));
         assert!(s.contains("Warning: ffmpeg exited 1"));
 
-        let already = format_stem_finished_status(
-            "Done (warning: disk full) /tmp/exports/demo-portable.zip",
-            Some(&path),
-            Some("warning: disk full"),
-        );
-        assert_eq!(
-            already,
-            "Done (warning: disk full) /tmp/exports/demo-portable.zip"
-        );
+        let already_msg = format!("Done (warning: disk full) {path_str}");
+        let already =
+            format_stem_finished_status(&already_msg, Some(&path), Some("warning: disk full"));
+        assert_eq!(already, already_msg);
     }
 }
