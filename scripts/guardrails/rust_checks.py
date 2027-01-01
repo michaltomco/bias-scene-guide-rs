@@ -44,6 +44,7 @@ PURE_DOMAIN_MODULES: tuple[str, ...] = (
     "src/song_bundle.rs",
     "src/tab_info.rs",
     "src/tab_sync.rs",
+    "src/tab_timing.rs",
     "src/tabs_session.rs",
     "src/tabs_sourcing.rs",
     "src/theme.rs",
