@@ -509,7 +509,7 @@ pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
             return;
         }
         let next = !a.setup_session.auto_switch();
-        a.run_setup_transition(|ss, cat| ss.set_auto_switch(cat, next))
+        a.run_setup_transition(|ss, _cat| ss.set_auto_switch(next))
     };
     let force_sw = plan.will_auto_switch;
     execute_setup_plan(app, plan);

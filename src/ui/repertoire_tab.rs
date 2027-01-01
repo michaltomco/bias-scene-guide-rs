@@ -763,21 +763,12 @@ fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &s
     let refresh_active = {
         let mut a = app.borrow_mut();
         match a.catalog.cycle_loop_mastery(slug, loop_id) {
-            Ok(new_mastery) => {
+            Ok(_new_mastery) => {
                 set_parts_error(&a, None);
                 a.repertoire.on_inline_mastery_cycled(slug);
                 let is_active = a.setup_session.song().is_some_and(|s| s.slug == slug);
                 if is_active {
-                    if let Some(song) = a.setup_session.song_mut()
-                        && let Some(lp) = song.loops.iter_mut().find(|l| l.id == loop_id)
-                    {
-                        lp.mastery = new_mastery;
-                    }
-                    if let Some(song) = a.setup_session.song_mut()
-                        && let Some(lp) = song.loops.iter_mut().find(|l| l.id == loop_id)
-                    {
-                        lp.mastery = new_mastery;
-                    }
+                    a.refresh_active_song_loops();
                     if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
                         tl.queue_draw();
                     }

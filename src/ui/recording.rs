@@ -3170,8 +3170,6 @@ mod tests {
             tuner_save_open: false,
             tuner_draft_name: String::new(),
             hover_dropdowns: false,
-            last_preset_bass_uuid: String::new(),
-            last_preset_guitar_uuid: String::new(),
             inst_detect: InstrumentDetectionUi::new(detector),
             rec_input_port: String::new(),
             rec_input_port_shared,

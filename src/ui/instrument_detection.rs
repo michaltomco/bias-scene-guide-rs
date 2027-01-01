@@ -801,22 +801,10 @@ pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: Det
     let (setup_plan, mix_to_set, next_tuning) = {
         let mut a = app.borrow_mut();
         let all_p = BiasLibrary::global().list_presets();
-        let fallback_uuid = match inst {
-            DetectedInstrument::Bass => a.last_preset_bass_uuid.clone(),
-            DetectedInstrument::Guitar => a.last_preset_guitar_uuid.clone(),
-        };
         let setup_plan = a.run_setup_transition(|session, catalog| {
-            session.switch_for_detected_instrument(
-                catalog,
-                &all_p,
-                inst.as_str(),
-                if fallback_uuid.is_empty() {
-                    None
-                } else {
-                    Some(fallback_uuid.as_str())
-                },
-                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
-            )
+            session.switch_for_detected_instrument(catalog, &all_p, inst.as_str(), |uuid| {
+                BiasLibrary::global().resolve_bias_scene(uuid)
+            })
         });
         let cur_mix = a.pb().mix_mode.clone();
         let plan = plan_instrument_switch(

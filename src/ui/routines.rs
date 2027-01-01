@@ -865,44 +865,27 @@ pub(super) fn load_song_with_optional_override(
     slug: &str,
     preset_override: Option<&PresetOverride>,
 ) {
-    let plan = {
-        let mut a = app.borrow_mut();
-        let was_in_lick_mode = a.licks.in_lick_mode();
-        if was_in_lick_mode {
-            clear_lick_mode_state(&mut a);
+    let target = match preset_override {
+        Some(PresetOverride::Preset(uuid)) => {
+            crate::setup_session::ActivationTarget::StandalonePresetByUuid(uuid.clone())
         }
-        let all_presets = BiasLibrary::global().list_presets();
-        let target = match preset_override {
-            Some(PresetOverride::Preset(uuid)) => {
-                crate::setup_session::ActivationTarget::StandalonePresetByUuid(uuid.clone())
-            }
-            Some(PresetOverride::PresetSet(id)) => {
-                crate::setup_session::ActivationTarget::PresetSetById(id.clone())
-            }
-            None => crate::setup_session::ActivationTarget::ResolveSongDefault {
-                prefer_current_if_linked: true,
-            },
-        };
-        // When no override is specified and this Song is already active (and not
-        // exiting Lick Mode), `skip_if_same_song` returns a no-op plan to avoid a
-        // redundant MIDI PC.
-        a.run_setup_transition(|session, catalog| {
-            session.activate(
-                catalog,
-                &all_presets,
-                crate::setup_session::ActivationRequest {
-                    song_slug: slug,
-                    target,
-                    skip_if_same_song: preset_override.is_none() && !was_in_lick_mode,
-                    persist_prefs: true,
-                },
-                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
-            )
-        })
+        Some(PresetOverride::PresetSet(id)) => {
+            crate::setup_session::ActivationTarget::PresetSetById(id.clone())
+        }
+        None => crate::setup_session::ActivationTarget::ResolveSongDefault {
+            prefer_current_if_linked: true,
+        },
     };
-    if plan.song_loaded.is_some() || plan.refresh_player_widgets {
-        execute_setup_plan(app, plan);
-    }
+    // When no override is specified and this Song is already active (and not
+    // exiting Lick Mode), `skip_if_same_song` returns a no-op plan to avoid a
+    // redundant MIDI PC.
+    activate_song_setup(
+        app,
+        slug,
+        target,
+        NavigationOrigin::InBandRoutine,
+        preset_override.is_none(),
+    );
 }
 
 fn load_playlist_song_and_play(
