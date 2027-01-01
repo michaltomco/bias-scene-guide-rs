@@ -418,6 +418,7 @@ pub(super) struct UiRuntime {
     pub(super) channel_drains: Vec<MainThreadDrain>,
     pub(super) nudge_timer: Option<SourceId>,
     pub(super) width_save_timer: Option<SourceId>,
+    #[cfg(not(windows))]
     pub(super) omarchy_monitor: Option<gtk4::gio::FileMonitor>,
     #[cfg(not(windows))]
     pub(super) omarchy_debounce: Option<SourceId>,
@@ -438,6 +439,7 @@ impl UiRuntime {
             channel_drains: Vec::new(),
             nudge_timer: None,
             width_save_timer: None,
+            #[cfg(not(windows))]
             omarchy_monitor: None,
             #[cfg(not(windows))]
             omarchy_debounce: None,
