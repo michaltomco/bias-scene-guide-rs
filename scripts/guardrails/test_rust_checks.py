@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import unittest
 
-from guardrails.test_support import TempRepoTestCase, write_file
+from guardrails.test_support import (
+    CHECK_GUARDRAILS,
+    TempRepoTestCase,
+    run_cmd,
+    write_file,
+)
 
 
 class TestRustChecks(TempRepoTestCase):
@@ -1196,6 +1201,204 @@ mod tests {
                 repo = self.make_repo(f"unix-paths-{name}")
                 write_file(repo / "src/paths_bad.rs", content)
                 self.assert_checks_fail(repo, *expected)
+
+    def test_recording_ui_clear_box_and_remove_all_inside_borrow_mut_fail(self) -> None:
+        cases = [
+            (
+                "clear-box-direct",
+                """pub fn update(app: &AppHandle, bx: &gtk4::Box) {
+    let mut a = app.borrow_mut();
+    a.dirty = true;
+    clear_box(bx);
+}
+""",
+                ("src/ui/recording.rs:4:", "clear_box", "borrow_mut", "line 2"),
+            ),
+            (
+                "clear-box-nested",
+                """pub fn update(app: &AppHandle, bx: &gtk4::Box, flag: bool) {
+    let mut a = app.borrow_mut();
+    if flag {
+        clear_box(bx);
+    }
+    a.dirty = true;
+}
+""",
+                ("src/ui/recording.rs:4:", "clear_box", "borrow_mut", "line 2"),
+            ),
+            (
+                "remove-all",
+                """pub fn update(app: &AppHandle, list: &gtk4::ListBox) {
+    let mut a = app.borrow_mut();
+    list.remove_all();
+    a.dirty = true;
+}
+""",
+                ("src/ui/recording.rs:3:", "remove_all", "borrow_mut", "line 2"),
+            ),
+        ]
+        for name, content, expected in cases:
+            with self.subTest(name=name):
+                repo = self.make_repo(f"rec-ui-{name}")
+                write_file(repo / "src/ui/recording.rs", content)
+                self.assert_checks_fail(repo, *expected)
+
+    def test_recording_ui_rebuild_helpers_inside_borrow_mut_fail(self) -> None:
+        cases = [
+            ("rebuild_rec_takes", "rebuild_rec_takes(app);"),
+            ("rebuild_rec_slot_pills", "rebuild_rec_slot_pills(app);"),
+            ("sync_rec_slot_entries", "sync_rec_slot_entries(app);"),
+            ("refresh_rec_tabs", "refresh_rec_tabs(app);"),
+            ("select_rec_slot", "select_rec_slot(app, 0);"),
+            ("refresh_rec_layout_borrowed", "refresh_rec_layout(&a);"),
+            ("rebuild_rec_takes_cloned", "rebuild_rec_takes(&app_c);"),
+        ]
+        for name, call_stmt in cases:
+            with self.subTest(name=name):
+                repo = self.make_repo(f"rec-ui-helper-{name}")
+                write_file(
+                    repo / "src/ui/recording.rs",
+                    f"""pub fn update(app: &AppHandle) {{
+    let app_c = app.clone();
+    let mut a = app.borrow_mut();
+    {call_stmt}
+    a.dirty = true;
+}}
+""",
+                )
+                expected_fn = call_stmt.split("(", 1)[0]
+                self.assert_checks_fail(
+                    repo,
+                    "src/ui/recording.rs:4:",
+                    expected_fn,
+                    "borrow_mut",
+                    "line 3",
+                )
+
+    def test_recording_ui_nested_borrow_mut_inside_deferred_callback_fails(self) -> None:
+        repo = self.make_repo("rec-ui-deferred-nested-bad")
+        write_file(
+            repo / "src/ui/recording.rs",
+            """pub fn update(app: &AppHandle, bx: &gtk4::Box) {
+    let app_c = app.clone();
+    let bx_c = bx.clone();
+    let mut a = app.borrow_mut();
+    glib::idle_add_local_once(move || {
+        let mut inner = app_c.borrow_mut();
+        clear_box(&bx_c);
+        inner.dirty = true;
+    });
+    a.dirty = true;
+}
+""",
+        )
+        self.assert_checks_fail(
+            repo, "src/ui/recording.rs:7:", "clear_box", "borrow_mut", "line 6"
+        )
+
+    def test_recording_ui_scoped_dropped_deferred_and_false_positives_pass(self) -> None:
+        repo = self.make_repo("rec-ui-ok")
+        write_file(
+            repo / "src/ui/recording.rs",
+            """fn rebuild_rec_takes(app: &AppHandle) {
+    let _ = app;
+}
+
+pub fn scoped_ok(app: &AppHandle, bx: &gtk4::Box) {
+    {
+        let mut a = app.borrow_mut();
+        a.dirty = true;
+    }
+    clear_box(bx);
+    rebuild_rec_takes(app);
+}
+
+pub fn explicit_drop_ok(app: &AppHandle, bx: &gtk4::Box) {
+    let mut a = app.borrow_mut();
+    a.dirty = true;
+    drop(a);
+    rebuild_rec_slot_pills(app);
+
+    let mut b = app.borrow_mut();
+    b.dirty = false;
+    std::mem::drop(b);
+    clear_box(bx);
+}
+
+pub fn deferred_ok(app: &AppHandle, btn: &gtk4::Button) {
+    let app_c = app.clone();
+    let btn_app = app.clone();
+    let mut a = app.borrow_mut();
+    glib::idle_add_local_once(move || {
+        rebuild_rec_takes(&app_c);
+    });
+    btn.connect_clicked(move |_| rebuild_rec_takes(&btn_app));
+    a.dirty = true;
+}
+
+pub fn non_borrow_mut_and_vec_remove_ok(app: &AppHandle, bx: &gtk4::Box) {
+    app.borrow_mut().dirty = true;
+    let _ = app.borrow_mut();
+    let a = app.borrow();
+    clear_box(bx);
+    let _ = a.dirty;
+    drop(a);
+
+    let mut items = vec![1, 2, 3];
+    let mut m = app.borrow_mut();
+    items.remove(0);
+    // clear_box(bx);
+    let _s = "let mut a = app.borrow_mut(); clear_box(bx);";
+    m.dirty = true;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allowed_in_test() {
+        let mut a = app.borrow_mut();
+        clear_box(bx);
+        rebuild_rec_takes(app);
+        a.dirty = true;
+    }
+}
+""",
+        )
+        self.assert_checks_pass(repo)
+
+    def test_recording_ui_borrow_mut_guardrail_cli_boundary(self) -> None:
+        bad_repo = self.make_repo("rec-ui-cli-bad")
+        write_file(
+            bad_repo / "src/ui/recording.rs",
+            """pub fn bad(app: &AppHandle, bx: &gtk4::Box) {
+    let mut a = app.borrow_mut();
+    clear_box(bx);
+    a.dirty = true;
+}
+""",
+        )
+        bad_res = run_cmd([CHECK_GUARDRAILS, bad_repo])
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("src/ui/recording.rs:3:", bad_res.stderr)
+        self.assertIn("clear_box", bad_res.stderr)
+
+        ok_repo = self.make_repo("rec-ui-cli-ok")
+        write_file(
+            ok_repo / "src/ui/recording.rs",
+            """pub fn ok(app: &AppHandle, bx: &gtk4::Box) {
+    let app_c = app.clone();
+    let mut a = app.borrow_mut();
+    glib::idle_add_local_once(move || {
+        rebuild_rec_takes(&app_c);
+    });
+    a.dirty = true;
+    drop(a);
+    clear_box(bx);
+}
+""",
+        )
+        ok_res = run_cmd([CHECK_GUARDRAILS, ok_repo])
+        self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
 
 
 if __name__ == "__main__":
