@@ -90,9 +90,11 @@ use crate::toolbar_dropdowns::{
     compute_floating_dropdown_pos,
 };
 use crate::tuner::{DEFAULT_A4_HZ, MAX_A4_HZ, MIN_A4_HZ, NotePitch, TunerEngine, TunerUpdate};
+#[cfg(unix)]
+use crate::util::ctl_sock_path;
 use crate::util::{
-    ctl_sock_path, fmt_offset, fmt_time, fmt_time_cs, mtime_secs, parse_offset, parse_time,
-    songs_dir_path, songs_file_path, state_file_path,
+    fmt_offset, fmt_time, fmt_time_cs, mtime_secs, parse_offset, parse_time, songs_dir_path,
+    songs_file_path, state_file_path,
 };
 use crate::waveform::{WaveformPlayMode, WaveformWidget};
 use gtk4::cairo::Context;
@@ -361,6 +363,7 @@ pub struct App {
     help_ctrl: kit::HelpController,
     #[allow(dead_code)] // Kept alive for live Omarchy file monitoring.
     omarchy_monitor: Option<gtk4::gio::FileMonitor>,
+    #[cfg(not(windows))]
     omarchy_debounce: Option<SourceId>,
     last_omarchy_gen: String,
     live_theme_slug: String,

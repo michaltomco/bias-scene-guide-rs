@@ -3116,6 +3116,7 @@ mod tests {
             theme_registry,
             help_ctrl,
             omarchy_monitor: None,
+            #[cfg(not(windows))]
             omarchy_debounce: None,
             last_omarchy_gen: String::new(),
             live_theme_slug: String::new(),

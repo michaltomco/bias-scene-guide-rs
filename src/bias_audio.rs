@@ -921,11 +921,6 @@ pub fn forward_bias_output_change(sink: &str) -> bool {
     stream.write_all(line.as_bytes()).is_ok()
 }
 
-#[cfg(windows)]
-pub fn forward_bias_output_change(_sink: &str) -> bool {
-    false
-}
-
 #[cfg(unix)]
 fn format_sink_display(name: &str, sinks: &[AudioSinkInfo]) -> String {
     if let Some(s) = sinks.iter().find(|s| s.name == name) {

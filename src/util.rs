@@ -17,7 +17,7 @@ pub fn home_dir() -> PathBuf {
             joined.push(path);
             return PathBuf::from(joined);
         }
-        return std::env::temp_dir();
+        std::env::temp_dir()
     }
     #[cfg(not(windows))]
     {
@@ -33,7 +33,7 @@ pub fn runtime_dir() -> PathBuf {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
             return PathBuf::from(local).join("Maple").join("run");
         }
-        return std::env::temp_dir().join("maple-run");
+        std::env::temp_dir().join("maple-run")
     }
     #[cfg(not(windows))]
     {
@@ -57,7 +57,7 @@ pub fn state_file_path() -> PathBuf {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
             return PathBuf::from(local).join("Maple").join("state.json");
         }
-        return home_dir().join("AppData/Local/Maple/state.json");
+        home_dir().join("AppData/Local/Maple/state.json")
     }
     #[cfg(not(windows))]
     {
@@ -73,7 +73,7 @@ pub fn instrument_profiles_file_path() -> PathBuf {
                 .join("Maple")
                 .join("instrument_profiles.json");
         }
-        return home_dir().join("AppData/Local/Maple/instrument_profiles.json");
+        home_dir().join("AppData/Local/Maple/instrument_profiles.json")
     }
     #[cfg(not(windows))]
     {
@@ -87,7 +87,7 @@ pub fn pending_bundle_dir_path() -> PathBuf {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
             return PathBuf::from(local).join("Maple").join("pending-bundle");
         }
-        return home_dir().join("AppData/Local/Maple/pending-bundle");
+        home_dir().join("AppData/Local/Maple/pending-bundle")
     }
     #[cfg(not(windows))]
     {
@@ -336,6 +336,7 @@ pub fn playlists_file_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/playlists.json")
 }
 
+#[cfg(any(unix, test))]
 pub fn ctl_sock_path() -> PathBuf {
     runtime_dir().join("maple-ctl.sock")
 }
