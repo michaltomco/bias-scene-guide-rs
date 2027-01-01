@@ -1595,7 +1595,9 @@ pub fn play_click_preview_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gp_parser::{self, TabMeasure, TabPart};
+    #[cfg(unix)]
+    use crate::gp_parser;
+    use crate::gp_parser::{TabMeasure, TabPart};
 
     #[test]
     fn test_fallback_bpm_schedule() {
