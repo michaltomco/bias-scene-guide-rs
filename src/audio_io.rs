@@ -2465,9 +2465,6 @@ pub type PlatformAudioIo = PipeWireAudioIo;
 pub type PlatformAudioIo = win_audio::WindowsAudioIo;
 
 #[cfg(windows)]
-pub use win_audio::{WindowsAudioIo, list_windows_input_devices, list_windows_output_devices};
-
-#[cfg(windows)]
 pub mod win_audio {
     use super::*;
     use crate::bias_library::{find_bias_process_id, is_bias_process_running};
@@ -2890,14 +2887,25 @@ pub mod win_audio {
         }))
     }
 
+    /// `IAudioClient` wrapper transferred from the WASAPI activation callback thread
+    /// to the capture thread.
+    struct SendAudioClient(windows::Win32::Media::Audio::IAudioClient);
+
+    // SAFETY: Both the `ActivateAudioInterfaceAsync` completion callback and the
+    // loopback capture thread operate in the `COINIT_MULTITHREADED` (MTA) COM
+    // apartment, so transferring ownership of the `IAudioClient` proxy across
+    // threads via the activation `Mutex` is valid.
+    unsafe impl Send for SendAudioClient {}
+
+    type LoopbackActivationResult = Result<SendAudioClient, String>;
+    type LoopbackActivationState =
+        Arc<(Mutex<Option<LoopbackActivationResult>>, std::sync::Condvar)>;
+
     #[windows::core::implement(
         windows::Win32::Media::Audio::IActivateAudioInterfaceCompletionHandler
     )]
     struct LoopbackHandler {
-        done: Arc<(
-            Mutex<Option<Result<windows::Win32::Media::Audio::IAudioClient, String>>>,
-            std::sync::Condvar,
-        )>,
+        done: LoopbackActivationState,
     }
 
     impl windows::Win32::Media::Audio::IActivateAudioInterfaceCompletionHandler_Impl
@@ -2921,7 +2929,9 @@ pub mod win_audio {
                     return Err(format!("WASAPI loopback activate failed: {hr:?}"));
                 }
                 let obj = unk.ok_or_else(|| "missing IUnknown audio client".to_string())?;
-                obj.cast::<IAudioClient>().map_err(|e| e.to_string())
+                obj.cast::<IAudioClient>()
+                    .map(SendAudioClient)
+                    .map_err(|e| e.to_string())
             })();
             let (lk, cv) = &*self.done;
             if let Ok(mut g) = lk.lock() {
@@ -2996,7 +3006,8 @@ pub mod win_audio {
                 p_blob_data: &mut params as *mut _ as *mut u8,
             };
 
-            let done = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+            let done: LoopbackActivationState =
+                Arc::new((Mutex::new(None), std::sync::Condvar::new()));
             let handler: IActivateAudioInterfaceCompletionHandler =
                 LoopbackHandler { done: done.clone() }.into();
 
@@ -3024,7 +3035,7 @@ pub mod win_audio {
                     .wait_timeout_while(g, Duration::from_secs(3), |opt| opt.is_none())
                     .unwrap();
                 match g.take() {
-                    Some(Ok(c)) => c,
+                    Some(Ok(SendAudioClient(c))) => c,
                     Some(Err(e)) => {
                         let _ = tx.send(CaptureEvent::PortLost(e));
                         return;

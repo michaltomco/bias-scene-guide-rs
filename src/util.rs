@@ -336,6 +336,7 @@ pub fn playlists_file_path() -> PathBuf {
     home_dir().join("Documents/BIAS-FX2/playlists.json")
 }
 
+#[cfg(any(unix, test))]
 pub fn ctl_sock_path() -> PathBuf {
     runtime_dir().join("maple-ctl.sock")
 }
