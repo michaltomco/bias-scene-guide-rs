@@ -329,8 +329,11 @@ pub(super) fn build_player(
         18,
         16,
         |a| {
-            let active = a.pb().loop_enabled || a.core.dropdowns.is_pinned(OverlayId::Looper);
-            (UiIcon::Loop, active)
+            let (_, _, icon_active) = super::looper::loop_btn_visual_state(
+                a.pb().loop_enabled,
+                a.core.dropdowns.is_pinned(OverlayId::Looper),
+            );
+            (UiIcon::Loop, icon_active)
         },
         {
             let app_lc = app.clone();
