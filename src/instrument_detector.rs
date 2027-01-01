@@ -414,6 +414,7 @@ mod tests {
     use super::*;
     use crate::audio_io::{BiasPortStatus, FakeAudioIo};
     use crate::instrument_detection::{ProfileClass, ProfileTake};
+    use crate::util::wait_until;
     use std::f64::consts::PI;
     use std::sync::mpsc;
 
@@ -482,13 +483,6 @@ mod tests {
         p
     }
 
-    fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + timeout;
-        while !pred() && std::time::Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     #[test]
     fn detector_opens_no_stream_when_disabled_or_uncalibrated() {
         let fake = Arc::new(FakeAudioIo::new(BiasPortStatus::Unavailable));
@@ -520,7 +514,7 @@ mod tests {
         });
         let tuner_sub = hub.subscribe().expect("tuner shares dry hub");
         // Single underlying DI stream shared between detector and tuner.
-        wait_until(Duration::from_secs(2), || {
+        let _ = wait_until(Duration::from_secs(2), || {
             hub.subscriber_count() == 2 && fake.open_capture_count() == 1
         });
         assert_eq!(fake.open_capture_count(), 1);
@@ -549,7 +543,7 @@ mod tests {
 
         drop(tuner_sub);
         det.stop();
-        wait_until(Duration::from_secs(2), || hub.subscriber_count() == 0);
+        let _ = wait_until(Duration::from_secs(2), || hub.subscriber_count() == 0);
         assert_eq!(hub.subscriber_count(), 0);
     }
 
@@ -566,7 +560,7 @@ mod tests {
         let _h_bad = det.start_calibration_take(move |ev| {
             let _ = tx_bad.send(ev);
         });
-        wait_until(Duration::from_secs(2), || {
+        let _ = wait_until(Duration::from_secs(2), || {
             hub.subscriber_count() == 1 && fake.open_capture_count() == 1
         });
         assert_eq!(hub.subscriber_count(), 1);
@@ -593,7 +587,7 @@ mod tests {
         let _h_ok = det.start_calibration_take(move |ev| {
             let _ = tx_ok.send(ev);
         });
-        wait_until(Duration::from_secs(2), || {
+        let _ = wait_until(Duration::from_secs(2), || {
             hub.subscriber_count() == 1 && fake.open_capture_count() == 2
         });
         assert_eq!(hub.subscriber_count(), 1);
