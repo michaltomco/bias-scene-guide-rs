@@ -1,10 +1,16 @@
 use super::*;
 
+fn configure_gtk_app_identity() {
+    glib::set_prgname(Some("maple"));
+    glib::set_application_name("Maple");
+}
+
 pub fn run(
     player: MpvPlayer,
     initial_record: Option<RecordLaunchRequest>,
     capture: crate::CaptureOptions,
 ) -> glib::MainLoop {
+    configure_gtk_app_identity();
     gtk4::init().expect("Failed to initialize GTK4");
     Window::set_default_icon_name("maple");
     let win = Window::new();
@@ -1208,4 +1214,16 @@ pub(super) fn apply_theme_mode(app: &Rc<RefCell<App>>, mode: crate::theme::Theme
         }
     }
     apply_live_theme_palette(palette);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_configure_gtk_app_identity_sets_maple_prgname_and_app_name() {
+        configure_gtk_app_identity();
+        assert_eq!(glib::prgname().as_deref(), Some("maple"));
+        assert_eq!(glib::application_name().as_deref(), Some("Maple"));
+    }
 }
