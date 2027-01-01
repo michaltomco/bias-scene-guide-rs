@@ -286,6 +286,72 @@ class TestDetectSpectralHoles(unittest.TestCase):
         self.assertGreater(win.indicators["phase_excess"], 0.7)
         self.assertEqual(win.worst_band, "presence")
 
+    def test_detects_single_sub_band_body_dropout(self) -> None:
+        import restore_mix
+        from scipy import signal
+
+        sr = 48000
+        mixes = _make_clean_song_mixes(duration_s=10.0, sr=sr)
+        full = mixes["full"].copy()
+        iso = mixes["guitar"].copy()
+        no_iso = mixes["no_guitar"].copy()
+
+        # Hollow ONLY the "body" sub-band (250-1000 Hz) in no_guitar from 4.0s to 6.0s,
+        # leaving sub, bass_low_mid, presence, and air untouched.
+        hole_start, hole_end = 4.0, 6.0
+        s0, s1 = int(hole_start * sr), int(hole_end * sr)
+        sos = signal.butter(6, [250.0, 1000.0], btype="bandstop", fs=sr, output="sos")
+        filtered = signal.sosfiltfilt(sos, no_iso, axis=0).astype(np.float32)
+        no_iso[s0:s1] = filtered[s0:s1]
+
+        cfg = restore_mix.DetectionConfig(pad_ms=150.0)
+        res = restore_mix.detect_spectral_holes(full, iso, no_iso, sr=sr, config=cfg)
+
+        self.assertEqual(len(res.windows), 1, msg=f"Expected 1 window, got {res.windows}")
+        win = res.windows[0]
+        raw_start_s = win.raw_start_sample / float(sr)
+        raw_end_s = win.raw_end_sample / float(sr)
+        self.assertAlmostEqual(raw_start_s, hole_start, delta=0.15)
+        self.assertAlmostEqual(raw_end_s, hole_end, delta=0.15)
+        self.assertEqual(win.worst_band, "body")
+        self.assertGreaterEqual(win.peak_score, cfg.t_high)
+        self.assertGreater(win.indicators["deficit"], 0.7)
+
+    def test_detect_spectral_holes_gap_merge_spike_reject_and_edge_clamp(self) -> None:
+        import restore_mix
+
+        sr = 48000
+        mixes = _make_clean_song_mixes(duration_s=8.0, sr=sr)
+        full = mixes["full"].copy()
+        iso = mixes["guitar"].copy()
+        no_iso = mixes["no_guitar"].copy()
+        n_samples = len(full)
+
+        # 1) Start boundary dropout (0.0s..0.8s) -> padded start must clamp to 0.
+        no_iso[0 : int(0.8 * sr)] *= 0.05
+        # 2) Isolated brief spike (2.5s..2.62s = 120 ms < 250 ms) -> must be rejected.
+        no_iso[int(2.5 * sr) : int(2.62 * sr)] *= 0.05
+        # 3) Two dropouts separated by 80 ms (< 150 ms) -> must merge into one window.
+        no_iso[int(4.0 * sr) : int(4.4 * sr)] *= 0.05
+        no_iso[int(4.48 * sr) : int(4.9 * sr)] *= 0.05
+        # 4) End boundary dropout (7.2s..8.0s) -> padded end must clamp to n_samples.
+        no_iso[int(7.2 * sr) : n_samples] *= 0.05
+
+        cfg = restore_mix.DetectionConfig(
+            min_gap_ms=150.0,
+            min_duration_ms=250.0,
+            pad_ms=150.0,
+        )
+        res = restore_mix.detect_spectral_holes(full, iso, no_iso, sr=sr, config=cfg)
+
+        self.assertEqual(len(res.windows), 3, msg=f"Expected 3 windows, got {res.windows}")
+        self.assertEqual(res.windows[0].start_sample, 0)
+        self.assertAlmostEqual(res.windows[0].raw_end_sample / float(sr), 0.8, delta=0.15)
+        self.assertAlmostEqual(res.windows[1].raw_start_sample / float(sr), 4.0, delta=0.15)
+        self.assertAlmostEqual(res.windows[1].raw_end_sample / float(sr), 4.9, delta=0.15)
+        self.assertAlmostEqual(res.windows[2].raw_start_sample / float(sr), 7.2, delta=0.15)
+        self.assertEqual(res.windows[2].end_sample, n_samples)
+
 
 class TestHysteresisAndWindowShaping(unittest.TestCase):
     def test_hysteresis_gap_merging_spike_rejection_and_padding_clamping(self) -> None:
@@ -451,6 +517,42 @@ class TestDetectOnlyCliAndOrchestrator(unittest.TestCase):
         self.assertEqual(args.min_gap_ms, 150.0)
         self.assertEqual(args.min_duration_ms, 250.0)
         self.assertEqual(args.pad_ms, 150.0)
+
+    def test_cli_fails_fast_on_missing_flac_and_sample_count_mismatch(self) -> None:
+        script_path = STEMS_DIR / "restore_mix.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Missing canonical FLAC (no_guitar.flac deleted)
+            missing_dir = _write_song_dir(root / "missing", _make_clean_song_mixes(duration_s=0.5))
+            (missing_dir / "no_guitar.flac").unlink()
+            proc_missing = subprocess.run(
+                [sys.executable, str(script_path), str(missing_dir), "--instruments", "guitar"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_missing.returncode, 0)
+            self.assertIn("no_guitar.flac", proc_missing.stderr)
+
+            # Mismatched sample count
+            mismatch_dir = _write_song_dir(root / "mismatch", _make_clean_song_mixes(duration_s=0.5))
+            arr, sr = sf.read(str(mismatch_dir / "no_guitar.flac"), dtype="float32", always_2d=True)
+            sf.write(
+                str(mismatch_dir / "no_guitar.flac"),
+                arr[:-120],
+                sr,
+                format="FLAC",
+                subtype="PCM_16",
+            )
+            proc_mismatch = subprocess.run(
+                [sys.executable, str(script_path), str(mismatch_dir), "--instruments", "guitar"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_mismatch.returncode, 0)
+            self.assertIn("sample count", proc_mismatch.stderr)
 
 
 if __name__ == "__main__":
