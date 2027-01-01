@@ -169,6 +169,15 @@ def _extract_restored_waveform(waveforms: dict, target_instrument: str | None) -
     return np.asarray(waveforms[key], dtype=np.float32)
 
 
+def _ensure_stereo(arr: np.ndarray) -> np.ndarray:
+    """Coerce mono (N,) or (N, 1) arrays to stereo (N, 2)."""
+    if arr.ndim == 1:
+        return np.stack([arr, arr], axis=1)
+    if arr.shape[1] == 1:
+        return np.concatenate([arr, arr], axis=1)
+    return arr
+
+
 class ApolloRestorer:
     """Context manager to load experimental MSST Apollo and restore 48 kHz segments."""
 
@@ -296,11 +305,7 @@ class ApolloRestorer:
         _ensure_msst_path()
         from utils.model_utils import demix
 
-        arr = np.asarray(audio_48k, dtype=np.float32)
-        if arr.ndim == 1:
-            arr = np.stack([arr, arr], axis=1)
-        elif arr.shape[1] == 1:
-            arr = np.concatenate([arr, arr], axis=1)
+        arr = _ensure_stereo(np.asarray(audio_48k, dtype=np.float32))
         target_len = arr.shape[0]
         if target_len == 0:
             return arr.copy()
@@ -326,6 +331,8 @@ class ApolloRestorer:
             attempts.append((True, alt))
             attempts.append((False, "float32"))
 
+        orig_use_amp = self.config.training.use_amp
+        orig_amp_dtype = self.config.training.amp_dtype
         last_err: Exception | None = None
         waveforms = None
         for use_amp_try, dtype_try in attempts:
@@ -343,6 +350,8 @@ class ApolloRestorer:
                 )
                 break
             except torch_mod.cuda.OutOfMemoryError:
+                self.config.training.use_amp = orig_use_amp
+                self.config.training.amp_dtype = orig_amp_dtype
                 raise
             except Exception as exc:
                 last_err = exc
@@ -355,6 +364,8 @@ class ApolloRestorer:
                     torch_mod.cuda.empty_cache()
 
         if waveforms is None:
+            self.config.training.use_amp = orig_use_amp
+            self.config.training.amp_dtype = orig_amp_dtype
             assert last_err is not None
             raise last_err
 
@@ -364,11 +375,7 @@ class ApolloRestorer:
         if arr_in is not arr:
             del arr_in
 
-        restored_tc = restored_ct.T
-        if restored_tc.ndim == 1:
-            restored_tc = np.stack([restored_tc, restored_tc], axis=1)
-        elif restored_tc.shape[1] == 1:
-            restored_tc = np.concatenate([restored_tc, restored_tc], axis=1)
+        restored_tc = _ensure_stereo(restored_ct.T)
 
         restored_48k = resample_array(
             restored_tc, self.model_sr, SAMPLE_RATE, target_len=target_len

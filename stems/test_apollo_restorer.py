@@ -374,6 +374,27 @@ class TestApolloRestorer(unittest.TestCase):
             with self.assertRaises(FakeOOM):
                 restorer.restore_array(audio)
         self.assertEqual(oom_attempts, 1)
+        self.assertTrue(restorer.config.training.use_amp)
+        self.assertEqual(restorer.config.training.amp_dtype, "float16")
+
+        # Total failure across all AMP fallbacks must restore original config values.
+        def always_fail_demix(config, model, mix_ct, device, model_type=None, pbar=False):
+            raise RuntimeError("all modes failed")
+
+        fake_utils_model_utils.demix = always_fail_demix
+        with (
+            mock.patch.object(apollo_restorer, "torch", fake_torch),
+            mock.patch.dict(
+                sys.modules,
+                {"utils": fake_utils, "utils.model_utils": fake_utils_model_utils},
+            ),
+        ):
+            restorer.config.training.use_amp = True
+            restorer.config.training.amp_dtype = "float16"
+            with self.assertRaisesRegex(RuntimeError, "all modes failed"):
+                restorer.restore_array(audio)
+        self.assertTrue(restorer.config.training.use_amp)
+        self.assertEqual(restorer.config.training.amp_dtype, "float16")
 
 
 class TestRestoreMixApolloWiring(unittest.TestCase):

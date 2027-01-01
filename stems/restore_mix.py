@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Pure NumPy/SciPy/soundfile self-referencing STFT spectral-hole detector & CLI.
+"""Self-referencing STFT spectral-hole detector and gated restoration CLI.
 
-Zero PyTorch, audio_separator, msst_runner, or apollo_restorer imports so CI
-and detect-only inspection runs execute deterministically on CPU without CUDA.
+Uses pure NumPy/SciPy/soundfile for detection, blending, and verification.
+PyTorch and apollo_restorer are imported lazily only when ``--mode restore``
+finds anomaly windows and no custom restorer is supplied.
 """
 
 from __future__ import annotations
@@ -874,7 +875,7 @@ def write_restored_sidecar_atomic(
 
     return {
         "sidecar_path": str(dest),
-        "global_gain": round(global_gain, 8),
+        "global_gain": float(global_gain),
         "global_gain_db": round(dsp.dbfs(global_gain), 4),
         "pre_true_peak_dbtp": round(dsp.dbfs(tp), 4),
         "target_tp_dbtp": float(target_tp_dbtp),
@@ -1049,6 +1050,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+# Intentional duplicate of apollo_restorer._validate_override_paths to avoid importing it during detect-only or clean restore runs.
 def _validate_apollo_overrides(
     apollo_config: Path | str | None,
     apollo_ckpt: Path | str | None,
@@ -1221,7 +1223,10 @@ def _parse_instruments_arg(raw_values: list[str] | None) -> list[str] | None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="Maple experimental spectral-hole detector (zero-PyTorch detect-only CLI)"
+        description=(
+            "Maple experimental spectral-hole detector and gated restoration CLI "
+            "(lazy Apollo loading in restore mode)"
+        )
     )
     ap.add_argument(
         "song_dir",

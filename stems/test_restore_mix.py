@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
@@ -860,6 +861,46 @@ class TestSidecarFinalizeAndVerify(unittest.TestCase):
             self.assertLessEqual(ver["true_peak_dbtp"], -1.0)
             self.assertEqual(ver["clips"], 0)
             self.assertLessEqual(ver["outside_window_max_diff"], 1e-4)
+
+    def test_tiny_true_peak_overshoot_preserves_unrounded_global_gain(self) -> None:
+        import restore_mix
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song_dir, _, win = self._make_song_with_hole(root)
+            canonical_f32, _ = sf.read(
+                str(song_dir / "no_guitar.flac"), dtype="float32", always_2d=True
+            )
+            repaired = canonical_f32.copy()
+            sidecar = root / "no_guitar.restored.flac"
+            target_tp_lin = float(10.0 ** (restore_mix.dsp.TARGET_TP_DBTP / 20.0))
+            tiny_overshoot = target_tp_lin + 1e-9
+
+            with mock.patch.object(
+                restore_mix.dsp, "true_peak_4x", return_value=tiny_overshoot
+            ):
+                meta = restore_mix.write_restored_sidecar_atomic(
+                    dest_path=sidecar,
+                    repaired_f32=repaired,
+                    canonical_no_path=song_dir / "no_guitar.flac",
+                    windows=[win],
+                    sr=48000,
+                    rng=np.random.default_rng(7),
+                )
+
+            self.assertLess(meta["global_gain"], 1.0)
+            self.assertEqual(round(meta["global_gain"], 8), 1.0)
+            self.assertFalse(meta["dithered_flagged_only"])
+
+            ver = restore_mix.verify_restored_sidecar(
+                sidecar_path=sidecar,
+                song_dir=song_dir,
+                instrument="guitar",
+                windows=[win],
+                global_gain=meta["global_gain"],
+            )
+            self.assertTrue(ver["passed"], msg=f"Verification failed: {ver}")
+            self.assertTrue(ver["outside_windows_ok"])
 
     def test_verify_catches_lag_clip_peak_and_unflagged_mutation(self) -> None:
         import restore_mix
