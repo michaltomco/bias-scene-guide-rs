@@ -987,39 +987,45 @@ pub(super) fn execute_activated_setup_plan(
             && a.rec_open()
             && a.core.setup_session.is_rec_dry_monitor_active();
         if reload_song_opt.is_none() {
-            let marker_times = a
-                .core
-                .setup_session
-                .markers()
-                .iter()
-                .map(|m| m.time)
-                .collect();
-            // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
-            let _ = a.core.playback.handle(PlaybackIntent::UpdateSceneMarkers {
-                times: marker_times,
-            });
+            if let Some(ref act) = activation {
+                if let Some(tabs_plan) = act.tabs_plan.clone() {
+                    execute_tabs_plan(&mut a, tabs_plan);
+                }
+            } else {
+                let marker_times = a
+                    .core
+                    .setup_session
+                    .markers()
+                    .iter()
+                    .map(|m| m.time)
+                    .collect();
+                // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
+                let _ = a.core.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+                    times: marker_times,
+                });
+                if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
+                    && let Some(song) = a.core.setup_session.song().cloned()
+                {
+                    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
+                    let dur = if a.pb().duration_s > 0.0 {
+                        a.pb().duration_s
+                    } else {
+                        song.duration
+                    };
+                    let tabs_plan = a.core.tabs_session.apply_part_preference(
+                        plan.preferred_tab_part,
+                        song.tabs.default_part,
+                        &tcfg,
+                        dur,
+                    );
+                    execute_tabs_plan(&mut a, tabs_plan);
+                }
+            }
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }
             if let Some(views) = shell::try_ui_shell() {
                 views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
-            }
-            if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
-                && let Some(song) = a.core.setup_session.song().cloned()
-            {
-                let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-                let dur = if a.pb().duration_s > 0.0 {
-                    a.pb().duration_s
-                } else {
-                    song.duration
-                };
-                let tabs_plan = a.core.tabs_session.apply_part_preference(
-                    plan.preferred_tab_part,
-                    song.tabs.default_part,
-                    &tcfg,
-                    dur,
-                );
-                execute_tabs_plan(&mut a, tabs_plan);
             }
             if plan.refresh_edit_set_bar {
                 refresh_edit_set_bar(&a);
@@ -1053,7 +1059,7 @@ pub(super) fn execute_activated_setup_plan(
     if let Some(info) = reload_song_opt {
         let activation =
             activation.unwrap_or_else(|| app.borrow_mut().core.activate_loaded_song(&info));
-        render_song_info(app, info, activation, true, true);
+        render_song_info(app, info, activation);
         let a = app.borrow();
         if let Some(views) = shell::try_ui_shell() {
             views.edit.auto_btn.set_sensitive(auto_btn_sensitive);
@@ -1701,13 +1707,7 @@ fn position_card_popup(
     }
 }
 
-fn render_song_info(
-    app: &Rc<RefCell<App>>,
-    song: SongInfo,
-    activation: SongActivationOutcome,
-    bank_changed: bool,
-    preset_changed: bool,
-) {
+fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActivationOutcome) {
     let is_song_switch = match activation.kind {
         SongActivationKind::NotRun => return,
         SongActivationKind::Refresh => false,
@@ -1737,87 +1737,36 @@ fn render_song_info(
         apply_dirty_ui(app, outcome);
     }
     if !is_song_switch {
-        let (songs_op, edit_op, loop_op, tabs_op, sync_outcome) = {
+        {
             let mut a = app.borrow_mut();
             set_edit_error(&a, None);
-            let loops_changed = a.saved_loops() != song.loops.as_slice();
-            if bank_changed {
-                let def_inst = song.default_inst.clone();
-                let _ = a.run_setup_transition(|ss, cat| ss.set_timeline_inst(cat, &def_inst));
-            }
-            a.core.setup_session.replace_active_song(song);
             refresh_edit_set_bar(&a);
             if let Some(views) = shell::try_ui_shell() {
                 views
                     .edit
                     .auto_btn
-                    .set_sensitive(!a.core.setup_session.markers().is_empty());
+                    .set_sensitive(activation.auto_btn_sensitive);
             }
-            let prev_tab_sig = a.core.tabs_session.view_sig().map(|s| s.to_string());
-            let had_tab_score = a.core.tabs_session.has_score();
-            ensure_tabs_for_saved_loops(&mut a);
-            let tabs_changed = a.core.tabs_session.view_sig() != prev_tab_sig.as_deref()
-                || a.core.tabs_session.has_score() != had_tab_score;
-            let sync_outcome = if loops_changed
-                || (tabs_changed && a.pb().loop_enabled && a.pb().selected_loop_id.is_some())
-            {
-                let loops = resolved_loop_specs(&a);
-                Some(dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::SyncLoops {
-                        loops,
-                        seek_to_start: false,
-                    },
-                ))
-            } else {
+            if let Some(tabs_plan) = activation.tabs_plan {
+                execute_tabs_plan(&mut a, tabs_plan);
+            }
+            if activation.refresh_player_widgets {
                 refresh_player_widgets(&a);
-                None
-            };
-            (
-                a.core.dropdowns.is_open(OverlayId::Songs),
-                a.core.dropdowns.is_open(OverlayId::Edit),
-                a.core.dropdowns.is_open(OverlayId::Looper) && loops_changed,
-                a.core.dropdowns.is_tabs_open() && preset_changed,
-                sync_outcome,
-            )
-        };
-        if let Some(outcome) = sync_outcome {
-            apply_dirty_ui(app, &outcome);
+            }
         }
-        if songs_op {
+        if activation.rebuild_songs_rows {
             rebuild_songs_rows(app);
         }
-        if edit_op {
+        if activation.rebuild_edit_rows {
             rebuild_edit_rows(app);
         }
-        if loop_op {
+        if activation.rebuild_loop_rows {
             rebuild_loop_rows(app);
         }
-        if tabs_op {
-            {
-                let mut a = app.borrow_mut();
-                if let Some(song) = a.core.setup_session.song().cloned() {
-                    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-                    let pref = a
-                        .active_tab_part_key()
-                        .and_then(|k| a.core.catalog.preferred_tabs_part(&song.slug, &k));
-                    let dur = if a.pb().duration_s > 0.0 {
-                        a.pb().duration_s
-                    } else {
-                        song.duration
-                    };
-                    let tabs_plan = a.core.tabs_session.apply_part_preference(
-                        pref,
-                        tcfg.default_part,
-                        &tcfg,
-                        dur,
-                    );
-                    execute_tabs_plan(&mut a, tabs_plan);
-                }
-            }
+        if activation.refresh_tabs_widgets {
             refresh_tabs_widgets(app);
         }
-        if preset_changed {
+        if activation.run_auto_switch {
             maybe_auto_switch(app, true);
         }
         return;

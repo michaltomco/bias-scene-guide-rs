@@ -2056,30 +2056,16 @@ pub(super) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: RecordLau
     if app.borrow().rec_running() {
         return;
     }
-    let switch_info = {
-        let a = app.borrow();
-        if let Some(ref slug) = req.slug {
-            let same = a
-                .core
-                .setup_session
-                .song()
-                .map(|s| s.slug == *slug)
-                .unwrap_or(false);
-            if !same {
-                let ti = a.core.setup_session.timeline_inst().to_string();
-                a.core
-                    .catalog
-                    .load_song_by_slug(slug, &BiasLibrary::global().list_presets(), &ti)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-    if let Some(song) = switch_info {
-        let activation = app.borrow_mut().core.activate_loaded_song(&song);
-        render_song_info(app, song, activation, true, false);
+    if let Some(ref slug) = req.slug {
+        activate_song_setup(
+            app,
+            slug,
+            crate::setup_session::ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: true,
+            },
+            NavigationOrigin::UserNavigation,
+            true,
+        );
     }
     // Default Audio Mix to no_<instrument> when launched via --record
     let deferred = {
