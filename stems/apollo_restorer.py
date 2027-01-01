@@ -37,9 +37,6 @@ def _get_torch():
     torch = _torch
     return torch
 
-_SCRIPT_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
 
 MSST_DIR = Path.home() / ".local/share/bias-stems/msst"
 DEFAULT_MODEL_DIR = Path.home() / ".local/share/bias-stems/models"
@@ -52,13 +49,14 @@ def _ensure_msst_path() -> None:
 
 
 @dataclass(frozen=True)
-class ExperimentalModelSpec:
+class RestorationModelSpec:
     """Metadata for an experimental restoration model outside production registry."""
 
     key: str
     model_type: str
-    chunk_size: int
     sample_rate: int
+    chunk_size: int
+    target_output_key: str
     yaml_filename: str
     ckpt_filename: str
     yaml_url: str | None
@@ -67,12 +65,13 @@ class ExperimentalModelSpec:
     default_amp_dtype: str = "float16"
 
 
-EXPERIMENTAL_RESTORATION_REGISTRY: dict[str, ExperimentalModelSpec] = {
-    "apollo": ExperimentalModelSpec(
+EXPERIMENTAL_RESTORATION_REGISTRY: dict[str, RestorationModelSpec] = {
+    "apollo": RestorationModelSpec(
         key="apollo",
         model_type="apollo",
-        chunk_size=132300,
         sample_rate=44100,
+        chunk_size=132300,
+        target_output_key="restored",
         yaml_filename="config_apollo.yaml",
         ckpt_filename="apollo_pytorch_model.bin",
         yaml_url="https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/main/configs/config_apollo.yaml",
@@ -83,15 +82,29 @@ EXPERIMENTAL_RESTORATION_REGISTRY: dict[str, ExperimentalModelSpec] = {
 }
 
 
-def resolve_experimental_model_files(
+def _validate_override_paths(
+    config_path: Path | str | None,
+    ckpt_path: Path | str | None,
+) -> None:
+    if config_path is not None:
+        cfg = Path(config_path)
+        if not cfg.is_file():
+            raise FileNotFoundError(f"Apollo config override not found: {cfg}")
+    if ckpt_path is not None:
+        ckpt = Path(ckpt_path)
+        if not ckpt.is_file():
+            raise FileNotFoundError(f"Apollo checkpoint override not found: {ckpt}")
+
+
+def resolve_apollo_files(
     model_key: str = "apollo",
     model_dir: Path | str = DEFAULT_MODEL_DIR,
-    ckpt_path: Path | str | None = None,
     config_path: Path | str | None = None,
-) -> tuple[ExperimentalModelSpec, Path, Path]:
+    ckpt_path: Path | str | None = None,
+) -> tuple[RestorationModelSpec, Path, Path]:
     """Resolve config and checkpoint paths for an experimental restoration model.
 
-    Explicit ``ckpt_path`` or ``config_path`` overrides fail fast with
+    Explicit ``config_path`` or ``ckpt_path`` overrides fail fast with
     ``FileNotFoundError`` when missing. When omitted, checks ``model_dir`` (and
     ``MSST_DIR / 'configs'`` for the YAML config) before downloading defaults
     via ``msst_runner.download_atomic``.
@@ -104,12 +117,10 @@ def resolve_experimental_model_files(
     spec = EXPERIMENTAL_RESTORATION_REGISTRY[model_key]
     base_dir = Path(model_dir)
 
+    _validate_override_paths(config_path=config_path, ckpt_path=ckpt_path)
+
     if config_path is not None:
         resolved_yaml = Path(config_path)
-        if not resolved_yaml.is_file():
-            raise FileNotFoundError(
-                f"Apollo config override not found: {resolved_yaml}"
-            )
     else:
         model_yaml = base_dir / spec.yaml_filename
         msst_yaml = MSST_DIR / "configs" / spec.yaml_filename
@@ -126,10 +137,6 @@ def resolve_experimental_model_files(
 
     if ckpt_path is not None:
         resolved_ckpt = Path(ckpt_path)
-        if not resolved_ckpt.is_file():
-            raise FileNotFoundError(
-                f"Apollo checkpoint override not found: {resolved_ckpt}"
-            )
     else:
         model_ckpt = base_dir / spec.ckpt_filename
         if model_ckpt.is_file():
@@ -152,8 +159,13 @@ def _extract_restored_waveform(waveforms: dict, target_instrument: str | None) -
         key = lowered["restored"]
     elif target_instrument and str(target_instrument).strip().lower() in lowered:
         key = lowered[str(target_instrument).strip().lower()]
-    else:
+    elif len(waveforms) == 1:
         key = next(iter(waveforms.keys()))
+    else:
+        raise RuntimeError(
+            "Apollo demix output missing 'restored' key; got keys: "
+            f"{sorted(str(k) for k in waveforms)}"
+        )
     return np.asarray(waveforms[key], dtype=np.float32)
 
 
@@ -172,6 +184,7 @@ class ApolloRestorer:
         device: str | None = None,
         pbar: bool = False,
     ) -> None:
+        _validate_override_paths(config_path=config_path, ckpt_path=ckpt_path)
         torch_mod = _get_torch()
         self.model_key = model_key
         self.model_dir = Path(model_dir)
@@ -183,7 +196,7 @@ class ApolloRestorer:
         self.device_str = device or ("cuda:0" if torch_mod.cuda.is_available() else "cpu")
         self.pbar = pbar
 
-        self.spec: ExperimentalModelSpec | None = None
+        self.spec: RestorationModelSpec | None = None
         self.config = None
         self.model = None
         self.model_type: str = ""
@@ -196,11 +209,11 @@ class ApolloRestorer:
         import msst_runner
         from utils.settings import get_model_from_config
 
-        spec, yaml_path, ckpt_path = resolve_experimental_model_files(
+        spec, yaml_path, ckpt_path = resolve_apollo_files(
             self.model_key,
             model_dir=self.model_dir,
-            ckpt_path=self.ckpt_path,
             config_path=self.config_path,
+            ckpt_path=self.ckpt_path,
         )
         self.spec = spec
 
@@ -269,12 +282,12 @@ class ApolloRestorer:
     def restore_array(
         self,
         audio_48k: np.ndarray,
-        sample_rate: int = SAMPLE_RATE,
+        sr: int = SAMPLE_RATE,
     ) -> np.ndarray:
         """Restore (N, 2) float32 48 kHz audio -> (N, 2) float32 48 kHz audio."""
-        if sample_rate != SAMPLE_RATE:
+        if sr != SAMPLE_RATE:
             raise ValueError(
-                f"Expected {SAMPLE_RATE} Hz input audio, got {sample_rate} Hz"
+                f"Expected {SAMPLE_RATE} Hz input audio, got {sr} Hz"
             )
         if self.model is None or self.config is None:
             raise RuntimeError("ApolloRestorer must be used inside a 'with' block")
@@ -362,6 +375,8 @@ class ApolloRestorer:
         )
         if scale_back != 1.0:
             restored_48k = (restored_48k * scale_back).astype(np.float32)
+        if not np.all(np.isfinite(restored_48k)):
+            raise RuntimeError("Apollo restoration produced non-finite samples")
         gc.collect()
         return restored_48k.astype(np.float32, copy=False)
 
@@ -370,4 +385,4 @@ class ApolloRestorer:
         audio_48k: np.ndarray,
         sample_rate: int = SAMPLE_RATE,
     ) -> np.ndarray:
-        return self.restore_array(audio_48k, sample_rate=sample_rate)
+        return self.restore_array(audio_48k, sr=sample_rate)

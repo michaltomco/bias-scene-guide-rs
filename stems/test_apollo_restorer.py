@@ -41,10 +41,12 @@ class TestApolloRegistryAndResolution(unittest.TestCase):
         self.assertIn("apollo", apollo_restorer.EXPERIMENTAL_RESTORATION_REGISTRY)
 
         spec = apollo_restorer.EXPERIMENTAL_RESTORATION_REGISTRY["apollo"]
+        self.assertIsInstance(spec, apollo_restorer.RestorationModelSpec)
         self.assertEqual(spec.key, "apollo")
         self.assertEqual(spec.model_type, "apollo")
         self.assertEqual(spec.chunk_size, 132300)
         self.assertEqual(spec.sample_rate, 44100)
+        self.assertEqual(spec.target_output_key, "restored")
         self.assertEqual(spec.yaml_filename, "config_apollo.yaml")
         self.assertEqual(spec.ckpt_filename, "apollo_pytorch_model.bin")
         self.assertEqual(
@@ -68,34 +70,34 @@ class TestApolloRegistryAndResolution(unittest.TestCase):
             cfg.write_text("model_type: apollo\n", encoding="utf-8")
             ckpt.write_bytes(b"fake-ckpt")
 
-            spec, resolved_cfg, resolved_ckpt = apollo_restorer.resolve_experimental_model_files(
+            spec, resolved_cfg, resolved_ckpt = apollo_restorer.resolve_apollo_files(
                 "apollo",
                 model_dir=root / "models",
-                ckpt_path=ckpt,
                 config_path=cfg,
+                ckpt_path=ckpt,
             )
             self.assertEqual(spec.key, "apollo")
             self.assertEqual(resolved_cfg, cfg)
             self.assertEqual(resolved_ckpt, ckpt)
 
             with self.assertRaisesRegex(FileNotFoundError, "checkpoint"):
-                apollo_restorer.resolve_experimental_model_files(
+                apollo_restorer.resolve_apollo_files(
                     "apollo",
                     model_dir=root / "models",
-                    ckpt_path=root / "missing.ckpt",
                     config_path=cfg,
+                    ckpt_path=root / "missing.ckpt",
                 )
 
             with self.assertRaisesRegex(FileNotFoundError, "config"):
-                apollo_restorer.resolve_experimental_model_files(
+                apollo_restorer.resolve_apollo_files(
                     "apollo",
                     model_dir=root / "models",
-                    ckpt_path=ckpt,
                     config_path=root / "missing.yaml",
+                    ckpt_path=ckpt,
                 )
 
             with self.assertRaises(KeyError):
-                apollo_restorer.resolve_experimental_model_files("unknown_model")
+                apollo_restorer.resolve_apollo_files("unknown_model")
 
     def test_resolve_files_prefers_local_msst_config_and_downloads_missing(self) -> None:
         import apollo_restorer
@@ -120,7 +122,7 @@ class TestApolloRegistryAndResolution(unittest.TestCase):
                 mock.patch.object(apollo_restorer, "MSST_DIR", msst_dir),
                 mock.patch.object(msst_runner, "download_atomic", side_effect=fake_download),
             ):
-                spec, resolved_cfg, resolved_ckpt = apollo_restorer.resolve_experimental_model_files(
+                spec, resolved_cfg, resolved_ckpt = apollo_restorer.resolve_apollo_files(
                     "apollo", model_dir=model_dir
                 )
 
@@ -154,6 +156,17 @@ class TestApolloRestorer(unittest.TestCase):
             load=mock.Mock(return_value={"state_dict": {"module.w": 1}}),
         )
         return fake_torch, empty_cache
+
+    def test_init_missing_override_fails_fast_without_torch(self) -> None:
+        import apollo_restorer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(apollo_restorer, "torch", None):
+                with self.assertRaisesRegex(FileNotFoundError, "config"):
+                    apollo_restorer.ApolloRestorer(config_path=root / "missing.yaml")
+                with self.assertRaisesRegex(FileNotFoundError, "checkpoint"):
+                    apollo_restorer.ApolloRestorer(ckpt_path=root / "missing.ckpt")
 
     def test_instantiation_without_torch_raises_import_error(self) -> None:
         import apollo_restorer
@@ -201,7 +214,7 @@ class TestApolloRestorer(unittest.TestCase):
         with (
             mock.patch.object(
                 apollo_restorer,
-                "resolve_experimental_model_files",
+                "resolve_apollo_files",
                 return_value=(spec, Path("/fake/apollo.yaml"), Path("/fake/apollo.ckpt")),
             ),
             mock.patch.object(apollo_restorer, "torch", fake_torch),
@@ -402,7 +415,7 @@ class TestRestoreMixApolloWiring(unittest.TestCase):
 
         import apollo_restorer
         import restore_mix
-        from test_restore_mix import _make_clean_song_mixes, _write_song_dir
+        from test_restore_mix import _make_clean_song_mixes, _sha256_map, _write_song_dir
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -410,6 +423,7 @@ class TestRestoreMixApolloWiring(unittest.TestCase):
             s0, s1 = int(2.0 * 48000), int(3.5 * 48000)
             mixes["no_guitar"][s0:s1] *= 0.05
             song_dir = _write_song_dir(root / "song", mixes)
+            hashes_before = _sha256_map(song_dir)
             out_dir = root / "out"
             report_path = root / "report.json"
             ckpt = root / "apollo_uni.ckpt"
@@ -466,7 +480,7 @@ class TestRestoreMixApolloWiring(unittest.TestCase):
                         "restore",
                         "--instruments",
                         "guitar",
-                        "--out-dir",
+                        "--output-dir",
                         str(out_dir),
                         "--report",
                         str(report_path),
@@ -474,11 +488,11 @@ class TestRestoreMixApolloWiring(unittest.TestCase):
                         str(ckpt),
                         "--apollo-config",
                         str(cfg),
-                        "--model-dir",
+                        "--apollo-model-dir",
                         str(model_dir),
-                        "--overlap",
+                        "--apollo-overlap",
                         "6",
-                        "--device",
+                        "--apollo-device",
                         "cpu",
                     ]
                 )
@@ -489,6 +503,7 @@ class TestRestoreMixApolloWiring(unittest.TestCase):
             self.assertEqual(guitar_res["status"], "restored")
             self.assertTrue(guitar_res["verification"]["passed"])
             self.assertTrue((out_dir / "no_guitar.restored.flac").is_file())
+            self.assertEqual(_sha256_map(song_dir), hashes_before)
             self.assertEqual(events[0][0], "init")
             self.assertEqual(
                 events[0][1],

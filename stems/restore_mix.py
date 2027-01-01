@@ -40,13 +40,15 @@ RestorerFn = Callable[[np.ndarray, int], np.ndarray]
 __all__ = [
     "SUB_BANDS",
     "DetectionConfig",
-    "GatingConfig",
+    "RestoreConfig",
     "RestorerFn",
     "AnomalyWindow",
     "DetectionResult",
     "load_canonical_instrument_mixes",
     "detect_spectral_holes",
-    "apply_gated_restoration",
+    "match_segment_rms",
+    "blend_restored_segments",
+    "write_restored_sidecar_atomic",
     "verify_restored_sidecar",
     "run_restoration",
     "parse_args",
@@ -98,24 +100,31 @@ class DetectionConfig:
 
 
 @dataclass(frozen=True)
-class GatingConfig:
-    """Configuration for wet/dry Hann cross-fading and bounded RMS boundary matching."""
+class RestoreConfig:
+    """Configuration for wet/dry Hann cross-fading, RMS matching, and true-peak target."""
 
     crossfade_ms: float = 100.0
-    max_rms_match_db: float = 3.0
-    neighbor_ms: float = 200.0
+    rms_match_max_db: float = 3.0
+    rms_neighbor_ms: float = 200.0
+    target_tp_dbtp: float = dsp.TARGET_TP_DBTP
 
     def __post_init__(self) -> None:
         if self.crossfade_ms < 0.0:
             raise ValueError(
                 f"crossfade_ms must be >= 0, got {self.crossfade_ms}"
             )
-        if self.max_rms_match_db < 0.0:
+        if self.rms_match_max_db < 0.0:
             raise ValueError(
-                f"max_rms_match_db must be >= 0, got {self.max_rms_match_db}"
+                f"rms_match_max_db must be >= 0, got {self.rms_match_max_db}"
             )
-        if self.neighbor_ms <= 0.0:
-            raise ValueError(f"neighbor_ms must be > 0, got {self.neighbor_ms}")
+        if self.rms_neighbor_ms <= 0.0:
+            raise ValueError(
+                f"rms_neighbor_ms must be > 0, got {self.rms_neighbor_ms}"
+            )
+        if not math.isfinite(self.target_tp_dbtp) or self.target_tp_dbtp > 0.0:
+            raise ValueError(
+                f"target_tp_dbtp must be finite and <= 0.0, got {self.target_tp_dbtp}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -634,47 +643,67 @@ def _build_flagged_mask(n_samples: int, windows: Sequence[AnomalyWindow]) -> np.
     return mask
 
 
-def _compute_neighbor_rms_match(
-    canonical: np.ndarray,
-    wet: np.ndarray,
-    start: int,
-    end: int,
-    flagged_mask: np.ndarray,
-    sr: int,
-    cfg: GatingConfig,
-) -> tuple[float, float]:
-    """Return (rms_match_db, linear_gain) clamped strictly within ±max_rms_match_db."""
-    if cfg.max_rms_match_db == 0.0:
-        return 0.0, 1.0
+_SILENCE_FLOOR_DBFS = -60.0
 
-    n_samples = len(canonical)
-    n_len = max(1, int(round(cfg.neighbor_ms * sr / 1000.0)))
+
+def match_segment_rms(
+    wet_segment: np.ndarray,
+    canonical_no: np.ndarray,
+    start_sample: int,
+    end_sample: int,
+    sr: int = dsp.SAMPLE_RATE,
+    max_db: float = 3.0,
+    neighbor_ms: float = 200.0,
+    *,
+    _flagged_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, float]:
+    """Scale wet_segment RMS toward unflagged canonical neighbors, clamped to ±max_db.
+
+    Returns ``(wet_segment, 0.0)`` when neighbor or wet audio is silent (``<= -60 dBFS``)
+    or when no unflagged neighbor samples exist.
+    """
+    wet = np.asarray(wet_segment, dtype=np.float32)
+    if max_db == 0.0 or len(wet) == 0:
+        return wet, 0.0
+
+    n_samples = len(canonical_no)
+    start = max(0, min(n_samples, int(start_sample)))
+    end = max(start, min(n_samples, int(end_sample)))
+    n_len = max(1, int(round(neighbor_ms * sr / 1000.0)))
     chunks: list[np.ndarray] = []
 
     left_start = max(0, start - n_len)
     if start > left_start:
-        left_ok = ~flagged_mask[left_start:start]
-        if np.any(left_ok):
-            chunks.append(canonical[left_start:start][left_ok])
+        left_slice = canonical_no[left_start:start]
+        if _flagged_mask is not None:
+            left_ok = ~_flagged_mask[left_start:start]
+            if np.any(left_ok):
+                chunks.append(left_slice[left_ok])
+        else:
+            chunks.append(left_slice)
 
     right_end = min(n_samples, end + n_len)
     if right_end > end:
-        right_ok = ~flagged_mask[end:right_end]
-        if np.any(right_ok):
-            chunks.append(canonical[end:right_end][right_ok])
+        right_slice = canonical_no[end:right_end]
+        if _flagged_mask is not None:
+            right_ok = ~_flagged_mask[end:right_end]
+            if np.any(right_ok):
+                chunks.append(right_slice[right_ok])
+        else:
+            chunks.append(right_slice)
 
     if not chunks:
-        return 0.0, 1.0
+        return wet, 0.0
 
     ref = np.concatenate(chunks, axis=0)
     ref_db = dsp.rms_db(ref)
     wet_db = dsp.rms_db(wet)
-    if ref_db <= -80.0 or wet_db <= -80.0:
-        return 0.0, 1.0
+    if ref_db <= _SILENCE_FLOOR_DBFS or wet_db <= _SILENCE_FLOOR_DBFS:
+        return wet, 0.0
 
-    delta_db = max(-cfg.max_rms_match_db, min(cfg.max_rms_match_db, ref_db - wet_db))
+    delta_db = float(max(-max_db, min(max_db, ref_db - wet_db)))
     gain = float(10.0 ** (delta_db / 20.0))
-    return float(delta_db), gain
+    return (wet * np.float32(gain)).astype(np.float32), delta_db
 
 
 def _hann_window_weights(seg_len: int, fade_samples: int) -> np.ndarray:
@@ -692,15 +721,15 @@ def _hann_window_weights(seg_len: int, fade_samples: int) -> np.ndarray:
     return weights
 
 
-def apply_gated_restoration(
+def blend_restored_segments(
     canonical_no: np.ndarray,
     windows: Sequence[AnomalyWindow],
     restorer: RestorerFn,
     sr: int = dsp.SAMPLE_RATE,
-    config: GatingConfig | None = None,
+    config: RestoreConfig | None = None,
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:
-    """Invoke restorer strictly on flagged windows with Hann cross-fades and ±3 dB RMS match."""
-    cfg = GatingConfig() if config is None else config
+    """Invoke restorer strictly on padded flagged windows with Hann fades and RMS match."""
+    cfg = RestoreConfig() if config is None else config
     canonical = np.asarray(canonical_no, dtype=np.float32)
     if canonical.ndim != 2:
         raise ValueError(
@@ -723,8 +752,8 @@ def apply_gated_restoration(
         if seg_len <= 0:
             continue
 
-        dry_seg = canonical[start:end].astype(np.float32, copy=True)
-        wet_raw = np.asarray(restorer(dry_seg, sr), dtype=np.float32)
+        dry_seg = canonical[start:end].copy()
+        wet_raw = np.asarray(restorer(dry_seg.copy(), sr), dtype=np.float32)
         if wet_raw.shape != dry_seg.shape:
             raise ValueError(
                 f"Restorer returned shape {wet_raw.shape}, expected {dry_seg.shape}"
@@ -732,10 +761,16 @@ def apply_gated_restoration(
         if not np.all(np.isfinite(wet_raw)):
             raise ValueError("Restorer returned non-finite audio samples")
 
-        rms_match_db, rms_gain = _compute_neighbor_rms_match(
-            canonical, wet_raw, start, end, flagged_mask, sr, cfg
+        wet_matched, rms_match_db = match_segment_rms(
+            wet_raw,
+            canonical,
+            start,
+            end,
+            sr=sr,
+            max_db=cfg.rms_match_max_db,
+            neighbor_ms=cfg.rms_neighbor_ms,
+            _flagged_mask=flagged_mask,
         )
-        wet_matched = wet_raw * np.float32(rms_gain)
         eff_fade = min(desired_fade, seg_len // 2)
         wet_w = _hann_window_weights(seg_len, eff_fade)[:, None]
         repaired[start:end] = (
@@ -747,7 +782,7 @@ def apply_gated_restoration(
                 "start_sample": start,
                 "end_sample": end,
                 "rms_match_db": round(rms_match_db, 4),
-                "applied_rms_gain": round(rms_gain, 6),
+                "applied_rms_gain": round(float(10.0 ** (rms_match_db / 20.0)), 6),
                 "crossfade_samples": int(eff_fade),
             }
         )
@@ -762,49 +797,54 @@ def _float32_to_pcm16(arr: np.ndarray) -> np.ndarray:
     )
 
 
-def _write_restored_sidecar_atomic(
-    sidecar_path: Path,
-    canonical_no_path: Path,
-    repaired: np.ndarray,
+def write_restored_sidecar_atomic(
+    dest_path: Path | str,
+    repaired_f32: np.ndarray,
+    canonical_no_path: Path | str,
     windows: Sequence[AnomalyWindow],
     sr: int = dsp.SAMPLE_RATE,
+    target_tp_dbtp: float = dsp.TARGET_TP_DBTP,
     rng: np.random.Generator | None = None,
-) -> float:
-    """Finalize repaired audio to <= -1.01 dBTP and atomically write PCM_16 FLAC.
+) -> dict[str, Any]:
+    """Finalize repaired audio to <= target_tp_dbtp and atomically write PCM_16 FLAC.
 
-    When no global true-peak attenuation is needed (applied_gain == 1.0), TPDF
-    dither is applied ONLY inside flagged windows and exact canonical int16
-    samples are copied verbatim for every unflagged index.
+    When no global true-peak attenuation is needed (global_gain == 1.0), TPDF
+    dither is applied ONLY inside flagged [ps:pe) slices and exact canonical int16
+    samples are copied verbatim for every unflagged sample.
     """
-    sidecar_path.parent.mkdir(parents=True, exist_ok=True)
+    dest = Path(dest_path)
+    can_path = Path(canonical_no_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     gen = np.random.default_rng() if rng is None else rng
 
-    tp = dsp.true_peak_4x(repaired)
-    applied_gain = float(dsp.TARGET_TP_LIN / tp) if tp > dsp.TARGET_TP_LIN else 1.0
+    target_tp_lin = float(10.0 ** (target_tp_dbtp / 20.0))
+    tp = dsp.true_peak_4x(repaired_f32)
+    global_gain = float(target_tp_lin / tp) if tp > target_tp_lin else 1.0
 
-    if applied_gain == 1.0:
-        canonical_i16, can_sr = sf.read(
-            str(canonical_no_path), dtype="int16", always_2d=True
-        )
-        if int(can_sr) != sr or canonical_i16.shape != repaired.shape:
+    if global_gain == 1.0:
+        canonical_i16, can_sr = sf.read(str(can_path), dtype="int16", always_2d=True)
+        if int(can_sr) != sr or canonical_i16.shape != repaired_f32.shape:
             raise ValueError(
-                f"Canonical {canonical_no_path.name} shape/rate "
-                f"{canonical_i16.shape}@{can_sr} != repaired {repaired.shape}@{sr}"
+                f"Canonical {can_path.name} shape/rate "
+                f"{canonical_i16.shape}@{can_sr} != repaired {repaired_f32.shape}@{sr}"
             )
         out_i16 = canonical_i16.copy()
-        flagged_mask = _build_flagged_mask(len(repaired), windows)
-        if np.any(flagged_mask):
-            dithered_flagged = dsp.tpdf_dither_16(repaired[flagged_mask], rng=gen)
-            out_i16[flagged_mask] = _float32_to_pcm16(dithered_flagged)
+        n_samples = len(repaired_f32)
+        for w in windows:
+            ps = max(0, min(n_samples, int(w.start_sample)))
+            pe = max(ps, min(n_samples, int(w.end_sample)))
+            if pe > ps:
+                dithered_slice = dsp.tpdf_dither_16(repaired_f32[ps:pe], rng=gen)
+                out_i16[ps:pe] = _float32_to_pcm16(dithered_slice)
         payload: np.ndarray = out_i16
     else:
-        scaled = (repaired.astype(np.float64) * applied_gain).astype(np.float32)
+        scaled = (repaired_f32.astype(np.float64) * global_gain).astype(np.float32)
         payload = _float32_to_pcm16(dsp.tpdf_dither_16(scaled, rng=gen))
 
     fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{sidecar_path.name}.",
+        prefix=f".{dest.name}.",
         suffix=".tmp.flac",
-        dir=str(sidecar_path.parent),
+        dir=str(dest.parent),
     )
     os.close(fd)
     tmp_path = Path(tmp_name)
@@ -824,7 +864,7 @@ def _write_restored_sidecar_atomic(
         sf.write(str(tmp_path), payload, sr, format="FLAC", subtype="PCM_16")
         with open(tmp_path, "rb") as fh:
             os.fsync(fh.fileno())
-        tmp_path.replace(sidecar_path)
+        tmp_path.replace(dest)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -832,15 +872,22 @@ def _write_restored_sidecar_atomic(
         if installed_handler:
             _stdlib_signal.signal(_stdlib_signal.SIGTERM, prev_sigterm)
 
-    return applied_gain
+    return {
+        "sidecar_path": str(dest),
+        "global_gain": round(global_gain, 8),
+        "global_gain_db": round(dsp.dbfs(global_gain), 4),
+        "pre_true_peak_dbtp": round(dsp.dbfs(tp), 4),
+        "target_tp_dbtp": float(target_tp_dbtp),
+        "dithered_flagged_only": global_gain == 1.0,
+    }
 
 
 def verify_restored_sidecar(
+    sidecar_path: Path | str,
     song_dir: Path | str,
     instrument: str,
-    sidecar_path: Path | str,
-    flagged_windows: Sequence[AnomalyWindow],
-    applied_gain: float = 1.0,
+    windows: Sequence[AnomalyWindow],
+    global_gain: float = 1.0,
 ) -> dict[str, Any]:
     """Verify an experimental restored sidecar FLAC against canonical Song mixes."""
     root = Path(song_dir)
@@ -861,6 +908,11 @@ def verify_restored_sidecar(
     if not sidecar.is_file():
         return {
             "passed": False,
+            "format_ok": False,
+            "lag_ok": False,
+            "no_clips_ok": False,
+            "true_peak_ok": False,
+            "outside_windows_ok": False,
             "sidecar_path": str(sidecar),
             "sample_rate": None,
             "channels": None,
@@ -868,11 +920,10 @@ def verify_restored_sidecar(
             "lag_samples": None,
             "clips": None,
             "true_peak_dbtp": None,
-            "applied_gain": round(float(applied_gain), 6),
-            "applied_gain_db": round(dsp.dbfs(float(applied_gain)), 4),
-            "outside_window_bit_identical": None,
+            "global_gain": round(float(global_gain), 8),
+            "global_gain_db": round(dsp.dbfs(float(global_gain)), 4),
             "outside_window_max_diff": None,
-            "gate2_complement_residual_inside_db": None,
+            "flagged_complement_residual_db": None,
             "failures": [f"Missing sidecar FLAC: {sidecar}"],
         }
 
@@ -883,6 +934,7 @@ def verify_restored_sidecar(
     sc_ch = int(sc_f32.shape[1])
     sc_len = int(len(sc_f32))
 
+    format_ok = (sc_sr_int == full_sr) and (sc_ch == 2) and (sc_len == len(full_arr))
     if sc_sr_int != full_sr:
         failures.append(f"Sidecar sample rate {sc_sr_int} != {full_sr}")
     if sc_ch != 2:
@@ -893,52 +945,58 @@ def verify_restored_sidecar(
         )
 
     clips = int(np.sum(np.abs(sc_f32) >= 0.9999))
-    if clips > 0:
+    no_clips_ok = clips == 0
+    if not no_clips_ok:
         failures.append(f"Clip failure: {clips} samples >= 0.9999")
 
     tp_lin = dsp.true_peak_4x(sc_f32)
     tp_dbtp = dsp.dbfs(tp_lin)
-    if tp_dbtp > -1.0:
+    true_peak_ok = tp_dbtp <= -1.0
+    if not true_peak_ok:
         failures.append(f"True-peak failure: {tp_dbtp:.2f} dBTP (> -1.0)")
 
     lag: int | None = None
-    outside_bit_identical: bool | None = None
+    lag_ok = False
+    outside_windows_ok = False
     outside_max_diff: float | None = None
-    comp_inside_db: float | None = None
+    flagged_complement_residual_db: float | None = None
 
-    if sc_sr_int == full_sr and sc_ch == 2 and sc_len == len(full_arr):
+    if format_ok:
         lag = dsp.lag_samples(full_arr, sc_f32)
-        if lag != 0:
+        lag_ok = lag == 0
+        if not lag_ok:
             failures.append(f"Lag failure relative to full.flac: {lag} samples")
 
-        flagged_mask = _build_flagged_mask(sc_len, flagged_windows)
+        flagged_mask = _build_flagged_mask(sc_len, windows)
         unflagged_mask = ~flagged_mask
 
-        if np.any(unflagged_mask):
-            if applied_gain == 1.0:
-                outside_bit_identical = bool(
-                    np.array_equal(sc_i16[unflagged_mask], can_no_i16[unflagged_mask])
+        if not np.any(unflagged_mask):
+            outside_windows_ok = True
+            outside_max_diff = 0.0
+        elif global_gain == 1.0:
+            outside_windows_ok = bool(
+                np.array_equal(sc_i16[unflagged_mask], can_no_i16[unflagged_mask])
+            )
+            diff = np.abs(
+                sc_f32[unflagged_mask].astype(np.float64)
+                - can_no_f32[unflagged_mask].astype(np.float64)
+            )
+            outside_max_diff = float(np.max(diff))
+            if not outside_windows_ok:
+                failures.append(
+                    "Outside-window bit-identity failure relative to canonical "
+                    f"no_{instrument}.flac (max_diff={outside_max_diff:.6f})"
                 )
-                diff = np.abs(
-                    sc_f32[unflagged_mask].astype(np.float64)
-                    - can_no_f32[unflagged_mask].astype(np.float64)
+        else:
+            expected = can_no_f32[unflagged_mask].astype(np.float64) * float(global_gain)
+            diff = np.abs(sc_f32[unflagged_mask].astype(np.float64) - expected)
+            outside_max_diff = float(np.max(diff))
+            outside_windows_ok = outside_max_diff <= 1e-4
+            if not outside_windows_ok:
+                failures.append(
+                    "Outside-window linear-gain proportionality failure "
+                    f"(max_diff={outside_max_diff:.6f} > 1e-4)"
                 )
-                outside_max_diff = float(np.max(diff))
-                if not outside_bit_identical:
-                    failures.append(
-                        "Outside-window bit-identity failure relative to canonical "
-                        f"no_{instrument}.flac (max_diff={outside_max_diff:.6f})"
-                    )
-            else:
-                expected = can_no_f32[unflagged_mask].astype(np.float64) * float(applied_gain)
-                diff = np.abs(sc_f32[unflagged_mask].astype(np.float64) - expected)
-                outside_max_diff = float(np.max(diff))
-                outside_bit_identical = False
-                if outside_max_diff > 1e-4:
-                    failures.append(
-                        "Outside-window linear-gain proportionality failure "
-                        f"(max_diff={outside_max_diff:.6f} > 1e-4)"
-                    )
 
         if np.any(flagged_mask):
             recon_in = (
@@ -946,11 +1004,18 @@ def verify_restored_sidecar(
                 + sc_f32[flagged_mask].astype(np.float64)
             )
             full_in = full_arr[flagged_mask].astype(np.float64)
-            # Informational Gate 2 complement deviation inside flagged windows.
-            comp_inside_db = round(dsp.rms_db(full_in - recon_in), 2)
+            # Informational Gate 2 complement deviation inside flagged windows (non-failing).
+            flagged_complement_residual_db = round(dsp.rms_db(full_in - recon_in), 2)
+
+    passed = format_ok and lag_ok and no_clips_ok and true_peak_ok and outside_windows_ok
 
     return {
-        "passed": len(failures) == 0,
+        "passed": passed,
+        "format_ok": format_ok,
+        "lag_ok": lag_ok,
+        "no_clips_ok": no_clips_ok,
+        "true_peak_ok": true_peak_ok,
+        "outside_windows_ok": outside_windows_ok,
         "sidecar_path": str(sidecar),
         "sample_rate": sc_sr_int,
         "channels": sc_ch,
@@ -958,13 +1023,12 @@ def verify_restored_sidecar(
         "lag_samples": lag,
         "clips": clips,
         "true_peak_dbtp": round(tp_dbtp, 2),
-        "applied_gain": round(float(applied_gain), 6),
-        "applied_gain_db": round(dsp.dbfs(float(applied_gain)), 4),
-        "outside_window_bit_identical": outside_bit_identical,
+        "global_gain": round(float(global_gain), 8),
+        "global_gain_db": round(dsp.dbfs(float(global_gain)), 4),
         "outside_window_max_diff": (
             None if outside_max_diff is None else round(outside_max_diff, 8)
         ),
-        "gate2_complement_residual_inside_db": comp_inside_db,
+        "flagged_complement_residual_db": flagged_complement_residual_db,
         "failures": failures,
     }
 
@@ -986,37 +1050,33 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _validate_apollo_overrides(
-    apollo_ckpt: Path | str | None,
     apollo_config: Path | str | None,
+    apollo_ckpt: Path | str | None,
 ) -> None:
-    if apollo_ckpt is not None:
-        ckpt_path = Path(apollo_ckpt)
-        if not ckpt_path.is_file():
-            raise FileNotFoundError(
-                f"Apollo checkpoint override not found: {ckpt_path}"
-            )
     if apollo_config is not None:
         cfg_path = Path(apollo_config)
         if not cfg_path.is_file():
-            raise FileNotFoundError(
-                f"Apollo config override not found: {cfg_path}"
-            )
+            raise FileNotFoundError(f"Apollo config override not found: {cfg_path}")
+    if apollo_ckpt is not None:
+        ckpt_path = Path(apollo_ckpt)
+        if not ckpt_path.is_file():
+            raise FileNotFoundError(f"Apollo checkpoint override not found: {ckpt_path}")
 
 
 def run_restoration(
     song_dir: Path | str,
     instruments: Sequence[str] | None = None,
     mode: str = "detect-only",
+    output_dir: Path | str | None = None,
     report_path: Path | str | None = None,
     detection_config: DetectionConfig | None = None,
-    out_dir: Path | str | None = None,
-    gating_config: GatingConfig | None = None,
+    restore_config: RestoreConfig | None = None,
     restorer: RestorerFn | None = None,
-    apollo_ckpt: Path | str | None = None,
     apollo_config: Path | str | None = None,
-    model_dir: Path | str | None = None,
-    overlap: int | None = None,
-    device: str | None = None,
+    apollo_ckpt: Path | str | None = None,
+    apollo_model_dir: Path | str | None = None,
+    apollo_overlap: int | None = None,
+    apollo_device: str | None = None,
 ) -> dict[str, Any]:
     """Run spectral-hole detection and optional gated sidecar restoration."""
     if mode not in ("detect-only", "restore"):
@@ -1024,12 +1084,12 @@ def run_restoration(
             f"Unsupported mode {mode!r}; expected 'detect-only' or 'restore'"
         )
 
-    _validate_apollo_overrides(apollo_ckpt, apollo_config)
+    _validate_apollo_overrides(apollo_config=apollo_config, apollo_ckpt=apollo_ckpt)
 
     root = Path(song_dir)
-    dest_dir = root if out_dir is None else Path(out_dir)
+    dest_dir = root if output_dir is None else Path(output_dir)
     det_cfg = DetectionConfig() if detection_config is None else detection_config
-    gate_cfg = GatingConfig() if gating_config is None else gating_config
+    res_cfg = RestoreConfig() if restore_config is None else restore_config
     full, per_instrument = load_canonical_instrument_mixes(root, instruments)
 
     # Run detection first across all target instruments so clean runs avoid any restorer work.
@@ -1041,17 +1101,22 @@ def run_restoration(
 
     any_flagged = any(bool(det.windows) for det in detections.values())
     inst_reports: dict[str, Any] = {}
+    all_passed = True
     with ExitStack() as stack:
         active_restorer: RestorerFn | None = restorer
         if mode == "restore" and any_flagged and active_restorer is None:
-            from apollo_restorer import DEFAULT_MODEL_DIR, ApolloRestorer
+            import apollo_restorer
 
-            apollo = ApolloRestorer(
-                model_dir=DEFAULT_MODEL_DIR if model_dir is None else model_dir,
-                ckpt_path=apollo_ckpt,
+            apollo = apollo_restorer.ApolloRestorer(
+                model_dir=(
+                    apollo_restorer.DEFAULT_MODEL_DIR
+                    if apollo_model_dir is None
+                    else apollo_model_dir
+                ),
                 config_path=apollo_config,
-                num_overlap=overlap,
-                device=device,
+                ckpt_path=apollo_ckpt,
+                num_overlap=apollo_overlap,
+                device=apollo_device,
             )
             active_restorer = stack.enter_context(apollo)
 
@@ -1075,55 +1140,60 @@ def run_restoration(
                     "status": "no-op",
                     "sidecar_path": None,
                     "coverage_pct": 0.0,
-                    "applied_gain": 1.0,
                     "window_count": 0,
                     "max_score": det_dict["max_score"],
                     "windows": [],
                     "detection": det_dict,
-                    "gating": [],
+                    "restoration": None,
                     "verification": None,
                 }
                 continue
 
             assert active_restorer is not None
-            repaired, gating_stats = apply_gated_restoration(
+            repaired, segment_stats = blend_restored_segments(
                 canonical_no=no_iso,
                 windows=det.windows,
                 restorer=active_restorer,
                 sr=dsp.SAMPLE_RATE,
-                config=gate_cfg,
+                config=res_cfg,
             )
             sidecar_path = dest_dir / f"no_{inst}.restored.flac"
-            applied_gain = _write_restored_sidecar_atomic(
-                sidecar_path=sidecar_path,
+            finalize_meta = write_restored_sidecar_atomic(
+                dest_path=sidecar_path,
+                repaired_f32=repaired,
                 canonical_no_path=root / f"no_{inst}.flac",
-                repaired=repaired,
                 windows=det.windows,
                 sr=dsp.SAMPLE_RATE,
+                target_tp_dbtp=res_cfg.target_tp_dbtp,
             )
             verification = verify_restored_sidecar(
+                sidecar_path=sidecar_path,
                 song_dir=root,
                 instrument=inst,
-                sidecar_path=sidecar_path,
-                flagged_windows=det.windows,
-                applied_gain=applied_gain,
+                windows=det.windows,
+                global_gain=finalize_meta["global_gain"],
             )
+            if not verification["passed"]:
+                all_passed = False
             inst_reports[inst] = {
                 "status": "restored",
                 "sidecar_path": str(sidecar_path),
                 "coverage_pct": det_dict["coverage_pct"],
-                "applied_gain": round(float(applied_gain), 6),
                 "window_count": det_dict["window_count"],
                 "max_score": det_dict["max_score"],
                 "windows": det_dict["windows"],
                 "detection": det_dict,
-                "gating": gating_stats,
+                "restoration": {
+                    **finalize_meta,
+                    "segments": segment_stats,
+                },
                 "verification": verification,
             }
 
     report: dict[str, Any] = {
         "song_dir": str(root),
         "mode": mode,
+        "passed": all_passed,
         "sample_rate": dsp.SAMPLE_RATE,
         "sample_count": int(len(full)),
         "duration_s": round(len(full) / float(dsp.SAMPLE_RATE), 4),
@@ -1165,7 +1235,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Execution mode (default: detect-only)",
     )
     ap.add_argument(
-        "--out-dir",
+        "--output-dir",
         type=Path,
         default=None,
         help="Optional output directory for restored sidecar FLACs (default: song_dir)",
@@ -1206,23 +1276,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--crossfade-ms",
         type=float,
-        default=GatingConfig.crossfade_ms,
+        default=RestoreConfig.crossfade_ms,
     )
     ap.add_argument(
-        "--max-rms-match-db",
+        "--rms-match-max-db",
         type=float,
-        default=GatingConfig.max_rms_match_db,
+        default=RestoreConfig.rms_match_max_db,
     )
     ap.add_argument(
-        "--neighbor-ms",
+        "--rms-neighbor-ms",
         type=float,
-        default=GatingConfig.neighbor_ms,
-    )
-    ap.add_argument(
-        "--apollo-ckpt",
-        type=Path,
-        default=None,
-        help="Optional local Apollo checkpoint path override",
+        default=RestoreConfig.rms_neighbor_ms,
     )
     ap.add_argument(
         "--apollo-config",
@@ -1231,19 +1295,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional local Apollo YAML config path override",
     )
     ap.add_argument(
-        "--model-dir",
+        "--apollo-ckpt",
+        type=Path,
+        default=None,
+        help="Optional local Apollo checkpoint path override",
+    )
+    ap.add_argument(
+        "--apollo-model-dir",
         type=Path,
         default=None,
         help="Optional model cache directory for default Apollo files",
     )
     ap.add_argument(
-        "--overlap",
+        "--apollo-overlap",
         type=int,
         default=None,
         help="Optional overlap factor for Apollo MSST demix inference",
     )
     ap.add_argument(
-        "--device",
+        "--apollo-device",
         type=str,
         default=None,
         help="Optional PyTorch device override for Apollo (e.g. cuda:0, cpu)",
@@ -1264,33 +1334,28 @@ def main(argv: list[str] | None = None) -> int:
         min_duration_ms=args.min_duration_ms,
         pad_ms=args.pad_ms,
     )
-    gate_cfg = GatingConfig(
+    res_cfg = RestoreConfig(
         crossfade_ms=args.crossfade_ms,
-        max_rms_match_db=args.max_rms_match_db,
-        neighbor_ms=args.neighbor_ms,
+        rms_match_max_db=args.rms_match_max_db,
+        rms_neighbor_ms=args.rms_neighbor_ms,
     )
     instruments = _parse_instruments_arg(args.instruments)
     report = run_restoration(
         song_dir=args.song_dir,
         instruments=instruments,
         mode=args.mode,
+        output_dir=args.output_dir,
         report_path=args.report,
         detection_config=det_cfg,
-        out_dir=args.out_dir,
-        gating_config=gate_cfg,
-        apollo_ckpt=args.apollo_ckpt,
+        restore_config=res_cfg,
         apollo_config=args.apollo_config,
-        model_dir=args.model_dir,
-        overlap=args.overlap,
-        device=args.device,
+        apollo_ckpt=args.apollo_ckpt,
+        apollo_model_dir=args.apollo_model_dir,
+        apollo_overlap=args.apollo_overlap,
+        apollo_device=args.apollo_device,
     )
     print(json.dumps(report, indent=2, sort_keys=True), flush=True)
-    if args.mode == "restore":
-        for inst_res in report["results"].values():
-            ver = inst_res.get("verification")
-            if ver is not None and not ver.get("passed", False):
-                return 1
-    return 0
+    return 0 if report.get("passed", True) else 1
 
 
 if __name__ == "__main__":
