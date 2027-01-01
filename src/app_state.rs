@@ -1,0 +1,704 @@
+//! Headless, GTK-free application state (`AppState`) and compact refresh plans.
+//!
+//! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
+//!
+//! During the #251 expand phase, `AppState<P>` lives alongside the legacy `App`
+//! bridge in `src/ui/mod.rs` so unmigrated UI modules keep compiling untouched
+//! while cross-subsystem transitions and headless integration tests execute
+//! directly against `AppState` with injected adapters (`FakeAudioIo`,
+//! `FakeAudioCodec`, `FakeFocusrite`, fake `mpv` player, temp-dir `SongCatalog`,
+//! and a read-only `BiasLibrarySnapshot`).
+
+#![allow(dead_code)] // Expand-phase seam consumed by #252/#253 migrations.
+
+use crate::audio_codec::AudioCodec;
+use crate::audio_io::{AudioCapture, AudioPlayback, DryDiHub, InstrumentAudio, WetAudioHub};
+use crate::audio_settings::AudioMixSettings;
+use crate::bias_audio::InstrumentAudioWorker;
+use crate::bias_library::{BiasLibrary, PresetInfo};
+use crate::focusrite_control::FocusriteControl;
+use crate::instrument_detection::{DetectedInstrument, plan_instrument_switch};
+use crate::instrument_detector::InstrumentDetector;
+use crate::lick_library::{LickCatalog, LickPreviewController};
+use crate::metronome::PlayMetronome;
+use crate::mpv::MpvPlayer;
+use crate::playback_coordinator::{
+    PlayModePlayerAdapter, PlaybackEngines, PlaybackIntent, PlaybackRuntime, RuntimeOutcome,
+};
+use crate::practice_rec::{BackingTracks, PracticeRecEngine};
+use crate::practice_routine::{
+    ActiveSession, PlaylistEffect, PracticeSessionManager, ResolvedTarget, RoutineEffect,
+    SongCatalogResolver,
+};
+use crate::rec_controller::RecordingController;
+use crate::recall_buffer::RecallAuditionPlayer;
+use crate::retune::is_valid_tuning;
+use crate::setup_session::{ActivationRequest, ActivationTarget, SetupPlan, SetupSession};
+use crate::song_catalog::{SongCatalog, SongInfo};
+use crate::tabs_session::{TabsSession, TabsUpdatePlan};
+use crate::toolbar_dropdowns::{DropdownPlan, ToolbarDropdownManager};
+use crate::tuner_session::{TunerSession, TunerSessionConfig};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// Read-only snapshot of BIAS FX 2 presets and active scenes so headless
+/// `AppState` transitions never call `BiasLibrary::global()`.
+#[derive(Clone, Debug, Default)]
+pub struct BiasLibrarySnapshot {
+    pub presets: Vec<PresetInfo>,
+    pub active_scenes: HashMap<String, i32>,
+}
+
+impl BiasLibrarySnapshot {
+    /// Capture the current global BIAS library once at the production UI boundary.
+    pub fn from_global() -> Self {
+        let lib = BiasLibrary::global();
+        let presets = lib.list_presets();
+        let active_scenes = presets
+            .iter()
+            .map(|p| (p.uuid.clone(), lib.resolve_bias_scene(&p.uuid)))
+            .collect();
+        Self {
+            presets,
+            active_scenes,
+        }
+    }
+
+    pub fn resolve_bias_scene(&self, preset_uuid: &str) -> i32 {
+        self.active_scenes.get(preset_uuid).copied().unwrap_or(1)
+    }
+}
+
+/// Cached identity of the currently loaded audio song.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedSongState {
+    pub slug: String,
+    pub title: String,
+    pub duration: f64,
+    pub tracks: BTreeMap<String, String>,
+}
+
+impl LoadedSongState {
+    pub fn from_song(song: &SongInfo) -> Self {
+        Self {
+            slug: song.slug.clone(),
+            title: song.title.clone(),
+            duration: song.duration,
+            tracks: song.tracks.clone(),
+        }
+    }
+}
+
+/// Compact refresh plan returned by [`AppState::switch_song`].
+#[derive(Clone, Debug, Default)]
+pub struct SongSwitchPlan {
+    pub ran: bool,
+    pub exited_lick_mode: bool,
+    pub setup_plan: SetupPlan,
+    pub dropdown_plan: Option<DropdownPlan>,
+    pub loaded_song: Option<LoadedSongState>,
+}
+
+/// Compact refresh plan returned by [`AppState::advance_active_session`].
+#[derive(Clone, Debug, Default)]
+pub struct SessionAdvancePlan {
+    pub routine_effects: Vec<RoutineEffect>,
+    pub playlist_effects: Vec<PlaylistEffect>,
+    pub refresh_dock: bool,
+    pub refresh_practice_hub_btn: bool,
+}
+
+/// Compact refresh plan returned by [`AppState::apply_detected_instrument_switch`].
+#[derive(Clone, Debug, Default)]
+pub struct InstrumentSwitchPlan {
+    pub instrument: Option<DetectedInstrument>,
+    pub setup_plan: SetupPlan,
+    pub next_mix_mode: Option<String>,
+    pub next_tuning_midi: Option<Vec<i32>>,
+    pub next_tuning_fold_octaves: bool,
+    pub tabs_plan: Option<TabsUpdatePlan>,
+    pub refresh_tabs_widgets: bool,
+    pub refresh_player_widgets: bool,
+}
+
+/// Bundle of headless adapters for [`AppState::new_headless`].
+pub struct HeadlessAppDeps<P> {
+    pub catalog: SongCatalog,
+    pub bias_library: BiasLibrarySnapshot,
+    pub capture_io: Arc<dyn AudioCapture>,
+    pub playback_io: Arc<dyn AudioPlayback>,
+    pub instrument_audio: Arc<dyn InstrumentAudio>,
+    pub codec: Arc<dyn AudioCodec>,
+    pub focusrite: Arc<dyn FocusriteControl>,
+    pub player: P,
+    pub profiles_path: PathBuf,
+    pub di_port: String,
+    pub auto_switch: bool,
+}
+
+/// Pure-Rust, GTK-free application state owning core domain coordinators and
+/// `PlaybackRuntime<P>`.
+pub struct AppState<P: PlayModePlayerAdapter> {
+    pub catalog: SongCatalog,
+    pub bias_library: BiasLibrarySnapshot,
+    pub setup_session: SetupSession,
+    pub loaded_song: Option<LoadedSongState>,
+    pub dropdowns: ToolbarDropdownManager,
+    pub tabs_session: TabsSession,
+    pub tuner: TunerSession,
+    pub inst_detect: InstrumentDetector,
+    pub playback: PlaybackRuntime<P>,
+    pub lick_catalog: LickCatalog,
+    pub in_lick_mode: bool,
+    pub session_mgr: PracticeSessionManager,
+    pub audio_settings: Arc<AudioMixSettings>,
+}
+
+/// Resolve a Lick target from a `LickCatalog` for routine/playlist stepping.
+pub fn resolve_lick_target(licks: &LickCatalog, lick_id: &str) -> Option<ResolvedTarget> {
+    licks.licks.iter().find(|l| l.id == lick_id).map(|l| {
+        if l.file.trim().is_empty() {
+            ResolvedTarget::Missing {
+                fallback_title: l.title.clone(),
+            }
+        } else {
+            ResolvedTarget::Found {
+                title: l.title.clone(),
+                subtitle: l
+                    .instrument
+                    .map(|i| i.label().to_string())
+                    .unwrap_or_default(),
+                duration_s: (l.duration_s > 0.0).then_some(l.duration_s),
+                default_preset_hint: l.preset_uuid.clone(),
+            }
+        }
+    })
+}
+
+impl<P: PlayModePlayerAdapter> AppState<P> {
+    /// Construct a headless `AppState` with zero GTK initialization.
+    pub fn new_headless(deps: HeadlessAppDeps<P>) -> Self {
+        let audio_settings = Arc::new(AudioMixSettings::default());
+        let wet_hub = WetAudioHub::new(deps.capture_io.clone(), crate::audio_io::CHUNK_FRAMES);
+        let di_port_shared = Arc::new(Mutex::new(deps.di_port.clone()));
+        let dry_hub = DryDiHub::new(
+            deps.capture_io.clone(),
+            crate::audio_io::CHUNK_FRAMES,
+            di_port_shared,
+        );
+        let inst_audio = InstrumentAudioWorker::with_adapter(deps.instrument_audio.clone(), |_| {});
+        let tuner = TunerSession::new(
+            TunerSessionConfig::default(),
+            dry_hub.clone(),
+            deps.instrument_audio.clone(),
+            inst_audio,
+        );
+        let inst_detect = InstrumentDetector::new(
+            dry_hub.clone(),
+            deps.focusrite,
+            deps.profiles_path,
+            false,
+            false,
+            deps.di_port,
+            |_| {},
+        );
+        let practice_eng = PracticeRecEngine::new(
+            wet_hub,
+            deps.playback_io.clone(),
+            BackingTracks::new(BTreeMap::new(), deps.codec.clone()),
+            audio_settings.clone(),
+        );
+        let engines = PlaybackEngines {
+            player: deps.player,
+            metronome: PlayMetronome::with_audio_io(
+                MpvPlayer::new(),
+                audio_settings.clone(),
+                deps.playback_io.clone(),
+            ),
+            practice: Some(practice_eng),
+            recording: RecordingController::with_dry_hub(
+                dry_hub,
+                deps.playback_io.clone(),
+                audio_settings.clone(),
+                None,
+                deps.codec.clone(),
+            ),
+            lick_preview: LickPreviewController::new(deps.codec, deps.playback_io.clone()),
+            recall_audition: RecallAuditionPlayer::new(deps.playback_io),
+        };
+        let playback = PlaybackRuntime::with_prefs(engines, audio_settings.clone(), false, false);
+
+        Self {
+            catalog: deps.catalog,
+            bias_library: deps.bias_library,
+            setup_session: SetupSession::new(deps.auto_switch),
+            loaded_song: None,
+            dropdowns: ToolbarDropdownManager::default(),
+            tabs_session: TabsSession::new(),
+            tuner,
+            inst_detect,
+            playback,
+            lick_catalog: LickCatalog::default(),
+            in_lick_mode: false,
+            session_mgr: PracticeSessionManager::new(),
+            audio_settings,
+        }
+    }
+
+    /// Core transition 1: **Song** / **Preset** / **Preset Set** switch.
+    ///
+    /// Exits Lick mode when active, runs `SetupSession::activate` against the
+    /// injected `BiasLibrarySnapshot`, closes all open overlays, and updates
+    /// `loaded_song` when a song is loaded.
+    pub fn switch_song(
+        &mut self,
+        song_slug: &str,
+        target: ActivationTarget,
+        skip_if_same_song: bool,
+        persist_prefs: bool,
+    ) -> SongSwitchPlan {
+        let exited_lick_mode = self.in_lick_mode;
+        if exited_lick_mode {
+            self.in_lick_mode = false;
+        }
+        let bias = &self.bias_library;
+        let setup_plan = self.setup_session.activate(
+            &self.catalog,
+            &bias.presets,
+            ActivationRequest {
+                song_slug,
+                target,
+                skip_if_same_song: skip_if_same_song && !exited_lick_mode,
+                persist_prefs,
+            },
+            |uuid| bias.resolve_bias_scene(uuid),
+        );
+        let ran = setup_plan.song_loaded.is_some() || setup_plan.refresh_player_widgets;
+        if !ran {
+            return SongSwitchPlan {
+                ran: false,
+                exited_lick_mode,
+                setup_plan,
+                dropdown_plan: None,
+                loaded_song: None,
+            };
+        }
+        let loaded_song = setup_plan
+            .song_loaded
+            .as_ref()
+            .map(LoadedSongState::from_song);
+        if let Some(ref loaded) = loaded_song {
+            self.loaded_song = Some(loaded.clone());
+        }
+        let dropdown_plan = Some(self.dropdowns.force_close_all());
+        SongSwitchPlan {
+            ran: true,
+            exited_lick_mode,
+            setup_plan,
+            dropdown_plan,
+            loaded_song,
+        }
+    }
+
+    /// Core transition 2: **Playlist** / **Practice Routine** advance (`delta < 0` prev, `delta >= 0` next).
+    pub fn advance_active_session(&mut self, delta: i32) -> SessionAdvancePlan {
+        let lick_fn = |id: &str| resolve_lick_target(&self.lick_catalog, id);
+        let resolver = SongCatalogResolver::new(&self.catalog, &self.bias_library.presets)
+            .with_lick_resolver(&lick_fn);
+        let (routine_effects, playlist_effects) = match self.session_mgr.active_mut() {
+            ActiveSession::Routine(r) => {
+                let re = if delta < 0 {
+                    r.prev(&resolver)
+                } else {
+                    r.next(&resolver)
+                };
+                (re, Vec::new())
+            }
+            ActiveSession::Playlist(p) => {
+                let step = if delta < 0 { -1 } else { 1 };
+                (Vec::new(), p.advance(step, &resolver))
+            }
+            ActiveSession::None => (Vec::new(), Vec::new()),
+        };
+        let has_active = !matches!(self.session_mgr.active(), ActiveSession::None);
+        SessionAdvancePlan {
+            routine_effects,
+            playlist_effects,
+            refresh_dock: has_active,
+            refresh_practice_hub_btn: has_active,
+        }
+    }
+
+    /// Core transition 3: **Instrument Detection** switch (`Bass` <-> `Guitar`).
+    ///
+    /// Aligns `SetupSession`, **Audio Mix** mode, **Tabs** **Part** preference,
+    /// and **Re-Tuning** slot using the injected `BiasLibrarySnapshot` without
+    /// touching GTK widgets or `BiasLibrary::global()`.
+    pub fn apply_detected_instrument_switch(
+        &mut self,
+        inst: DetectedInstrument,
+    ) -> InstrumentSwitchPlan {
+        let _apply_guard = self.inst_detect.enter_apply_switch();
+        let bias = &self.bias_library;
+        let setup_plan = self.setup_session.switch_for_detected_instrument(
+            &self.catalog,
+            &bias.presets,
+            inst.as_str(),
+            |uuid| bias.resolve_bias_scene(uuid),
+        );
+        let cur_mix = self.playback.state().mix_mode.clone();
+        let switch_plan = plan_instrument_switch(
+            inst,
+            &cur_mix,
+            |k| {
+                self.setup_session
+                    .song()
+                    .is_some_and(|s| s.tracks.contains_key(k))
+            },
+            self.tuner.tuning_bass_midi(),
+            self.tuner.tuning_guitar_midi(),
+        );
+        let tabs_plan = self.setup_session.song().cloned().map(|song| {
+            let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+            let preset_pref = self
+                .setup_session
+                .active_setup()
+                .tab_part_key()
+                .and_then(|k| self.catalog.preferred_tabs_part(&song.slug, k));
+            let dur = if self.playback.state().duration_s > 0.0 {
+                self.playback.state().duration_s
+            } else {
+                song.duration
+            };
+            self.tabs_session.apply_instrument_part_preference(
+                preset_pref,
+                inst.as_str(),
+                song.tabs.default_part,
+                &tcfg,
+                dur,
+            )
+        });
+        let next_tuning_midi =
+            is_valid_tuning(&switch_plan.next_tuning_midi).then_some(switch_plan.next_tuning_midi);
+        InstrumentSwitchPlan {
+            instrument: Some(inst),
+            setup_plan,
+            next_mix_mode: switch_plan.next_mix_mode.map(str::to_string),
+            next_tuning_midi,
+            next_tuning_fold_octaves: self.tuner.fold_octaves(),
+            tabs_plan,
+            refresh_tabs_widgets: true,
+            refresh_player_widgets: true,
+        }
+    }
+
+    /// Core transition 4: stop an active **Take** preview via `PlaybackRuntime`.
+    pub fn stop_take_preview(&mut self) -> RuntimeOutcome {
+        self.playback.handle(PlaybackIntent::StopRecordingPreview)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_codec::FakeAudioCodec;
+    use crate::audio_io::FakeAudioIo;
+    use crate::instrument_detection::FocusriteAlsaState;
+    use crate::practice_routine::Playlist;
+    use crate::toolbar_dropdowns::{DropdownContext, OverlayId};
+    use std::cell::RefCell;
+    use std::fs;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let n = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "maple-app-state-{label}-{}-{n}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeFocusrite;
+
+    impl FocusriteControl for FakeFocusrite {
+        fn read_state(&self, _channel: u8) -> Result<Option<FocusriteAlsaState>, String> {
+            Ok(None)
+        }
+        fn enable_inst_and_air(&self, _channel: u8) -> Result<Option<FocusriteAlsaState>, String> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakePlayer {
+        log: Rc<RefCell<Vec<String>>>,
+        pos_s: f64,
+    }
+
+    impl PlayModePlayerAdapter for FakePlayer {
+        fn play(&mut self) -> Result<Option<f64>, String> {
+            self.log.borrow_mut().push("play".to_string());
+            Ok(Some(self.pos_s))
+        }
+        fn pause(&mut self) {
+            self.log.borrow_mut().push("pause".to_string());
+        }
+        fn pause_at(&mut self, pos_s: f64) -> Option<f64> {
+            self.pos_s = pos_s;
+            self.log.borrow_mut().push(format!("pause_at({pos_s:.1})"));
+            Some(pos_s)
+        }
+        fn seek(&mut self, pos_s: f64) -> Option<f64> {
+            self.pos_s = pos_s;
+            self.log.borrow_mut().push(format!("seek({pos_s:.1})"));
+            Some(pos_s)
+        }
+        fn set_ab_loop(&mut self, start_s: f64, end_s: f64, seek: bool) -> Option<f64> {
+            self.log
+                .borrow_mut()
+                .push(format!("ab_loop({start_s:.1},{end_s:.1},{seek})"));
+            seek.then_some(start_s)
+        }
+        fn clear_ab_loop(&mut self, resume_if_paused: bool) {
+            self.log
+                .borrow_mut()
+                .push(format!("clear_ab_loop({resume_if_paused})"));
+        }
+        fn set_mix(&mut self, mix_mode: &str) {
+            self.log.borrow_mut().push(format!("mix({mix_mode})"));
+        }
+        fn set_volume(&mut self, volume: f64) {
+            self.log.borrow_mut().push(format!("vol({volume:.0})"));
+        }
+        fn set_mute(&mut self, muted: bool) {
+            self.log.borrow_mut().push(format!("mute({muted})"));
+        }
+        fn set_speed(&mut self, speed: f64) {
+            self.log.borrow_mut().push(format!("speed({speed:.2})"));
+        }
+        fn set_transpose(&mut self, semitones: i32) {
+            self.log
+                .borrow_mut()
+                .push(format!("transpose({semitones})"));
+        }
+    }
+
+    fn seed_catalog(root: &std::path::Path) -> SongCatalog {
+        let songs_dir = root.join("songs");
+        fs::create_dir_all(songs_dir.join("song-a")).expect("song-a dir");
+        fs::create_dir_all(songs_dir.join("song-b")).expect("song-b dir");
+        fs::write(songs_dir.join("song-a/full.wav"), b"stub").expect("full a");
+        fs::write(songs_dir.join("song-a/no_bass.wav"), b"stub").expect("nb a");
+        fs::write(songs_dir.join("song-a/no_guitar.wav"), b"stub").expect("ng a");
+        fs::write(songs_dir.join("song-b/full.wav"), b"stub").expect("full b");
+
+        let songs_json = serde_json::json!({
+            "songs": [
+                {
+                    "slug": "song-a",
+                    "title": "Song A",
+                    "duration": 180.0,
+                    "tracks": {
+                        "full": "song-a/full.wav",
+                        "no_bass": "song-a/no_bass.wav",
+                        "no_guitar": "song-a/no_guitar.wav"
+                    }
+                },
+                {
+                    "slug": "song-b",
+                    "title": "Song B",
+                    "duration": 210.0,
+                    "tracks": {
+                        "full": "song-b/full.wav"
+                    }
+                }
+            ]
+        });
+        let songs_file = root.join("songs.json");
+        fs::write(
+            &songs_file,
+            serde_json::to_string_pretty(&songs_json).unwrap(),
+        )
+        .expect("write songs.json");
+        SongCatalog::new(songs_file, songs_dir)
+    }
+
+    fn make_headless_state(root: &std::path::Path) -> (TempDir, AppState<FakePlayer>) {
+        let tmp = TempDir::new("headless");
+        let catalog = seed_catalog(root);
+        let fake_io = Arc::new(FakeAudioIo::ready_bias());
+        let codec = Arc::new(FakeAudioCodec::with_default_duration_s(10.0));
+        let bias_library = BiasLibrarySnapshot {
+            presets: vec![
+                PresetInfo {
+                    name: "Bass Tone".to_string(),
+                    uuid: "bass-uuid".to_string(),
+                    bank: "AI Bass".to_string(),
+                },
+                PresetInfo {
+                    name: "Guitar Tone".to_string(),
+                    uuid: "guitar-uuid".to_string(),
+                    bank: "AI Guitar".to_string(),
+                },
+            ],
+            active_scenes: HashMap::from([
+                ("bass-uuid".to_string(), 2),
+                ("guitar-uuid".to_string(), 3),
+            ]),
+        };
+        let state = AppState::new_headless(HeadlessAppDeps {
+            catalog,
+            bias_library,
+            capture_io: fake_io.clone(),
+            playback_io: fake_io.clone(),
+            instrument_audio: fake_io,
+            codec,
+            focusrite: Arc::new(FakeFocusrite),
+            player: FakePlayer::default(),
+            profiles_path: tmp.0.join("profiles.json"),
+            di_port: String::new(),
+            auto_switch: true,
+        });
+        (tmp, state)
+    }
+
+    #[test]
+    fn headless_song_switch_exits_lick_mode_and_closes_overlays() {
+        let root = TempDir::new("switch-song");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        state.in_lick_mode = true;
+        let _ = state
+            .dropdowns
+            .set_open(OverlayId::AudioMix, true, DropdownContext::default());
+        assert!(state.dropdowns.is_open(OverlayId::AudioMix));
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: false,
+            },
+            false,
+            false,
+        );
+
+        assert!(plan.ran);
+        assert!(plan.exited_lick_mode);
+        assert!(!state.in_lick_mode);
+        assert_eq!(
+            plan.loaded_song.as_ref().map(|s| s.slug.as_str()),
+            Some("song-a")
+        );
+        assert_eq!(
+            state.loaded_song.as_ref().map(|s| s.slug.as_str()),
+            Some("song-a")
+        );
+        assert!(plan.dropdown_plan.is_some());
+        assert!(!state.dropdowns.is_open(OverlayId::AudioMix));
+    }
+
+    #[test]
+    fn headless_playlist_advance_steps_forward_and_backward() {
+        let root = TempDir::new("playlist-advance");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        let playlist = Playlist {
+            id: "pl-1".to_string(),
+            name: "Warmup".to_string(),
+            song_slugs: vec!["song-a".to_string(), "song-b".to_string()],
+        };
+        {
+            let resolver = SongCatalogResolver::new(&state.catalog, &state.bias_library.presets);
+            let _ = state.session_mgr.start_playlist(&playlist, 0, &resolver);
+        }
+
+        let next = state.advance_active_session(1);
+        assert!(next.refresh_dock);
+        assert!(next.refresh_practice_hub_btn);
+        assert!(next.routine_effects.is_empty());
+        assert!(next.playlist_effects.iter().any(|e| matches!(
+            e,
+            PlaylistEffect::LoadSongAndPlay { song_slug, .. } if song_slug == "song-b"
+        )));
+
+        let prev = state.advance_active_session(-1);
+        assert!(prev.refresh_dock);
+        assert!(prev.playlist_effects.iter().any(|e| matches!(
+            e,
+            PlaylistEffect::LoadSongAndPlay { song_slug, .. } if song_slug == "song-a"
+        )));
+    }
+
+    #[test]
+    fn headless_instrument_detection_switch_aligns_mix_and_tuning() {
+        let root = TempDir::new("inst-switch");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        let _ = state.switch_song(
+            "song-a",
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: false,
+            },
+            false,
+            false,
+        );
+        let _ = state.playback.handle(PlaybackIntent::SwitchSong {
+            song: crate::playback_coordinator::SongSnapshot {
+                slug: "song-a".to_string(),
+                duration_s: 180.0,
+                available_mixes: vec![
+                    "full".to_string(),
+                    "no_bass".to_string(),
+                    "no_guitar".to_string(),
+                ],
+                scene_marker_times: Vec::new(),
+                loops: Vec::new(),
+            },
+        });
+        let _ = state.playback.handle(PlaybackIntent::SetAudioMix {
+            mix_mode: "no_guitar".to_string(),
+        });
+
+        let bass_plan = state.apply_detected_instrument_switch(DetectedInstrument::Bass);
+        assert_eq!(bass_plan.instrument, Some(DetectedInstrument::Bass));
+        assert_eq!(bass_plan.next_mix_mode.as_deref(), Some("no_bass"));
+        assert_eq!(bass_plan.next_tuning_midi, Some(vec![43, 38, 33, 28]));
+        assert!(bass_plan.refresh_tabs_widgets);
+        assert!(bass_plan.refresh_player_widgets);
+
+        let _ = state.playback.handle(PlaybackIntent::SetAudioMix {
+            mix_mode: "no_bass".to_string(),
+        });
+        let gtr_plan = state.apply_detected_instrument_switch(DetectedInstrument::Guitar);
+        assert_eq!(gtr_plan.instrument, Some(DetectedInstrument::Guitar));
+        assert_eq!(gtr_plan.next_mix_mode.as_deref(), Some("no_guitar"));
+        assert_eq!(
+            gtr_plan.next_tuning_midi,
+            Some(vec![64, 59, 55, 50, 45, 40])
+        );
+    }
+
+    #[test]
+    fn headless_stop_take_preview_returns_outcome_without_gtk() {
+        let root = TempDir::new("stop-preview");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+
+        let outcome = state.stop_take_preview();
+        assert!(outcome.error.is_none());
+        assert!(!state.playback.state().owner.is_recording_active());
+    }
+}

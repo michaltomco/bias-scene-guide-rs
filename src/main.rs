@@ -1,3 +1,4 @@
+mod app_state;
 mod audio_codec;
 mod audio_io;
 mod audio_settings;
