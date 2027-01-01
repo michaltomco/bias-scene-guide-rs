@@ -1751,9 +1751,10 @@ mod tests {
         let dec = Arc::new(crate::audio_codec::FakeAudioCodec::with_default_duration_s(
             1.0,
         ));
-        let p1 = PathBuf::from("/fake/lick1.wav");
-        let p2 = PathBuf::from("/fake/lick2.wav");
-        let p_err = PathBuf::from("/fake/bad.wav");
+        let base = std::env::temp_dir().join("maple_fake_licks");
+        let p1 = base.join("lick1.wav");
+        let p2 = base.join("lick2.wav");
+        let p_err = base.join("bad.wav");
         dec.insert_stereo_track(&p1, vec![0.25_f32; 32], SAMPLE_RATE);
         dec.insert_stereo_track(&p2, vec![0.1_f32; 16], SAMPLE_RATE);
         dec.insert_error(&p_err, "decode boom");

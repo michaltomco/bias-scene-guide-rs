@@ -17,6 +17,7 @@ from .rust_checks import (
     check_outer_clippy_allows,
     check_pure_domain_modules,
     check_spawn_parent_death,
+    check_ungated_unix_test_paths,
     check_windows_needless_return,
 )
 from .ui_checks import (
@@ -42,6 +43,7 @@ def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     check_spawn_parent_death(root, errors)
     check_cfg_unix_dead_code(root, errors)
     check_windows_needless_return(root, errors)
+    check_ungated_unix_test_paths(root, errors)
     check_doc_pointers(root, errors)
     check_css_color_purity(root, errors)
     check_banned_unicode_ui_glyphs(root, errors)
