@@ -23,8 +23,23 @@ jobs:
             python3-soundfile \
             shellcheck \
             xvfb
+      - name: Install actionlint
+        run: |
+          ACTIONLINT_VERSION="1.7.12"
+          BASE_URL="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}"
+          ARCHIVE="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          CHECKSUMS="actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          curl -fsSL -o "${TMPDIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          curl -fsSL -o "${TMPDIR}/${CHECKSUMS}" "${BASE_URL}/${CHECKSUMS}"
+          (cd "$TMPDIR" && sha256sum --ignore-missing --check "$CHECKSUMS")
+          tar -xzf "${TMPDIR}/${ARCHIVE}" -C "$TMPDIR" actionlint
+          sudo install -m 0755 "${TMPDIR}/actionlint" /usr/local/bin/actionlint
       - name: Lint shell scripts
         run: ./scripts/check --shellcheck
+      - name: Lint GitHub Actions workflows
+        run: ./scripts/check --actionlint
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -64,7 +79,7 @@ jobs:
           cargo test --locked
       - name: Package Windows runtime
         shell: pwsh
-        run: ./scripts/windows/build.ps1 -OutDir dist/maple-win64 -MsysRoot "${{ steps.msys2.outputs.msys-location }}" -Subsys ucrt64
+        run: ./scripts/windows/build.ps1 -OutDir dist/maple-win64 -MsysRoot "${{ steps.msys2.outputs.msys2-location }}" -Subsys ucrt64
       - uses: actions/upload-artifact@v4
         with:
           name: maple-win64
