@@ -333,6 +333,25 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
             )
 
 
+def _update_delimiter_depths(
+    ch: str, brace_depth: int, paren_depth: int, bracket_depth: int
+) -> tuple[int, int, int]:
+    """Update `(brace_depth, paren_depth, bracket_depth)` for a single delimiter char."""
+    if ch == "(":
+        paren_depth += 1
+    elif ch == ")":
+        paren_depth = max(0, paren_depth - 1)
+    elif ch == "[":
+        bracket_depth += 1
+    elif ch == "]":
+        bracket_depth = max(0, bracket_depth - 1)
+    elif ch == "{":
+        brace_depth += 1
+    elif ch == "}":
+        brace_depth = max(0, brace_depth - 1)
+    return brace_depth, paren_depth, bracket_depth
+
+
 def _find_fn_body_brace(source: str, match_end: int, limit: int) -> int | None:
     """Return the index of the opening `{` of a `fn` body starting from `FN_DEF_RE`'s end."""
     i = match_end - 1
@@ -367,22 +386,14 @@ def _find_fn_body_brace(source: str, match_end: int, limit: int) -> int | None:
             i = sk
             continue
         ch = source[i]
-        if ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "{":
-            if paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
-                return i
-            brace_depth += 1
-        elif ch == "}":
-            brace_depth = max(0, brace_depth - 1)
-        elif ch == ";" and paren_depth == 0 and bracket_depth == 0 and brace_depth == 0:
+        at_top = paren_depth == 0 and bracket_depth == 0 and brace_depth == 0
+        if ch == "{" and at_top:
+            return i
+        if ch == ";" and at_top:
             return None
+        brace_depth, paren_depth, bracket_depth = _update_delimiter_depths(
+            ch, brace_depth, paren_depth, bracket_depth
+        )
         i += 1
     return None
 
@@ -412,34 +423,44 @@ def _last_top_level_statement(
             i = sk
             continue
         ch = source[i]
-        if ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "{":
-            brace_depth += 1
-        elif ch == "}":
-            brace_depth = max(0, brace_depth - 1)
-            if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
-                seg_stripped = source[stmt_start : i + 1].lstrip()
-                nxt = i + 1
-                while nxt < body_end and source[nxt].isspace():
-                    nxt += 1
-                next_is_semi = nxt < body_end and source[nxt] == ";"
-                if BLOCK_STMT_START_RE.match(seg_stripped) and not next_is_semi:
-                    _record(stmt_start, i + 1)
-                    stmt_start = i + 1
-        elif ch == ";" and brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+        brace_depth, paren_depth, bracket_depth = _update_delimiter_depths(
+            ch, brace_depth, paren_depth, bracket_depth
+        )
+        at_top = brace_depth == 0 and paren_depth == 0 and bracket_depth == 0
+        if ch == "}" and at_top:
+            seg_stripped = source[stmt_start : i + 1].lstrip()
+            nxt = i + 1
+            while nxt < body_end and source[nxt].isspace():
+                nxt += 1
+            next_is_semi = nxt < body_end and source[nxt] == ";"
+            if BLOCK_STMT_START_RE.match(seg_stripped) and not next_is_semi:
+                _record(stmt_start, i + 1)
+                stmt_start = i + 1
+        elif ch == ";" and at_top:
             _record(stmt_start, i + 1)
             stmt_start = i + 1
         i += 1
 
     _record(stmt_start, body_end)
     return last_stmt
+
+
+def _skip_leading_outer_attrs(
+    source: str, start: int, limit: int
+) -> tuple[int, str]:
+    """Skip contiguous outer `#[...]` attributes starting at `start` and return `(end_offset, attrs_text)`."""
+    i = start
+    parts: list[str] = []
+    while i < limit:
+        while i < limit and source[i].isspace():
+            i += 1
+        if source.startswith("#[", i):
+            end = find_matching_delimiter(source, i + 1, "[", "]")
+            parts.append(source[i:end])
+            i = end
+        else:
+            break
+    return i, "\n".join(parts)
 
 
 def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]) -> None:
@@ -457,14 +478,7 @@ def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]
 
             attr_match = CFG_WINDOWS_RE.match(masked, span_start)
             if attr_match:
-                i = attr_match.end()
-                while i < span_end:
-                    while i < span_end and masked[i].isspace():
-                        i += 1
-                    if masked.startswith("#[", i):
-                        i = find_matching_delimiter(masked, i + 1, "[", "]")
-                    else:
-                        break
+                i, _ = _skip_leading_outer_attrs(masked, attr_match.end(), span_end)
                 if i < span_end and masked[i] == "{":
                     bodies.append(i)
 
@@ -492,18 +506,8 @@ def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]
 
 def _leading_outer_attrs_in_span(source: str, start: int, limit: int) -> str:
     """Return contiguous outer `#[...]` attributes starting at `start`."""
-    i = start
-    parts: list[str] = []
-    while i < limit:
-        while i < limit and source[i].isspace():
-            i += 1
-        if source.startswith("#[", i):
-            end = find_matching_delimiter(source, i + 1, "[", "]")
-            parts.append(source[i:end])
-            i = end
-        else:
-            break
-    return "\n".join(parts)
+    _, attrs = _skip_leading_outer_attrs(source, start, limit)
+    return attrs
 
 
 def check_ungated_unix_test_paths(repo_root: pathlib.Path, out_errors: list[str]) -> None:

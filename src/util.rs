@@ -613,11 +613,10 @@ mod tests {
 
     #[test]
     fn downloads_dir_resolves_env_user_dirs_and_fallback() {
-        let base = std::env::temp_dir().join("maple_dl_home");
-        let home = base.clone();
-        let custom_dl = base.join("custom-dl");
+        let home = std::env::temp_dir().join("maple_dl_home");
+        let custom_dl = home.join("custom-dl");
         let custom_dl_str = custom_dl.to_string_lossy().into_owned();
-        let mnt_dl = base.join("mnt-fast-downloads");
+        let mnt_dl = home.join("mnt-fast-downloads");
         let unique = format!(
             "maple_dl_cfg_{}_{}",
             std::process::id(),
