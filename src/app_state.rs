@@ -2,45 +2,33 @@
 //!
 //! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
 //!
-//! During the #251 expand phase, `AppState<P>` lives alongside the legacy `App`
-//! bridge in `src/ui/mod.rs` so unmigrated UI modules keep compiling untouched
-//! while cross-subsystem transitions and headless integration tests execute
-//! directly against `AppState` with injected adapters (`FakeAudioIo`,
-//! `FakeAudioCodec`, `FakeFocusrite`, fake `mpv` player, temp-dir `SongCatalog`,
-//! and a read-only `BiasLibrarySnapshot`).
+//! Production `App` in `src/ui/mod.rs` owns `core: AppState<MpvPlayerAdapter>`
+//! as the single owner of core domain coordinators and playback runtime, while
+//! headless integration tests construct `AppState` via `AppState::new_headless`
+//! with injected fake adapters (`FakeAudioIo`, `FakeAudioCodec`,
+//! `FakeFocusrite`, fake `mpv` player, temp-dir `SongCatalog`, and a read-only
+//! `BiasLibrarySnapshot`).
 
-#![allow(dead_code)] // Expand-phase seam consumed by #252/#253 migrations.
-
-use crate::audio_codec::AudioCodec;
-use crate::audio_io::{AudioCapture, AudioPlayback, DryDiHub, InstrumentAudio, WetAudioHub};
 use crate::audio_settings::AudioMixSettings;
-use crate::bias_audio::InstrumentAudioWorker;
 use crate::bias_library::{BiasLibrary, PresetInfo};
-use crate::focusrite_control::FocusriteControl;
 use crate::instrument_detection::{DetectedInstrument, plan_instrument_switch};
 use crate::instrument_detector::InstrumentDetector;
-use crate::lick_library::{LickCatalog, LickPreviewController};
-use crate::metronome::PlayMetronome;
-use crate::mpv::MpvPlayer;
+use crate::lick_library::LickCatalog;
 use crate::playback_coordinator::{
-    PlayModePlayerAdapter, PlaybackEngines, PlaybackIntent, PlaybackRuntime, RuntimeOutcome,
+    PlayModePlayerAdapter, PlaybackIntent, PlaybackRuntime, RuntimeOutcome,
 };
-use crate::practice_rec::{BackingTracks, PracticeRecEngine};
 use crate::practice_routine::{
-    ActiveSession, PlaylistEffect, PracticeSessionManager, ResolvedTarget, RoutineEffect,
-    SongCatalogResolver,
+    ActiveSession, AutoPauseReason, PlaylistEffect, PracticeSessionManager, ResolvedTarget,
+    RoutineEffect, RoutineItem, RoutineItemTarget, SongCatalogResolver,
 };
-use crate::rec_controller::RecordingController;
-use crate::recall_buffer::RecallAuditionPlayer;
 use crate::retune::is_valid_tuning;
 use crate::setup_session::{ActivationRequest, ActivationTarget, SetupPlan, SetupSession};
 use crate::song_catalog::{SongCatalog, SongInfo};
 use crate::tabs_session::{TabsSession, TabsUpdatePlan};
 use crate::toolbar_dropdowns::{DropdownPlan, ToolbarDropdownManager};
-use crate::tuner_session::{TunerSession, TunerSessionConfig};
+use crate::tuner_session::TunerSession;
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Read-only snapshot of BIAS FX 2 presets and active scenes so headless
 /// `AppState` transitions never call `BiasLibrary::global()`.
@@ -90,13 +78,72 @@ impl LoadedSongState {
     }
 }
 
+/// Origin of a **Song** / **Preset** / **Preset Set** activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavigationOrigin {
+    /// User explicitly navigated to a Song, Preset, or Preset Set.
+    /// Always notifies active **Practice Routines** of out-of-band navigation.
+    UserNavigation,
+    /// In-band advance driven by an active **Practice Routine** or **Repertoire** handoff.
+    InBandRoutine,
+}
+
+/// Returns `true` when navigating to `(target_song_slug, target_loop_id)` matches `item`.
+pub fn navigation_matches_routine_item(
+    item: &RoutineItem,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
+) -> bool {
+    match &item.target {
+        RoutineItemTarget::Song { song_slug } => {
+            song_slug == target_song_slug && target_loop_id.is_none()
+        }
+        RoutineItemTarget::Loop {
+            song_slug, loop_id, ..
+        } => song_slug == target_song_slug && target_loop_id == Some(loop_id.as_str()),
+        RoutineItemTarget::Lick { .. } => false,
+    }
+}
+
+/// Pure state transition for out-of-band Song/Loop navigation.
+///
+/// - Stops an active Playlist unconditionally.
+/// - Auto-pauses an active Practice Routine only when navigating outside its active item.
+pub fn apply_out_of_band_navigation(
+    session_mgr: &mut PracticeSessionManager,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
+) -> (bool, bool) {
+    match session_mgr.active_mut() {
+        ActiveSession::Playlist(p) if !p.is_stopped() => {
+            let _ = p.on_out_of_band_song_load();
+            (true, true)
+        }
+        ActiveSession::Routine(r) => {
+            let matches_current = r.current_item().is_some_and(|item| {
+                navigation_matches_routine_item(item, target_song_slug, target_loop_id)
+            });
+            if matches_current {
+                (false, false)
+            } else {
+                r.set_auto_pause(AutoPauseReason::OutOfBandSong, true);
+                (true, false)
+            }
+        }
+        _ => (false, false),
+    }
+}
+
 /// Compact refresh plan returned by [`AppState::switch_song`].
 #[derive(Clone, Debug, Default)]
 pub struct SongSwitchPlan {
     pub ran: bool,
     pub exited_lick_mode: bool,
+    pub oob_changed: bool,
+    pub oob_close_queue: bool,
     pub setup_plan: SetupPlan,
     pub dropdown_plan: Option<DropdownPlan>,
+    #[cfg(test)]
     pub loaded_song: Option<LoadedSongState>,
 }
 
@@ -112,6 +159,7 @@ pub struct SessionAdvancePlan {
 /// Compact refresh plan returned by [`AppState::apply_detected_instrument_switch`].
 #[derive(Clone, Debug, Default)]
 pub struct InstrumentSwitchPlan {
+    #[cfg(test)]
     pub instrument: Option<DetectedInstrument>,
     pub setup_plan: SetupPlan,
     pub next_mix_mode: Option<String>,
@@ -122,17 +170,32 @@ pub struct InstrumentSwitchPlan {
     pub refresh_player_widgets: bool,
 }
 
+/// Production dependencies assembled by `src/ui/run.rs` for [`AppState::from_parts`].
+pub struct AppStateParts<P> {
+    pub catalog: SongCatalog,
+    pub bias_library: BiasLibrarySnapshot,
+    pub setup_session: SetupSession,
+    pub tabs_session: TabsSession,
+    pub tuner: TunerSession,
+    pub inst_detect: InstrumentDetector,
+    pub playback: PlaybackRuntime<P>,
+    pub lick_catalog: LickCatalog,
+    pub session_mgr: PracticeSessionManager,
+    pub audio_settings: Arc<AudioMixSettings>,
+}
+
 /// Bundle of headless adapters for [`AppState::new_headless`].
+#[cfg(test)]
 pub struct HeadlessAppDeps<P> {
     pub catalog: SongCatalog,
     pub bias_library: BiasLibrarySnapshot,
-    pub capture_io: Arc<dyn AudioCapture>,
-    pub playback_io: Arc<dyn AudioPlayback>,
-    pub instrument_audio: Arc<dyn InstrumentAudio>,
-    pub codec: Arc<dyn AudioCodec>,
-    pub focusrite: Arc<dyn FocusriteControl>,
+    pub capture_io: Arc<dyn crate::audio_io::AudioCapture>,
+    pub playback_io: Arc<dyn crate::audio_io::AudioPlayback>,
+    pub instrument_audio: Arc<dyn crate::audio_io::InstrumentAudio>,
+    pub codec: Arc<dyn crate::audio_codec::AudioCodec>,
+    pub focusrite: Arc<dyn crate::focusrite_control::FocusriteControl>,
     pub player: P,
-    pub profiles_path: PathBuf,
+    pub profiles_path: std::path::PathBuf,
     pub di_port: String,
     pub auto_switch: bool,
 }
@@ -177,8 +240,40 @@ pub fn resolve_lick_target(licks: &LickCatalog, lick_id: &str) -> Option<Resolve
 }
 
 impl<P: PlayModePlayerAdapter> AppState<P> {
+    /// Construct a production `AppState` from initialized subsystems.
+    pub fn from_parts(parts: AppStateParts<P>) -> Self {
+        Self {
+            catalog: parts.catalog,
+            bias_library: parts.bias_library,
+            setup_session: parts.setup_session,
+            loaded_song: None,
+            dropdowns: ToolbarDropdownManager::default(),
+            tabs_session: parts.tabs_session,
+            tuner: parts.tuner,
+            inst_detect: parts.inst_detect,
+            playback: parts.playback,
+            lick_catalog: parts.lick_catalog,
+            in_lick_mode: false,
+            session_mgr: parts.session_mgr,
+            audio_settings: parts.audio_settings,
+        }
+    }
+
     /// Construct a headless `AppState` with zero GTK initialization.
+    #[cfg(test)]
     pub fn new_headless(deps: HeadlessAppDeps<P>) -> Self {
+        use crate::audio_io::{DryDiHub, WetAudioHub};
+        use crate::bias_audio::InstrumentAudioWorker;
+        use crate::lick_library::LickPreviewController;
+        use crate::metronome::PlayMetronome;
+        use crate::mpv::MpvPlayer;
+        use crate::playback_coordinator::PlaybackEngines;
+        use crate::practice_rec::{BackingTracks, PracticeRecEngine};
+        use crate::rec_controller::RecordingController;
+        use crate::recall_buffer::RecallAuditionPlayer;
+        use crate::tuner_session::TunerSessionConfig;
+        use std::sync::Mutex;
+
         let audio_settings = Arc::new(AudioMixSettings::default());
         let wet_hub = WetAudioHub::new(deps.capture_io.clone(), crate::audio_io::CHUNK_FRAMES);
         let di_port_shared = Arc::new(Mutex::new(deps.di_port.clone()));
@@ -229,38 +324,43 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         };
         let playback = PlaybackRuntime::with_prefs(engines, audio_settings.clone(), false, false);
 
-        Self {
+        Self::from_parts(AppStateParts {
             catalog: deps.catalog,
             bias_library: deps.bias_library,
             setup_session: SetupSession::new(deps.auto_switch),
-            loaded_song: None,
-            dropdowns: ToolbarDropdownManager::default(),
             tabs_session: TabsSession::new(),
             tuner,
             inst_detect,
             playback,
             lick_catalog: LickCatalog::default(),
-            in_lick_mode: false,
             session_mgr: PracticeSessionManager::new(),
             audio_settings,
-        }
+        })
     }
 
     /// Core transition 1: **Song** / **Preset** / **Preset Set** switch.
     ///
-    /// Exits Lick mode when active, runs `SetupSession::activate` against the
+    /// Notifies active **Practice Routines** / **Playlists** on user navigation,
+    /// exits Lick mode when active, runs `SetupSession::activate` against the
     /// injected `BiasLibrarySnapshot`, closes all open overlays, and updates
     /// `loaded_song` when a song is loaded.
     pub fn switch_song(
         &mut self,
         song_slug: &str,
         target: ActivationTarget,
+        origin: NavigationOrigin,
         skip_if_same_song: bool,
         persist_prefs: bool,
     ) -> SongSwitchPlan {
+        let (oob_changed, oob_close_queue) = if origin == NavigationOrigin::UserNavigation {
+            apply_out_of_band_navigation(&mut self.session_mgr, song_slug, None)
+        } else {
+            (false, false)
+        };
         let exited_lick_mode = self.in_lick_mode;
         if exited_lick_mode {
             self.in_lick_mode = false;
+            self.setup_session.clear_lick_mode();
         }
         let bias = &self.bias_library;
         let setup_plan = self.setup_session.activate(
@@ -279,8 +379,11 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             return SongSwitchPlan {
                 ran: false,
                 exited_lick_mode,
+                oob_changed,
+                oob_close_queue,
                 setup_plan,
                 dropdown_plan: None,
+                #[cfg(test)]
                 loaded_song: None,
             };
         }
@@ -295,8 +398,11 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         SongSwitchPlan {
             ran: true,
             exited_lick_mode,
+            oob_changed,
+            oob_close_queue,
             setup_plan,
             dropdown_plan,
+            #[cfg(test)]
             loaded_song,
         }
     }
@@ -382,6 +488,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         let next_tuning_midi =
             is_valid_tuning(&switch_plan.next_tuning_midi).then_some(switch_plan.next_tuning_midi);
         InstrumentSwitchPlan {
+            #[cfg(test)]
             instrument: Some(inst),
             setup_plan,
             next_mix_mode: switch_plan.next_mix_mode.map(str::to_string),
@@ -404,12 +511,15 @@ mod tests {
     use super::*;
     use crate::audio_codec::FakeAudioCodec;
     use crate::audio_io::FakeAudioIo;
+    use crate::focusrite_control::FocusriteControl;
     use crate::instrument_detection::FocusriteAlsaState;
     use crate::practice_routine::Playlist;
     use crate::toolbar_dropdowns::{DropdownContext, OverlayId};
     use std::cell::RefCell;
     use std::fs;
+    use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -601,6 +711,7 @@ mod tests {
             ActivationTarget::ResolveSongDefault {
                 prefer_current_if_linked: false,
             },
+            NavigationOrigin::UserNavigation,
             false,
             false,
         );
@@ -660,6 +771,7 @@ mod tests {
             ActivationTarget::ResolveSongDefault {
                 prefer_current_if_linked: false,
             },
+            NavigationOrigin::UserNavigation,
             false,
             false,
         );
@@ -858,6 +970,7 @@ mod tests {
             ActivationTarget::ResolveSongDefault {
                 prefer_current_if_linked: false,
             },
+            NavigationOrigin::UserNavigation,
             false,
             false,
         );
@@ -907,12 +1020,8 @@ mod tests {
             ActiveSession::Playlist(p) if !p.is_stopped()
         ));
 
-        // User-origin song/preset switch tears down Lick mode and notifies playlist OOB.
+        // User-origin song/preset switch tears down Lick mode and notifies playlist OOB directly.
         state.in_lick_mode = true;
-        if let ActiveSession::Playlist(p) = state.session_mgr.active_mut() {
-            let fx = p.on_out_of_band_song_load();
-            assert!(fx.contains(&PlaylistEffect::Stop));
-        }
         let plan = state.switch_song(
             "song-a",
             ActivationTarget::StandalonePreset(PresetInfo {
@@ -920,10 +1029,13 @@ mod tests {
                 name: "Bass Tone".to_string(),
                 bank: "AI Bass".to_string(),
             }),
+            NavigationOrigin::UserNavigation,
             true,
             false,
         );
         assert!(plan.ran);
+        assert!(plan.oob_changed);
+        assert!(plan.oob_close_queue);
         assert!(plan.exited_lick_mode);
         assert!(!state.in_lick_mode);
         assert!(matches!(

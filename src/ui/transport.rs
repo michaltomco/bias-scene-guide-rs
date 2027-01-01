@@ -70,7 +70,7 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
     }
     if dirty.contains(DirtyUi::TAB_TRANSPOSE) {
         let tr = a.pb().transpose;
-        let plan = a.tabs_session.set_transpose(tr);
+        let plan = a.core.tabs_session.set_transpose(tr);
         execute_tabs_plan(a, plan);
         if let Some(views) = shell::try_ui_shell() {
             views.tabs.canvas.set_transpose(tr);
@@ -119,8 +119,8 @@ pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: Deferred
         let (drawer, close_plans) = {
             let mut a = app.borrow_mut();
             a.rec_anim_active = false;
-            let p1 = a.dropdowns.close_overlay(OverlayId::RecTabParts);
-            let p2 = a.dropdowns.close_overlay(OverlayId::RecScenePicker);
+            let p1 = a.core.dropdowns.close_overlay(OverlayId::RecTabParts);
+            let p2 = a.core.dropdowns.close_overlay(OverlayId::RecScenePicker);
             let drawer = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
             (drawer, (p1, p2))
         };
@@ -159,7 +159,7 @@ pub(super) fn apply_dirty_ui(app: &Rc<RefCell<App>>, outcome: &RuntimeOutcome) {
 }
 
 pub(super) fn dispatch_playback_borrowed(a: &mut App, intent: PlaybackIntent) -> RuntimeOutcome {
-    a.playback.handle(intent)
+    a.core.playback.handle(intent)
 }
 
 pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) -> RuntimeOutcome {
@@ -187,7 +187,7 @@ pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: b
 
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
     let was_practice_capturing = app.borrow().pb().owner.is_practice_capturing();
-    let practice_popover_open = app.borrow().dropdowns.is_open(OverlayId::Practice);
+    let practice_popover_open = app.borrow().core.dropdowns.is_open(OverlayId::Practice);
     let outcome = dispatch_playback(
         app,
         PlaybackIntent::TogglePlay {
@@ -287,7 +287,7 @@ pub(super) fn apply_instrument_audio_state(a: &mut App, st: InstrumentAudioState
             a.inst_available = true;
             a.inst_vol_pct = volume.percent;
             a.inst_vol_muted = volume.muted;
-            if a.tuner.on_bias_audio_state(&st) {
+            if a.core.tuner.on_bias_audio_state(&st) {
                 a.inst_vol_muted = true;
             }
         }
@@ -423,8 +423,8 @@ pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let (refresh_parts, refresh_tuner) = {
         let a = app.borrow();
         (
-            a.dropdowns.is_open(OverlayId::TabSettings) && a.tabs_session.has_score(),
-            a.dropdowns.is_open(OverlayId::Tuner),
+            a.core.dropdowns.is_open(OverlayId::TabSettings) && a.core.tabs_session.has_score(),
+            a.core.dropdowns.is_open(OverlayId::Tuner),
         )
     };
     if refresh_parts {
@@ -454,7 +454,7 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
         kit::set_state(
             &snd.vol_btn,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(OverlayId::Sound),
+            a.core.dropdowns.is_pinned(OverlayId::Sound),
         );
         kit::set_state(&snd.vol_btn, kit::UiState::Muted, a.player().muted());
         snd.vol_icon.queue_draw();
@@ -472,10 +472,10 @@ pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
 pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
     let plan = {
         let mut a = app.borrow_mut();
-        if a.setup_session.markers().is_empty() {
+        if a.core.setup_session.markers().is_empty() {
             return;
         }
-        let next = !a.setup_session.auto_switch();
+        let next = !a.core.setup_session.auto_switch();
         a.run_setup_transition(|ss, _cat| ss.set_auto_switch(next))
     };
     let force_sw = plan.will_auto_switch;
@@ -493,7 +493,7 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
         let (deferred, eof_seq) = {
             let mut a = app_c.borrow_mut();
-            if a.setup_session.song().is_none() {
+            if a.core.setup_session.song().is_none() {
                 if let Some(rt) = shell::try_ui_runtime() {
                     rt.borrow_mut().tick_id = None;
                 }
@@ -520,13 +520,15 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                 if snap.playing && !was_playing {
                     snap_tab_clock(&mut a, Some(snap.pos));
                 } else if !snap.playing {
-                    a.tabs_session.set_paused_playhead(snap.pos);
+                    a.core.tabs_session.set_paused_playhead(snap.pos);
                 }
             }
             (deferred, snap.eof_seq)
         };
         let mut adjusted = deferred;
-        if adjusted.dirty.contains(DirtyUi::TAB_ANIM) && !app_c.borrow().dropdowns.is_tabs_open() {
+        if adjusted.dirty.contains(DirtyUi::TAB_ANIM)
+            && !app_c.borrow().core.dropdowns.is_tabs_open()
+        {
             adjusted.skip_tab_anim = true;
         }
         run_deferred_ui_actions(&app_c, adjusted);
@@ -550,33 +552,39 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(180.0)
+        a.core
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
-    let has_tabs = a.tabs_session.has_real_score() && !a.tabs_session.timed_slots().is_empty();
+    let has_tabs =
+        a.core.tabs_session.has_real_score() && !a.core.tabs_session.timed_slots().is_empty();
     let base_beats = metronome::build_beat_schedule(
         if has_tabs {
-            a.tabs_session.score()
+            a.core.tabs_session.score()
         } else {
             None
         },
         if has_tabs {
-            a.tabs_session.timed_slots()
+            a.core.tabs_session.timed_slots()
         } else {
             &[]
         },
-        a.tabs_session.part_idx(),
+        a.core.tabs_session.part_idx(),
         fb_bpm,
         dur,
     );
     let slug = a
+        .core
         .setup_session
         .song()
         .map(|s| s.slug.clone())
         .unwrap_or_default();
-    let tab_sig = a.tabs_session.view_sig().unwrap_or_default();
+    let tab_sig = a.core.tabs_session.view_sig().unwrap_or_default();
     let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
-    let audio_path = a.setup_session.song().and_then(|s| {
+    let audio_path = a.core.setup_session.song().and_then(|s| {
         s.tracks
             .get("drums")
             .or_else(|| s.tracks.get("full"))
@@ -594,13 +602,13 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         kit::set_state(
             &m.btn,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(OverlayId::Metronome),
+            a.core.dropdowns.is_pinned(OverlayId::Metronome),
         );
         m.icon.queue_draw();
         kit::set_state(
             &m.vol_row,
             kit::UiState::Muted,
-            !on || a.audio_settings.is_click_muted() || a.metronome_volume <= 0,
+            !on || a.core.audio_settings.is_click_muted() || a.metronome_volume <= 0,
         );
         kit::set_state(&m.power_btn, kit::UiState::Active, on);
         m.power_icon.set_active(on);
@@ -629,7 +637,7 @@ pub(super) fn set_metronome_offset_ms(app: &Rc<RefCell<App>>, ms: i32) {
     {
         let mut a = app.borrow_mut();
         a.metronome_offset_ms = clamped;
-        a.audio_settings.set_metronome_offset_ms(clamped);
+        a.core.audio_settings.set_metronome_offset_ms(clamped);
     }
     if let Some(views) = shell::try_ui_shell() {
         views
@@ -674,7 +682,7 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: click_audio:
     let vol = {
         let mut a = app.borrow_mut();
         a.metronome_sound = sound;
-        a.audio_settings.set_metronome_sound(sound);
+        a.core.audio_settings.set_metronome_sound(sound);
         a.rec_controller().set_metronome_sound(sound);
         refresh_metro_dropdown_widgets(&a);
         a.metronome_volume
@@ -685,8 +693,8 @@ pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: click_audio:
 
 pub(super) fn toggle_metronome_mute(app: &Rc<RefCell<App>>) {
     let a = app.borrow();
-    let next = !a.audio_settings.is_click_muted();
-    a.audio_settings.set_click_muted(next);
+    let next = !a.core.audio_settings.is_click_muted();
+    a.core.audio_settings.set_click_muted(next);
     refresh_metro_dropdown_widgets(&a);
 }
 
@@ -695,7 +703,7 @@ pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleMetronome);
         let on = a.pb().metronome_enabled;
-        if on && !a.tabs_session.has_score() {
+        if on && !a.core.tabs_session.has_score() {
             load_song_tabs_state(&mut a, false);
         }
         refresh_play_metronome_beats(&a);

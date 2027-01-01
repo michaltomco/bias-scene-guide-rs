@@ -121,8 +121,13 @@ pub fn run(
         init_inst_audio.clone(),
     );
 
-    let app = Rc::new(RefCell::new(App {
+    let (init_licks, init_lick_catalog) = {
+        let (l, c) = LickModeState::new(practice_audio_io.clone());
+        (l, c)
+    };
+    let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
+        bias_library: BiasLibrarySnapshot::from_global(),
         setup_session: {
             let mut ss = SetupSession::new(auto_switch);
             ss.set_last_preset_fallbacks(
@@ -134,7 +139,41 @@ pub fn run(
             });
             ss
         },
-        loaded_song: None,
+        tabs_session: {
+            let mut ts = TabsSession::new();
+            let _ = ts.set_instrument_tuning(Some(crate::retune::PartRetuneCfg {
+                tuning_midi: prefs.tuner_tuning_midi.clone(),
+                fold_octaves: prefs.tuner_fold_octaves,
+            }));
+            ts
+        },
+        tuner: init_tuner,
+        inst_detect: init_detector,
+        playback: new_app_playback_runtime(
+            player,
+            init_metro,
+            None,
+            RecordingController::with_dry_hub(
+                dry_di_hub.clone(),
+                practice_audio_io.clone(),
+                audio_settings.clone(),
+                None,
+                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+            ),
+            crate::lick_library::LickPreviewController::new(
+                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+                practice_audio_io.clone(),
+            ),
+            crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
+            audio_settings.clone(),
+        ),
+        lick_catalog: init_lick_catalog,
+        session_mgr: crate::practice_routine::PracticeSessionManager::new(),
+        audio_settings: audio_settings.clone(),
+    });
+
+    let app = Rc::new(RefCell::new(App {
+        core,
         size: (init_card_w, init_card_h),
         bias_state: init_bias_state,
         bias_launching: false,
@@ -156,17 +195,8 @@ pub fn run(
         theme_mode: active_theme_mode,
         last_omarchy_gen: init_omarchy_gen,
         live_theme_slug: init_live_slug,
-        dropdowns: ToolbarDropdownManager::default(),
         syncing_loop_speed: Cell::new(false),
         editing_loop_id: None,
-        tabs_session: {
-            let mut ts = TabsSession::new();
-            let _ = ts.set_instrument_tuning(Some(crate::retune::PartRetuneCfg {
-                tuning_midi: prefs.tuner_tuning_midi.clone(),
-                fold_octaves: prefs.tuner_fold_octaves,
-            }));
-            ts
-        },
         anim_active: false,
         bias_output_sink: prefs.bias_output_sink.clone(),
         bias_output_sink_shared: bias_output_sink_shared.clone(),
@@ -197,7 +227,7 @@ pub fn run(
         tab_convert_emit: None,
         hover_dropdowns: prefs.hover_dropdowns,
         inst_detect: {
-            let mut ui = InstrumentDetectionUi::new(init_detector);
+            let mut ui = InstrumentDetectionUi::new();
             ui.cal_emit = Some(cal_emit);
             ui
         },
@@ -206,7 +236,6 @@ pub fn run(
         metronome_volume: prefs.metronome_volume,
         metronome_sound: prefs.metronome_sound,
         metronome_offset_ms: prefs.metronome_offset_ms,
-        audio_settings: audio_settings.clone(),
         rec_explicit_dir: None,
         rec_tabs_visible: true,
         rec_play_pos_s: None,
@@ -215,25 +244,6 @@ pub fn run(
         rec_play_mode: WaveformPlayMode::Idle,
         rec_anim_active: false,
         syncing_rec_controls: false,
-        tuner: init_tuner,
-        playback: new_app_playback_runtime(
-            player,
-            init_metro,
-            None,
-            RecordingController::with_dry_hub(
-                dry_di_hub.clone(),
-                practice_audio_io.clone(),
-                audio_settings.clone(),
-                None,
-                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-            ),
-            crate::lick_library::LickPreviewController::new(
-                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-                practice_audio_io.clone(),
-            ),
-            crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
-            audio_settings.clone(),
-        ),
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io: practice_audio_io.clone(),
         practice_wet_hub,
@@ -244,7 +254,7 @@ pub fn run(
         practice_error_msg: None,
         syncing_practice_ui: Rc::new(Cell::new(false)),
         licks: {
-            let mut l = LickModeState::new(practice_audio_io.clone());
+            let mut l = init_licks;
             l.tab = prefs.practice_hub_tab;
             l
         },
@@ -268,8 +278,8 @@ pub fn run(
                     is_descendant(p_ref, btn.as_ref().map(|w| w.upcast_ref()))
                         || is_descendant(p_ref, drawer.as_ref().map(|w| w.upcast_ref()))
                 };
-                let sh = a.dropdowns.open_submenu().map(|id| (id, is_hit(id)));
-                let ah = a.dropdowns.active_overlay().map(|id| (id, is_hit(id)));
+                let sh = a.core.dropdowns.open_submenu().map(|id| (id, is_hit(id)));
+                let ah = a.core.dropdowns.active_overlay().map(|id| (id, is_hit(id)));
                 let mut uf = false;
                 if let Some(fw) = RootExt::focus(&win_wc)
                     && (fw.is::<Text>() || fw.is::<Entry>())
@@ -286,7 +296,7 @@ pub fn run(
                 (picked.clone(), sh, ah, dropdown_context(&a), uf)
             };
             let _ = picked;
-            let plan = app_wc.borrow_mut().dropdowns.on_outside_click(
+            let plan = app_wc.borrow_mut().core.dropdowns.on_outside_click(
                 |id| {
                     sub_hit.is_some_and(|(s, h)| s == id && h)
                         || active_hit.is_some_and(|(a_id, h)| a_id == id && h)
@@ -319,7 +329,7 @@ pub fn run(
             let ed = RootExt::focus(&win_k)
                 .map(|fw| fw.is_mapped() && (fw.is::<Text>() || fw.is::<Entry>()))
                 .unwrap_or(false);
-            (a.setup_session.song().is_some(), ed)
+            (a.core.setup_session.song().is_some(), ed)
         };
         if !has_song {
             return glib::Propagation::Proceed;
@@ -343,7 +353,7 @@ pub fn run(
                     shell::try_ui_shell().is_some_and(|s| s.songs.sheet.push_depth() > 0);
                 let esc_ctx = EscapeContext {
                     lick_preview_active: a.lick_preview().active_lick_id().is_some(),
-                    tab_loop_pick_active: a.tabs_session.loop_pick()
+                    tab_loop_pick_active: a.core.tabs_session.loop_pick()
                         != crate::tabs_session::TabLoopPick::Idle,
                     editing_loop_active: a.editing_loop_id.is_some(),
                     transpose_entry_focused,
@@ -351,7 +361,7 @@ pub fn run(
                     rec_open: a.rec_open(),
                     rec_running: a.rec_running(),
                 };
-                a.dropdowns.on_escape(esc_ctx)
+                a.core.dropdowns.on_escape(esc_ctx)
             };
             match action {
                 EscapeAction::None => {}
@@ -399,7 +409,7 @@ pub fn run(
                 let a = app_k.borrow();
                 should_handle_dock_alt_nav(
                     has_song,
-                    a.routines.dock_mode() != DockMode::Hidden,
+                    RoutinesUiState::dock_mode(&a.core.session_mgr) != DockMode::Hidden,
                     a.rec_open(),
                     is_editable_focus,
                 )
@@ -479,7 +489,7 @@ pub fn run(
         }
         match k {
             Key::space | Key::KP_Space => {
-                if app_k.borrow().dropdowns.is_open(OverlayId::Recall) {
+                if app_k.borrow().core.dropdowns.is_open(OverlayId::Recall) {
                     toggle_recall_audition(&app_k);
                 } else {
                     toggle_play(&app_k);
@@ -523,7 +533,7 @@ pub fn run(
                 glib::Propagation::Stop
             }
             Key::s => {
-                let op = !app_k.borrow().dropdowns.is_open(OverlayId::Songs);
+                let op = !app_k.borrow().core.dropdowns.is_open(OverlayId::Songs);
                 set_songs_open(&app_k, op);
                 glib::Propagation::Stop
             }
@@ -531,9 +541,9 @@ pub fn run(
                 let (so, exp, cur_sl) = {
                     let a = app_k.borrow();
                     (
-                        a.dropdowns.is_open(OverlayId::Songs),
+                        a.core.dropdowns.is_open(OverlayId::Songs),
                         a.songs_expand.is_some(),
-                        a.setup_session.song().map(|s| s.slug.clone()),
+                        a.core.setup_session.song().map(|s| s.slug.clone()),
                     )
                 };
                 if so && exp {
@@ -575,7 +585,7 @@ pub fn run(
             let mut a = app_cl.borrow_mut();
             let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
-            a.tuner.shutdown();
+            a.core.tuner.shutdown();
             a.stem_runner.cancel();
             if let Some(sw) = shell::ui_widgets()
                 && let Some(ref dw) = *sw.stem_dialog.borrow()
@@ -586,7 +596,7 @@ pub fn run(
             if let Some(h) = a.inst_detect.cal_handle.take() {
                 h.cancel();
             }
-            a.dropdowns.force_close_all()
+            a.core.dropdowns.force_close_all()
         };
         execute_dropdown_plan(&app_cl, close_plan);
         {
@@ -595,7 +605,7 @@ pub fn run(
                 s.header.sheet_host.dismiss();
             }
             stop_count_in_ui_timer(&mut a);
-            a.playback.engines_mut().player.stop_and_close();
+            a.core.playback.engines_mut().player.stop_and_close();
             rt_cl.borrow().main_loop.quit();
         }
         glib::Propagation::Proceed
@@ -651,12 +661,12 @@ pub fn run(
         }
         let detector_changed = {
             let mut a = app_t.borrow_mut();
-            if !a.dropdowns.is_open(OverlayId::Tuner) {
+            if !a.core.dropdowns.is_open(OverlayId::Tuner) {
                 return;
             }
             let mut changed = false;
             for u in batch {
-                if a.tuner.on_tuner_update(u) {
+                if a.core.tuner.on_tuner_update(u) {
                     changed = true;
                 }
             }
@@ -671,7 +681,7 @@ pub fn run(
         }
     });
     let tuner_emit: Arc<dyn Fn(TunerUpdate) + Send + Sync> = Arc::new(move |u| tuner_tx.send(u));
-    app.borrow_mut().tuner.set_emit(tuner_emit);
+    app.borrow_mut().core.tuner.set_emit(tuner_emit);
 
     // Practice Recording engine event drain -> coalesced GTK main-thread wakeup via MainThreadChannel
     let (practice_ch, practice_tx) = MainThreadChannel::<crate::practice_rec::PracticeEvent>::new();
@@ -731,9 +741,9 @@ pub fn run(
 
     let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
     let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
-    let tuner_suppress_unmute = app.borrow().tuner.bias_mute_suppressed_flag();
+    let tuner_suppress_unmute = app.borrow().core.tuner.bias_mute_suppressed_flag();
     let route_worker_for_watch = app.borrow().bias_route_worker.clone();
-    let det_for_hotplug = app.borrow().inst_detect.detector.clone();
+    let det_for_hotplug = app.borrow().core.inst_detect.clone();
     let is_capture_mode = capture_mode;
     let audio_io_for_watch = app.borrow().practice_audio_io.clone();
     crate::bias_audio::start_bias_audio_route_watcher_with_adapter(
@@ -787,7 +797,7 @@ pub fn run(
             BiasWatchMsg::State(st) => {
                 a.bias_state = st;
                 let running = st != BiasWinState::Stopped;
-                let _ = a.setup_session.on_bias_state_changed(running, |uuid| {
+                let _ = a.core.setup_session.on_bias_state_changed(running, |uuid| {
                     BiasLibrary::global().resolve_bias_scene(uuid)
                 });
                 if running {
@@ -815,7 +825,7 @@ pub fn run(
                 }
             }
             BiasWatchMsg::Scene(sc) => {
-                let plan = a.setup_session.on_footswitch_scene(sc);
+                let plan = a.core.setup_session.on_footswitch_scene(sc);
                 if plan.refresh_scene_buttons {
                     refresh_scene_btns(&a);
                 }
@@ -952,12 +962,13 @@ pub fn run(
     if !capture_mode {
         let a = app.borrow();
         let seeded = a
+            .core
             .setup_session
             .active_setup()
             .instrument()
             .and_then(crate::instrument_detection::DetectedInstrument::from_str_lossy);
-        a.inst_detect.detector.seed_effective_instrument(seeded);
-        a.inst_detect.detector.on_focusrite_hotplug();
+        a.core.inst_detect.seed_effective_instrument(seeded);
+        a.core.inst_detect.on_focusrite_hotplug();
     }
     if let Some(req) = initial_record {
         apply_record_launch_request(&app, req);
@@ -971,11 +982,12 @@ pub fn run(
             "songs-export" => {
                 let target = {
                     let a = app.borrow();
-                    if let Some(song) = a.setup_session.song() {
+                    if let Some(song) = a.core.setup_session.song() {
                         Some((song.slug.clone(), song.title.clone()))
                     } else {
                         let all_p = BiasLibrary::global().list_presets();
-                        a.catalog
+                        a.core
+                            .catalog
                             .list_playable_songs(&all_p)
                             .into_iter()
                             .next()
@@ -1005,15 +1017,15 @@ pub fn run(
                 set_tabs_open(&app, true);
                 {
                     let mut a = app.borrow_mut();
-                    if let Some(song) = a.setup_session.song().cloned() {
-                        let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                    if let Some(song) = a.core.setup_session.song().cloned() {
+                        let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
                         let dur = if a.pb().duration_s > 0.0 {
                             a.pb().duration_s
                         } else {
                             song.duration
                         };
                         let bpm = resolve_fallback_bpm(&a);
-                        let plan = a.tabs_session.load_empty_for_song(
+                        let plan = a.core.tabs_session.load_empty_for_song(
                             &song.slug,
                             &song.title,
                             dur,
@@ -1051,7 +1063,8 @@ pub fn run(
                 set_tabs_open(&app, true);
                 let target = {
                     let a = app.borrow();
-                    a.tabs_session
+                    a.core
+                        .tabs_session
                         .original_active_part()
                         .filter(|p| p.is_fretted && !p.is_percussion)
                         .map(|p| {
@@ -1079,6 +1092,7 @@ pub fn run(
             }
             "tuner-detected" => {
                 app.borrow_mut()
+                    .core
                     .tuner
                     .seed_detected_tuning(&[26, 33, 38, 43]);
                 set_toolbar_dropdown_open(&app, OverlayId::Tuner, true);
@@ -1123,7 +1137,7 @@ pub fn run(
             "instrument-calibration" => {
                 {
                     let mut a = app.borrow_mut();
-                    let mut snap = a.inst_detect.detector.snapshot();
+                    let mut snap = a.core.inst_detect.snapshot();
                     snap.focusrite_state = Some(crate::instrument_detection::FocusriteAlsaState {
                         channel: 1,
                         inst: true,

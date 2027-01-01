@@ -222,6 +222,7 @@ pub(super) fn build_mix_popover(
         b.connect_clicked(move |_| {
             let has_t = app_m
                 .borrow()
+                .core
                 .setup_session
                 .song()
                 .is_some_and(|s| s.tracks.contains_key(&mk_m));
@@ -230,8 +231,8 @@ pub(super) fn build_mix_popover(
             }
             app_m
                 .borrow()
+                .core
                 .inst_detect
-                .detector
                 .notify_user_override_if_opposing(
                     crate::instrument_detector::UserOverrideKind::AudioMix {
                         mix_mode: mk_m.clone(),
@@ -262,7 +263,7 @@ pub(super) fn build_mix_popover(
         |a| {
             let mk = a.pb().mix_mode.as_str();
             let (kind, crossed, _) = mix_icon_spec(mk);
-            let active = a.dropdowns.is_pinned(OverlayId::AudioMix);
+            let active = a.core.dropdowns.is_pinned(OverlayId::AudioMix);
             (
                 UiIcon::AudioMix {
                     kind,
@@ -315,7 +316,7 @@ pub(super) fn build_sound_popover(
                     vol: a.player().volume().round().clamp(0.0, 100.0) as u8,
                     muted: a.player().muted(),
                 },
-                a.dropdowns.is_pinned(OverlayId::Sound),
+                a.core.dropdowns.is_pinned(OverlayId::Sound),
             )
         },
         {
@@ -474,6 +475,7 @@ pub(super) fn build_sound_popover(
     tr_focus_in.connect_enter(move |_| {
         *slug_tfi.borrow_mut() = app_tfi
             .borrow()
+            .core
             .setup_session
             .song()
             .map(|s| s.slug.clone());
@@ -490,8 +492,8 @@ pub(super) fn build_sound_popover(
                 let focus_slug = slug_tfl.borrow();
                 focus_slug.as_deref().is_some_and(|slug| {
                     should_commit_transpose_focus_leave(
-                        a.dropdowns.is_open(OverlayId::Sound),
-                        a.setup_session.song().map(|s| s.slug.as_str()),
+                        a.core.dropdowns.is_open(OverlayId::Sound),
+                        a.core.setup_session.song().map(|s| s.slug.as_str()),
                         slug,
                     )
                 })
@@ -555,10 +557,10 @@ pub(super) fn build_bias_popover(
                     visible: a.bias_state == BiasWinState::Visible,
                     hidden: a.bias_state == BiasWinState::Hidden,
                     launching: a.bias_launching,
-                    pinned: a.dropdowns.is_pinned(OverlayId::BiasSound),
+                    pinned: a.core.dropdowns.is_pinned(OverlayId::BiasSound),
                     alert: bias_has_alert(a),
                 }),
-                a.dropdowns.is_pinned(OverlayId::BiasSound),
+                a.core.dropdowns.is_pinned(OverlayId::BiasSound),
             )
         },
         {
@@ -888,7 +890,7 @@ pub(super) fn build_metronome_popover(
         |a| {
             (
                 UiIcon::Metronome,
-                a.pb().metronome_enabled || a.dropdowns.is_pinned(OverlayId::Metronome),
+                a.pb().metronome_enabled || a.core.dropdowns.is_pinned(OverlayId::Metronome),
             )
         },
         {
@@ -924,7 +926,7 @@ pub(super) fn build_metronome_popover(
             (
                 UiIcon::Volume {
                     vol: a.metronome_volume.clamp(0, 100) as u8,
-                    muted: a.audio_settings.is_click_muted() || a.metronome_volume <= 0,
+                    muted: a.core.audio_settings.is_click_muted() || a.metronome_volume <= 0,
                 },
                 false,
             )
@@ -955,9 +957,9 @@ pub(super) fn build_metronome_popover(
         {
             let mut a = app_mv.borrow_mut();
             a.metronome_volume = v as i32;
-            a.audio_settings.set_click_volume_pct(v as f32);
-            if v > 0.5 && a.audio_settings.is_click_muted() {
-                a.audio_settings.set_click_muted(false);
+            a.core.audio_settings.set_click_volume_pct(v as f32);
+            if v > 0.5 && a.core.audio_settings.is_click_muted() {
+                a.core.audio_settings.set_click_muted(false);
             }
             refresh_metro_dropdown_widgets(&a);
         }
@@ -1097,14 +1099,14 @@ pub(super) fn build_metronome_popover(
         &mo_minus,
         Rc::new(move || nudge_metronome_offset(&app_mom, -METRO_OFFSET_STEP_MS)),
         app.clone(),
-        |a| a.dropdowns.is_open(OverlayId::Metronome),
+        |a| a.core.dropdowns.is_open(OverlayId::Metronome),
     );
     let app_mop = app.clone();
     attach_hold_repeat(
         &mo_plus,
         Rc::new(move || nudge_metronome_offset(&app_mop, METRO_OFFSET_STEP_MS)),
         app.clone(),
-        |a| a.dropdowns.is_open(OverlayId::Metronome),
+        |a| a.core.dropdowns.is_open(OverlayId::Metronome),
     );
     let mo_anchor = kit::icon_btn(
         UiIcon::Follow,

@@ -148,7 +148,7 @@ fn active_timeline_audio_source(a: &App) -> Option<(PathBuf, f64)> {
         let lick = a.licks.active_lick.as_ref()?;
         return Some((a.licks.licks_dir.join(&lick.file), lick.duration_s.max(0.1)));
     }
-    let song = a.setup_session.song()?;
+    let song = a.core.setup_session.song()?;
     let path_str = song
         .tracks
         .get(a.pb().mix_mode.as_str())
@@ -170,7 +170,7 @@ fn collect_uncached_song_mix_jobs(
     if a.licks.in_lick_mode() {
         return Vec::new();
     }
-    let Some(song) = a.setup_session.song() else {
+    let Some(song) = a.core.setup_session.song() else {
         return Vec::new();
     };
     let mut jobs = Vec::new();
@@ -202,7 +202,7 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
     let cur_slug = if a.licks.in_lick_mode() {
         None
     } else {
-        a.setup_session.song().map(|s| s.slug.clone())
+        a.core.setup_session.song().map(|s| s.slug.clone())
     };
     let same_song = cur_slug.is_some() && a.timeline_wf.active_song_slug == cur_slug;
     let Some((path, dur_s)) = active_timeline_audio_source(a) else {
@@ -440,7 +440,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
         draw_lick_timeline(cr, width, a);
         return;
     }
-    let Some(song) = a.setup_session.song() else {
+    let Some(song) = a.core.setup_session.song() else {
         return;
     };
     let pal = shell::try_ui_shell()
@@ -457,9 +457,10 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     let play_x = TIMELINE_PAD + (pos / dur) * track_w;
 
     let mut spans = Vec::new();
-    for (i, m) in a.setup_session.markers().iter().enumerate() {
+    for (i, m) in a.core.setup_session.markers().iter().enumerate() {
         let s0 = if i == 0 { 0.0 } else { m.time.max(0.0) };
         let s1 = a
+            .core
             .setup_session
             .markers()
             .get(i + 1)
@@ -497,7 +498,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
     }
     let _ = cr.restore();
     draw_timeline_waveform_overlay(cr, track_w, a, &pal);
-    for (idx, m) in a.setup_session.markers().iter().enumerate() {
+    for (idx, m) in a.core.setup_session.markers().iter().enumerate() {
         if idx > 0 {
             let tx = TIMELINE_PAD + (m.time.clamp(0.0, dur) / dur) * track_w;
             set_tl_color(cr, pal.tab_bg, 0.88);
@@ -613,7 +614,8 @@ pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
     let dur = (if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
-        a.setup_session
+        a.core
+            .setup_session
             .song()
             .map(|s| s.duration)
             .unwrap_or(min_dur)

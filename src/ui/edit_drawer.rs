@@ -5,14 +5,14 @@ pub(super) fn refresh_edit_btn(a: &App) {
         kit::set_state(
             &s.transport.edit_btn,
             kit::UiState::Active,
-            a.dropdowns.is_pinned(OverlayId::Edit),
+            a.core.dropdowns.is_pinned(OverlayId::Edit),
         );
         s.transport.edit_icon.queue_draw();
     }
 }
 
 pub(super) fn refresh_edit_set_bar(a: &App) {
-    let (has_set, has_override, diverged) = a.setup_session.edit_set_actions_visibility();
+    let (has_set, has_override, diverged) = a.core.setup_session.edit_set_actions_visibility();
     let (show_reset, show_promote) = edit_set_actions_visibility(has_set, diverged);
     if let Some(s) = shell::try_ui_shell() {
         s.edit.set_bar.set_visible(show_reset);
@@ -42,7 +42,9 @@ pub(super) fn reset_active_set_timeline(app: &Rc<RefCell<App>>) {
     let plan = {
         let mut a_guard = app.borrow_mut();
         let a = &mut *a_guard;
-        a.setup_session.reset_active_set_timeline(&mut a.catalog)
+        a.core
+            .setup_session
+            .reset_active_set_timeline(&mut a.core.catalog)
     };
     if let Some(ref err) = plan.edit_error {
         eprintln!("{err}");
@@ -54,7 +56,9 @@ pub(super) fn promote_active_set_timeline(app: &Rc<RefCell<App>>) {
     let plan = {
         let mut a_guard = app.borrow_mut();
         let a = &mut *a_guard;
-        a.setup_session.promote_active_set_timeline(&mut a.catalog)
+        a.core
+            .setup_session
+            .promote_active_set_timeline(&mut a.core.catalog)
     };
     if let Some(ref err) = plan.edit_error {
         eprintln!("{err}");
@@ -66,7 +70,9 @@ pub(super) fn apply_markers(app: &Rc<RefCell<App>>, new_markers: Vec<Marker>, re
     let mut plan = {
         let mut a_guard = app.borrow_mut();
         let a = &mut *a_guard;
-        a.setup_session.edit_markers(&mut a.catalog, new_markers)
+        a.core
+            .setup_session
+            .edit_markers(&mut a.core.catalog, new_markers)
     };
     if let Some(ref err) = plan.edit_error {
         eprintln!("{err}");
@@ -87,10 +93,14 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         let d = if a.pb().duration_s > 0.0 {
             a.pb().duration_s
         } else {
-            a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+            a.core
+                .setup_session
+                .song()
+                .map(|s| s.duration)
+                .unwrap_or(0.0)
         };
         let cap = a.active_scene_capacity();
-        let ms_len = a.setup_session.markers().len();
+        let ms_len = a.core.setup_session.markers().len();
         if a.edit_picker_row.map(|r| r >= ms_len).unwrap_or(false)
             || edit_scene_picker_mode(cap) != EditScenePickerMode::GridBadge
         {
@@ -99,11 +109,12 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         (
             rb,
             sgs,
-            a.setup_session.markers().to_vec(),
+            a.core.setup_session.markers().to_vec(),
             d,
             cap,
             a.edit_picker_row,
-            a.setup_session
+            a.core
+                .setup_session
                 .song()
                 .map(|s| s.slug.clone())
                 .unwrap_or_default(),
@@ -179,7 +190,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                     sb.set_child(Some(&dot));
                     let app_c = app.clone();
                     sb.connect_clicked(move |_| {
-                        let mut ms = app_c.borrow().setup_session.markers().to_vec();
+                        let mut ms = app_c.borrow().core.setup_session.markers().to_vec();
                         if idx < ms.len() {
                             ms[idx].scene = sc_num;
                             apply_markers(&app_c, ms, true);
@@ -302,7 +313,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         attach_hold_repeat(
             &minus,
             Rc::new(move || {
-                let mut ms = app_m.borrow().setup_session.markers().to_vec();
+                let mut ms = app_m.borrow().core.setup_session.markers().to_vec();
                 if idx >= ms.len() {
                     return;
                 }
@@ -314,14 +325,14 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 apply_markers(&app_m, ms, false);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(OverlayId::Edit),
+            |a| a.core.dropdowns.is_open(OverlayId::Edit),
         );
         let entry_p = entry.clone();
         let app_p = app.clone();
         attach_hold_repeat(
             &plus,
             Rc::new(move || {
-                let mut ms = app_p.borrow().setup_session.markers().to_vec();
+                let mut ms = app_p.borrow().core.setup_session.markers().to_vec();
                 if idx >= ms.len() {
                     return;
                 }
@@ -333,13 +344,13 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 apply_markers(&app_p, ms, false);
             }),
             app.clone(),
-            |a| a.dropdowns.is_open(OverlayId::Edit),
+            |a| a.core.dropdowns.is_open(OverlayId::Edit),
         );
 
         let app_e = app.clone();
         entry.connect_activate(move |e| {
             if let Some(nt) = parse_time(&e.text(), dur) {
-                let mut ms = app_e.borrow().setup_session.markers().to_vec();
+                let mut ms = app_e.borrow().core.setup_session.markers().to_vec();
                 if idx < ms.len() {
                     ms[idx].time = nt;
                     apply_markers(&app_e, ms, true);
@@ -359,10 +370,10 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
             let should_commit = {
                 let a = app_c.borrow();
                 should_commit_edit_marker_focus_leave(
-                    a.dropdowns.is_open(OverlayId::Edit),
-                    a.setup_session.song().map(|s| s.slug.as_str()),
+                    a.core.dropdowns.is_open(OverlayId::Edit),
+                    a.core.setup_session.song().map(|s| s.slug.as_str()),
                     &row_song_slug,
-                    a.setup_session.markers().get(idx),
+                    a.core.setup_session.markers().get(idx),
                     orig_time,
                     orig_scene,
                 )
@@ -371,7 +382,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 return;
             }
             if let Some(nt) = parse_time(txt, dur) {
-                let mut ms = app_c.borrow().setup_session.markers().to_vec();
+                let mut ms = app_c.borrow().core.setup_session.markers().to_vec();
                 if idx < ms.len() && (ms[idx].time - nt).abs() >= 0.005 {
                     ms[idx].time = nt;
                     apply_markers(app_c, ms, false);
@@ -402,7 +413,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
         sgs.2.add_widget(&del);
         let app_d = app.clone();
         del.connect_clicked(move |_| {
-            let mut ms = app_d.borrow().setup_session.markers().to_vec();
+            let mut ms = app_d.borrow().core.setup_session.markers().to_vec();
             if idx < ms.len() {
                 ms.remove(idx);
                 app_d.borrow_mut().edit_picker_row = None;
@@ -460,7 +471,7 @@ pub(super) fn rebuild_edit_rows(app: &Rc<RefCell<App>>) {
                 gb.set_child(Some(&gdot));
                 let app_g = app.clone();
                 gb.connect_clicked(move |_| {
-                    let mut ms = app_g.borrow().setup_session.markers().to_vec();
+                    let mut ms = app_g.borrow().core.setup_session.markers().to_vec();
                     if idx < ms.len() {
                         ms[idx].scene = sc_num;
                         app_g.borrow_mut().edit_picker_row = None;
@@ -516,7 +527,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) -> Ed
     auto_btn.set_valign(Align::Center);
     auto_btn.set_focusable(false);
     auto_btn.set_focus_on_click(false);
-    auto_btn.set_sensitive(!app.borrow().setup_session.markers().is_empty());
+    auto_btn.set_sensitive(!app.borrow().core.setup_session.markers().is_empty());
     let app_ac = app.clone();
     auto_btn.connect_clicked(move |_| toggle_auto(&app_ac));
     edit_ctrl_row.append(&auto_btn);
@@ -592,7 +603,7 @@ pub(super) fn build_edit_drawer(app: &Rc<RefCell<App>>, edit_btn: &Button) -> Ed
     add_btn.set_focus_on_click(false);
     let app_add = app.clone();
     add_btn.connect_clicked(move |_| {
-        let mut ms = app_add.borrow().setup_session.markers().to_vec();
+        let mut ms = app_add.borrow().core.setup_session.markers().to_vec();
         let cur = (app_add.borrow().pb().position_s * 100.0).round() / 100.0;
         ms.push(Marker {
             time: cur,

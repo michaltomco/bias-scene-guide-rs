@@ -268,7 +268,7 @@ pub(super) fn build_compact_overflow_popover(
         {
             let mut a = app_ms.borrow_mut();
             a.metronome_volume = v as i32;
-            a.audio_settings.set_click_volume_pct(v as f32);
+            a.core.audio_settings.set_click_volume_pct(v as f32);
             refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_ms, false);
@@ -382,6 +382,7 @@ pub(super) fn build_compact_overflow_popover(
     btn.connect_clicked(move |_| {
         let next_open = !app_ob
             .borrow()
+            .core
             .dropdowns
             .is_open(OverlayId::CompactOverflow);
         set_compact_overflow_open(&app_ob, next_open);
@@ -525,7 +526,7 @@ pub(super) fn build_app_settings_drawer(
                 *shared = txt.clone();
             }
             if !a.capture_mode {
-                a.inst_detect.detector.on_di_port_changed(txt);
+                a.core.inst_detect.on_di_port_changed(txt);
             }
             drop(a);
             schedule_prefs_save(&app_rpe, false);
@@ -680,7 +681,7 @@ pub(super) fn build_app_settings_drawer(
                     }
                     a.routines.routine_cue_chime = on;
                     if let crate::practice_routine::ActiveSession::Routine(r) =
-                        a.routines.session_mgr.active_mut()
+                        a.core.session_mgr.active_mut()
                     {
                         r.set_cue_chime_enabled(on);
                     }
@@ -866,7 +867,7 @@ pub(super) fn build_header_row(
             h as f64,
             icons::UiIcon::Gear,
             &pal,
-            a.dropdowns.is_pinned(OverlayId::AppSettings),
+            a.core.dropdowns.is_pinned(OverlayId::AppSettings),
         );
     });
     ctx.registry.register_area(&app_settings_icon);
@@ -929,7 +930,7 @@ pub(super) fn build_songs_header_btn(app: &Rc<RefCell<App>>, ctx: &kit::UiKitCon
     );
     let app_sb = app.clone();
     songs_btn.connect_clicked(move |_| {
-        let op = !app_sb.borrow().dropdowns.is_open(OverlayId::Songs);
+        let op = !app_sb.borrow().core.dropdowns.is_open(OverlayId::Songs);
         set_songs_open(&app_sb, op);
     });
     songs_btn

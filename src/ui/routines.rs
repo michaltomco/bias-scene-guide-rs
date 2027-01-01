@@ -247,12 +247,13 @@ pub(super) struct RoutinesWidgets {
     pub(super) summary_save_btn: Option<Button>,
 }
 
+pub(super) use crate::app_state::apply_out_of_band_navigation;
+
 pub(super) struct RoutinesUiState {
     pub(super) routines_path: PathBuf,
     pub(super) playlists_path: PathBuf,
     pub(super) routine_store: RoutineStore,
     pub(super) playlist_store: PlaylistStore,
-    pub(super) session_mgr: PracticeSessionManager,
     pub(super) last_routine_id: String,
     pub(super) routine_cue_chime: bool,
     pub(super) expanded_routine_id: Option<String>,
@@ -295,7 +296,6 @@ impl RoutinesUiState {
             playlists_path,
             routine_store,
             playlist_store,
-            session_mgr: PracticeSessionManager::new(),
             last_routine_id,
             routine_cue_chime,
             expanded_routine_id: None,
@@ -317,16 +317,18 @@ impl RoutinesUiState {
         }
     }
 
-    pub(super) fn dock_mode(&self) -> DockMode {
-        match self.session_mgr.active() {
+    pub(super) fn dock_mode(session_mgr: &PracticeSessionManager) -> DockMode {
+        match session_mgr.active() {
             ActiveSession::Routine(_) => DockMode::Routine,
             ActiveSession::Playlist(p) if !p.is_stopped() => DockMode::Playlist,
             _ => DockMode::Hidden,
         }
     }
 
-    pub(super) fn active_routine_progress(&self) -> Option<(usize, usize, bool)> {
-        match self.session_mgr.active() {
+    pub(super) fn active_routine_progress(
+        session_mgr: &PracticeSessionManager,
+    ) -> Option<(usize, usize, bool)> {
+        match session_mgr.active() {
             ActiveSession::Routine(r) => {
                 let total = r.items().len();
                 if total == 0 {
@@ -397,8 +399,9 @@ fn resolve_routine_target(
     fallback: Option<&str>,
 ) -> ResolvedTarget {
     let all_presets = BiasLibrary::global().list_presets();
-    let lick_fn = |id: &str| resolve_lick_target(&a.licks.catalog, id);
-    let resolver = SongCatalogResolver::new(&a.catalog, &all_presets).with_lick_resolver(&lick_fn);
+    let lick_fn = |id: &str| resolve_lick_target(&a.core.lick_catalog, id);
+    let resolver =
+        SongCatalogResolver::new(&a.core.catalog, &all_presets).with_lick_resolver(&lick_fn);
     resolver.resolve(target, fallback)
 }
 
@@ -411,8 +414,9 @@ fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&s
 
 fn count_missing_items(a: &App, items: &[RoutineItem]) -> usize {
     let all_presets = BiasLibrary::global().list_presets();
-    let lick_fn = |id: &str| resolve_lick_target(&a.licks.catalog, id);
-    let resolver = SongCatalogResolver::new(&a.catalog, &all_presets).with_lick_resolver(&lick_fn);
+    let lick_fn = |id: &str| resolve_lick_target(&a.core.lick_catalog, id);
+    let resolver =
+        SongCatalogResolver::new(&a.core.catalog, &all_presets).with_lick_resolver(&lick_fn);
     items
         .iter()
         .filter(|i| {
@@ -428,6 +432,7 @@ fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {
     match seed {
         RepertoireQueueSeed::Song { song_slug } => {
             let title = a
+                .core
                 .catalog
                 .list_repertoire_songs()
                 .into_iter()
@@ -437,7 +442,7 @@ fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {
             RoutineItem::new(RoutineItemTarget::song(song_slug)).with_fallback_title(Some(title))
         }
         RepertoireQueueSeed::Loop { song_slug, loop_id } => {
-            let songs = a.catalog.list_repertoire_songs();
+            let songs = a.core.catalog.list_repertoire_songs();
             let fallback = songs
                 .iter()
                 .find(|s| s.slug == song_slug)
@@ -464,9 +469,8 @@ pub(super) fn quick_queue_repertoire_seed(app: &Rc<RefCell<App>>, seed: Repertoi
         let item = routine_item_from_seed(&a, seed);
         let last_id = a.routines.last_routine_id.clone();
         let outcome = {
-            let App { routines, .. } = &mut *a;
-            routines
-                .session_mgr
+            let App { core, routines, .. } = &mut *a;
+            core.session_mgr
                 .quick_queue_item(&mut routines.routine_store, &last_id, item)
         };
         let target_id = match outcome {
@@ -501,16 +505,12 @@ pub(super) fn start_quick_queue_from_repertoire(
         a.routines.summary = None;
         a.routines.adhoc_to_save = Some(routine.clone());
         a.routines.last_tick_instant = Some(Instant::now());
-        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
-        let App {
-            catalog,
-            licks,
-            routines,
-            ..
-        } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        let fx = routines
+        let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let App { core, .. } = &mut *a;
+        let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+        let resolver =
+            SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
+        let fx = core
             .session_mgr
             .start_routine(&routine, true, chime, &resolver);
         (fx, close_plan)
@@ -526,51 +526,6 @@ pub(super) fn start_quick_queue_from_repertoire(
 
 /// Returns `true` when an out-of-band navigation target points at the active
 /// Routine item itself (so jumping to it must NOT auto-pause the Routine).
-pub(super) fn navigation_matches_routine_item(
-    item: &RoutineItem,
-    target_song_slug: &str,
-    target_loop_id: Option<&str>,
-) -> bool {
-    match &item.target {
-        RoutineItemTarget::Song { song_slug } => {
-            song_slug == target_song_slug && target_loop_id.is_none()
-        }
-        RoutineItemTarget::Loop {
-            song_slug, loop_id, ..
-        } => song_slug == target_song_slug && target_loop_id == Some(loop_id.as_str()),
-        RoutineItemTarget::Lick { .. } => false,
-    }
-}
-
-/// Pure state transition for out-of-band Song/Loop navigation.
-///
-/// - Stops an active Playlist unconditionally.
-/// - Auto-pauses an active Practice Routine only when navigating outside its active item.
-pub(super) fn apply_out_of_band_navigation(
-    session_mgr: &mut PracticeSessionManager,
-    target_song_slug: &str,
-    target_loop_id: Option<&str>,
-) -> (bool, bool) {
-    match session_mgr.active_mut() {
-        ActiveSession::Playlist(p) if !p.is_stopped() => {
-            let _ = p.on_out_of_band_song_load();
-            (true, true)
-        }
-        ActiveSession::Routine(r) => {
-            let matches_current = r.current_item().is_some_and(|item| {
-                navigation_matches_routine_item(item, target_song_slug, target_loop_id)
-            });
-            if matches_current {
-                (false, false)
-            } else {
-                r.set_auto_pause(AutoPauseReason::OutOfBandSong, true);
-                (true, false)
-            }
-        }
-        _ => (false, false),
-    }
-}
-
 pub(super) fn notify_out_of_band_navigation(
     app: &Rc<RefCell<App>>,
     target_song_slug: &str,
@@ -581,13 +536,10 @@ pub(super) fn notify_out_of_band_navigation(
         if a.routines.suppress_oob_depth > 0 {
             return;
         }
-        let (changed, close_queue) = apply_out_of_band_navigation(
-            &mut a.routines.session_mgr,
-            target_song_slug,
-            target_loop_id,
-        );
+        let (changed, close_queue) =
+            apply_out_of_band_navigation(&mut a.core.session_mgr, target_song_slug, target_loop_id);
         let close_plan = if close_queue {
-            Some(a.dropdowns.close_overlay(OverlayId::PlaylistQueue))
+            Some(a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue))
         } else {
             None
         };
@@ -610,7 +562,7 @@ pub(super) fn set_routine_auto_pause(
 ) {
     let changed = {
         let mut a = app.borrow_mut();
-        if let ActiveSession::Routine(r) = a.routines.session_mgr.active_mut() {
+        if let ActiveSession::Routine(r) = a.core.session_mgr.active_mut() {
             r.set_auto_pause(reason, active);
             true
         } else {
@@ -641,12 +593,10 @@ pub(super) fn poll_routines_and_playlists(app: &Rc<RefCell<App>>, eof_seq: u64) 
         a.routines.last_eof_seq = eof_seq;
 
         let all_presets = BiasLibrary::global().list_presets();
-        let App {
-            catalog, routines, ..
-        } = &mut *a;
-        let resolver = SongCatalogResolver::new(catalog, &all_presets);
+        let App { core, .. } = &mut *a;
+        let resolver = SongCatalogResolver::new(&core.catalog, &all_presets);
 
-        match routines.session_mgr.active_mut() {
+        match core.session_mgr.active_mut() {
             ActiveSession::Routine(r) => {
                 let effs = r.tick(dt_s);
                 (effs, Vec::new(), true)
@@ -756,6 +706,7 @@ pub(super) fn apply_playlist_effects(app: &Rc<RefCell<App>>, effects: Vec<Playli
             PlaylistEffect::Stop => {
                 let _ = app
                     .borrow_mut()
+                    .core
                     .dropdowns
                     .close_overlay(OverlayId::PlaylistQueue);
                 if let Some(sw) = shell::ui_widgets()
@@ -814,8 +765,8 @@ fn load_routine_item_paused(
         RoutineItemTarget::Lick { lick_id } => {
             let lick = app
                 .borrow()
-                .licks
-                .catalog
+                .core
+                .lick_catalog
                 .licks
                 .iter()
                 .find(|l| l.id == *lick_id)
@@ -896,6 +847,7 @@ fn load_playlist_song_and_play(
     if preserve_audio_mix && !prev_mode.is_empty() {
         let has_mode = app
             .borrow()
+            .core
             .setup_session
             .song()
             .is_some_and(|s| s.tracks.contains_key(&prev_mode));
@@ -938,16 +890,12 @@ pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
         a.routines.summary = None;
         a.routines.adhoc_to_save = None;
         a.routines.last_tick_instant = Some(Instant::now());
-        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
-        let App {
-            catalog,
-            licks,
-            routines,
-            ..
-        } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        let fx = routines
+        let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let App { core, .. } = &mut *a;
+        let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+        let resolver =
+            SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
+        let fx = core
             .session_mgr
             .start_routine(&routine, false, chime, &resolver);
         (fx, close_plan)
@@ -970,14 +918,10 @@ pub(super) fn start_playlist_by_id(app: &Rc<RefCell<App>>, playlist_id: &str, st
         let all_presets = BiasLibrary::global().list_presets();
         a.routines.summary = None;
         a.routines.adhoc_to_save = None;
-        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
-        let App {
-            catalog, routines, ..
-        } = &mut *a;
-        let resolver = SongCatalogResolver::new(catalog, &all_presets);
-        let fx = routines
-            .session_mgr
-            .start_playlist(&pl, start_idx, &resolver);
+        let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let App { core, .. } = &mut *a;
+        let resolver = SongCatalogResolver::new(&core.catalog, &all_presets);
+        let fx = core.session_mgr.start_playlist(&pl, start_idx, &resolver);
         (fx, close_plan)
     };
     execute_dropdown_plan(app, close_plan);
@@ -992,57 +936,41 @@ pub(super) fn start_playlist_by_id(app: &Rc<RefCell<App>>, playlist_id: &str, st
 }
 
 pub(super) fn dock_prev(app: &Rc<RefCell<App>>) {
-    let (re, pe) = {
+    let plan = {
         let mut a = app.borrow_mut();
-        let all_presets = BiasLibrary::global().list_presets();
-        let App {
-            catalog,
-            licks,
-            routines,
-            ..
-        } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        match routines.session_mgr.active_mut() {
-            ActiveSession::Routine(r) => (r.prev(&resolver), Vec::new()),
-            ActiveSession::Playlist(p) => (Vec::new(), p.advance(-1, &resolver)),
-            ActiveSession::None => (Vec::new(), Vec::new()),
-        }
+        a.core.bias_library = BiasLibrarySnapshot::from_global();
+        a.core.advance_active_session(-1)
     };
-    apply_routine_effects(app, re);
-    apply_playlist_effects(app, pe);
-    refresh_top_dock(&app.borrow());
-    refresh_practice_hub_btn(&app.borrow());
+    apply_routine_effects(app, plan.routine_effects);
+    apply_playlist_effects(app, plan.playlist_effects);
+    if plan.refresh_dock {
+        refresh_top_dock(&app.borrow());
+    }
+    if plan.refresh_practice_hub_btn {
+        refresh_practice_hub_btn(&app.borrow());
+    }
 }
 
 pub(super) fn dock_next(app: &Rc<RefCell<App>>) {
-    let (re, pe) = {
+    let plan = {
         let mut a = app.borrow_mut();
-        let all_presets = BiasLibrary::global().list_presets();
-        let App {
-            catalog,
-            licks,
-            routines,
-            ..
-        } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        match routines.session_mgr.active_mut() {
-            ActiveSession::Routine(r) => (r.next(&resolver), Vec::new()),
-            ActiveSession::Playlist(p) => (Vec::new(), p.advance(1, &resolver)),
-            ActiveSession::None => (Vec::new(), Vec::new()),
-        }
+        a.core.bias_library = BiasLibrarySnapshot::from_global();
+        a.core.advance_active_session(1)
     };
-    apply_routine_effects(app, re);
-    apply_playlist_effects(app, pe);
-    refresh_top_dock(&app.borrow());
-    refresh_practice_hub_btn(&app.borrow());
+    apply_routine_effects(app, plan.routine_effects);
+    apply_playlist_effects(app, plan.playlist_effects);
+    if plan.refresh_dock {
+        refresh_top_dock(&app.borrow());
+    }
+    if plan.refresh_practice_hub_btn {
+        refresh_practice_hub_btn(&app.borrow());
+    }
 }
 
 pub(super) fn dock_toggle_pause(app: &Rc<RefCell<App>>) {
     let changed = {
         let mut a = app.borrow_mut();
-        if let ActiveSession::Routine(r) = a.routines.session_mgr.active_mut() {
+        if let ActiveSession::Routine(r) = a.core.session_mgr.active_mut() {
             r.toggle_pause();
             true
         } else {
@@ -1057,9 +985,9 @@ pub(super) fn dock_toggle_pause(app: &Rc<RefCell<App>>) {
 pub(super) fn dock_stop(app: &Rc<RefCell<App>>) {
     let (summary, close_plan) = {
         let mut a = app.borrow_mut();
-        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         a.routines.last_tick_instant = None;
-        (a.routines.session_mgr.stop_current(), close_plan)
+        (a.core.session_mgr.stop_current(), close_plan)
     };
     execute_dropdown_plan(app, close_plan);
     if let Some(s) = summary {
@@ -1098,7 +1026,7 @@ pub(super) fn position_playlist_queue_popover(_a: &App) {
 
 pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
     let is_pl = matches!(
-        app.borrow().routines.session_mgr.active(),
+        app.borrow().core.session_mgr.active(),
         ActiveSession::Playlist(p) if !p.is_stopped()
     );
     let actual = open && is_pl;
@@ -1106,9 +1034,9 @@ pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         if actual {
             let ctx = dropdown_context(&a);
-            a.dropdowns.open_overlay(OverlayId::PlaylistQueue, ctx)
+            a.core.dropdowns.open_overlay(OverlayId::PlaylistQueue, ctx)
         } else {
-            a.dropdowns.close_overlay(OverlayId::PlaylistQueue)
+            a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue)
         }
     };
     execute_dropdown_plan(app, plan);
@@ -1136,6 +1064,7 @@ fn try_save_adhoc_summary(state: &mut RoutinesUiState) -> Result<(), String> {
 pub(super) fn dismiss_session_summary(app: &Rc<RefCell<App>>) {
     let plan = app
         .borrow_mut()
+        .core
         .dropdowns
         .close_overlay(OverlayId::SessionSummary);
     execute_dropdown_plan(app, plan);
@@ -1145,7 +1074,9 @@ fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.open_overlay(OverlayId::SessionSummary, ctx)
+        a.core
+            .dropdowns
+            .open_overlay(OverlayId::SessionSummary, ctx)
     };
     execute_dropdown_plan(app, plan);
     let (ov, title_lbl, stats_lbl, loops_box, err_lbl, save_btn) = {
@@ -1259,8 +1190,8 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         let (mode, open) = {
             let a = app_cb.borrow();
             (
-                a.routines.dock_mode(),
-                a.dropdowns.is_open(OverlayId::PlaylistQueue),
+                RoutinesUiState::dock_mode(&a.core.session_mgr),
+                a.core.dropdowns.is_open(OverlayId::PlaylistQueue),
             )
         };
         match mode {
@@ -1271,16 +1202,11 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
                 let effects = {
                     let mut a = app_cb.borrow_mut();
                     let all_presets = BiasLibrary::global().list_presets();
-                    let App {
-                        catalog,
-                        licks,
-                        routines,
-                        ..
-                    } = &mut *a;
-                    let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-                    let resolver = SongCatalogResolver::new(catalog, &all_presets)
+                    let App { core, .. } = &mut *a;
+                    let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+                    let resolver = SongCatalogResolver::new(&core.catalog, &all_presets)
                         .with_lick_resolver(&lick_fn);
-                    if let ActiveSession::Routine(r) = routines.session_mgr.active_mut()
+                    if let ActiveSession::Routine(r) = core.session_mgr.active_mut()
                         && r.auto_pause_reasons()
                             .contains(&AutoPauseReason::OutOfBandSong)
                     {
@@ -1322,16 +1248,11 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
         let effects = {
             let mut a = app_mrm.borrow_mut();
             let all_presets = BiasLibrary::global().list_presets();
-            let App {
-                catalog,
-                licks,
-                routines,
-                ..
-            } = &mut *a;
-            let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
+            let App { core, routines, .. } = &mut *a;
+            let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
             let resolver =
-                SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-            let effs = if let ActiveSession::Routine(r) = routines.session_mgr.active_mut() {
+                SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
+            let effs = if let ActiveSession::Routine(r) = core.session_mgr.active_mut() {
                 r.remove_current_missing(&mut routines.routine_store, &resolver)
             } else {
                 Vec::new()
@@ -1367,7 +1288,7 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     save_btn.connect_clicked(move |_| {
         let saved_ok = {
             let mut a = app_ds.borrow_mut();
-            let adhoc = match a.routines.session_mgr.active() {
+            let adhoc = match a.core.session_mgr.active() {
                 ActiveSession::Routine(r) if r.is_adhoc() => Some(PracticeRoutine {
                     id: r.routine_id().to_string(),
                     name: r.routine_name().to_string(),
@@ -1378,7 +1299,7 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
             if let Some(routine) = adhoc {
                 let saved = a.routines.routine_store.save_adhoc_routine(&routine);
                 if persist_routines(&mut a.routines) {
-                    if let ActiveSession::Routine(r) = a.routines.session_mgr.active_mut() {
+                    if let ActiveSession::Routine(r) = a.core.session_mgr.active_mut() {
                         let _ = r.save_adhoc_to_store(&mut RoutineStore::default());
                     }
                     a.routines.adhoc_to_save = None;
@@ -1433,7 +1354,7 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     auto_next_btn.connect_clicked(move |_| {
         {
             let mut a = app_an.borrow_mut();
-            if let ActiveSession::Playlist(p) = a.routines.session_mgr.active_mut() {
+            if let ActiveSession::Playlist(p) = a.core.session_mgr.active_mut() {
                 p.auto_next = !p.auto_next;
             }
         }
@@ -1457,7 +1378,7 @@ pub(super) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
     loop_all_btn.connect_clicked(move |_| {
         {
             let mut a = app_la.borrow_mut();
-            if let ActiveSession::Playlist(p) = a.routines.session_mgr.active_mut() {
+            if let ActiveSession::Playlist(p) = a.core.session_mgr.active_mut() {
                 p.loop_all = !p.loop_all;
             }
         }
@@ -1537,7 +1458,7 @@ pub(super) fn refresh_top_dock(a: &App) {
         return;
     };
     let show_sec = dock_show_secondary_text(a.card_width);
-    match a.routines.session_mgr.active() {
+    match a.core.session_mgr.active() {
         ActiveSession::Routine(r) => {
             dock.set_visible(true);
             kit::set_tone(
@@ -1621,6 +1542,7 @@ pub(super) fn refresh_top_dock(a: &App) {
             let total = slugs.len();
             let idx = p.current_idx();
             let song_map: BTreeMap<String, String> = a
+                .core
                 .catalog
                 .list_repertoire_songs()
                 .into_iter()
@@ -1724,7 +1646,7 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
     };
     let (ctx, info) = {
         let a = app.borrow();
-        let info = match a.routines.session_mgr.active() {
+        let info = match a.core.session_mgr.active() {
             ActiveSession::Playlist(p) if !p.is_stopped() => Some((
                 p.playlist_name().to_string(),
                 p.current_idx(),
@@ -1741,6 +1663,7 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
     title_lbl.set_label(&format!("{name}  {}/{}", cur_idx + 1, slugs.len()));
     let song_map: BTreeMap<String, String> = app
         .borrow()
+        .core
         .catalog
         .list_repertoire_songs()
         .into_iter()
@@ -1780,11 +1703,9 @@ pub(super) fn rebuild_playlist_queue_popover(app: &Rc<RefCell<App>>) {
             let effs = {
                 let mut a = app_j.borrow_mut();
                 let all_presets = BiasLibrary::global().list_presets();
-                let App {
-                    catalog, routines, ..
-                } = &mut *a;
-                let resolver = SongCatalogResolver::new(catalog, &all_presets);
-                if let ActiveSession::Playlist(p) = routines.session_mgr.active_mut() {
+                let App { core, .. } = &mut *a;
+                let resolver = SongCatalogResolver::new(&core.catalog, &all_presets);
+                if let ActiveSession::Playlist(p) = core.session_mgr.active_mut() {
                     p.jump_to(idx, &resolver)
                 } else {
                     Vec::new()
@@ -2478,10 +2399,12 @@ pub(super) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                     let (options, cur_label) = {
                         let a = app.borrow();
                         let all_presets = BiasLibrary::global().list_presets();
-                        let inst = a.setup_session.timeline_inst().to_string();
+                        let inst = a.core.setup_session.timeline_inst().to_string();
                         let mut opts: Vec<(Option<PresetOverride>, String)> =
                             vec![(None, "Tone: Default".to_string())];
-                        if let Some(song) = a.catalog.load_song_by_slug(slug, &all_presets, &inst) {
+                        if let Some(song) =
+                            a.core.catalog.load_song_by_slug(slug, &all_presets, &inst)
+                        {
                             for ps in song.preset_sets {
                                 opts.push((
                                     Some(PresetOverride::PresetSet(ps.id)),
@@ -2674,7 +2597,7 @@ fn populate_routine_adder_list(
     let mut count = 0usize;
     match tab {
         RoutineAdderTab::Songs => {
-            let songs = app.borrow().catalog.list_repertoire_songs();
+            let songs = app.borrow().core.catalog.list_repertoire_songs();
             for s in songs {
                 if !q.is_empty() && !s.title.to_ascii_lowercase().contains(&q) {
                     continue;
@@ -2686,7 +2609,7 @@ fn populate_routine_adder_list(
             }
         }
         RoutineAdderTab::Loops => {
-            let songs = app.borrow().catalog.list_repertoire_songs();
+            let songs = app.borrow().core.catalog.list_repertoire_songs();
             for s in songs {
                 for l in s.loops {
                     let display = format!("{} — {}", s.title, l.label);
@@ -2705,7 +2628,7 @@ fn populate_routine_adder_list(
             }
         }
         RoutineAdderTab::Licks => {
-            let licks = app.borrow().licks.catalog.licks.clone();
+            let licks = app.borrow().core.lick_catalog.licks.clone();
             for l in licks {
                 if !q.is_empty() && !l.title.to_ascii_lowercase().contains(&q) {
                     continue;
@@ -2762,6 +2685,7 @@ fn append_adder_row(
 }
 
 fn mutate_routine_and_sync_state(
+    session_mgr: &mut PracticeSessionManager,
     routines: &mut RoutinesUiState,
     routine_id: &str,
     resolver: &dyn RoutineTargetResolver,
@@ -2773,7 +2697,7 @@ fn mutate_routine_and_sync_state(
     let Some(rt) = routines.routine_store.get(routine_id).cloned() else {
         return Vec::new();
     };
-    if let ActiveSession::Routine(session) = routines.session_mgr.active_mut()
+    if let ActiveSession::Routine(session) = session_mgr.active_mut()
         && session.routine_id() == routine_id
     {
         session.sync_from_routine(&rt, resolver)
@@ -2790,15 +2714,17 @@ fn mutate_routine_and_sync(
     let effects = {
         let mut a = app.borrow_mut();
         let all_presets = BiasLibrary::global().list_presets();
-        let App {
-            catalog,
-            licks,
+        let App { core, routines, .. } = &mut *a;
+        let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+        let resolver =
+            SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
+        mutate_routine_and_sync_state(
+            &mut core.session_mgr,
             routines,
-            ..
-        } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
-        let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        mutate_routine_and_sync_state(routines, routine_id, &resolver, mutate)
+            routine_id,
+            &resolver,
+            mutate,
+        )
     };
     schedule_prefs_save(app, false);
     if !effects.is_empty() {
@@ -2922,14 +2848,19 @@ mod tests {
             .routine_store
             .add_item(&rid, RoutineItem::new(RoutineItemTarget::song("song-a")));
         let rt = state.routine_store.get(&rid).unwrap().clone();
-        let _ = state
-            .session_mgr
-            .start_routine(&rt, false, false, &FoundResolver);
+        let mut session_mgr = PracticeSessionManager::new();
+        let _ = session_mgr.start_routine(&rt, false, false, &FoundResolver);
 
         // Removing the only item emits a Stopped effect and updates last_routine_id.
-        let effects = mutate_routine_and_sync_state(&mut state, &rid, &FoundResolver, |store| {
-            store.remove_item(&rid, 0);
-        });
+        let effects = mutate_routine_and_sync_state(
+            &mut session_mgr,
+            &mut state,
+            &rid,
+            &FoundResolver,
+            |store| {
+                store.remove_item(&rid, 0);
+            },
+        );
         assert_eq!(state.last_routine_id, rid);
         assert!(
             effects

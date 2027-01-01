@@ -340,7 +340,7 @@ pub(super) fn build_parts_pane(
     quick_queue_btn.connect_clicked(move |_| {
         let seeds = {
             let a = app_qq.borrow();
-            let sources = a.catalog.list_repertoire_songs();
+            let sources = a.core.catalog.list_repertoire_songs();
             let rows = project_repertoire(&sources, &a.repertoire);
             quick_queue_seeds(&rows)
         };
@@ -503,7 +503,7 @@ pub(super) fn rebuild_parts_rows(app: &Rc<RefCell<App>>) {
             )
         };
         let a = app.borrow();
-        let sources = a.catalog.list_repertoire_songs();
+        let sources = a.core.catalog.list_repertoire_songs();
         let rows = project_repertoire(&sources, &a.repertoire);
         (
             rb,
@@ -773,11 +773,11 @@ fn build_loop_sub_row(
 fn on_cycle_loop_mastery_clicked(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str) {
     let refresh_active = {
         let mut a = app.borrow_mut();
-        match a.catalog.cycle_loop_mastery(slug, loop_id) {
+        match a.core.catalog.cycle_loop_mastery(slug, loop_id) {
             Ok(_new_mastery) => {
                 set_parts_error(&a, None);
                 a.repertoire.on_inline_mastery_cycled(slug);
-                let is_active = a.setup_session.song().is_some_and(|s| s.slug == slug);
+                let is_active = a.core.setup_session.song().is_some_and(|s| s.slug == slug);
                 if is_active {
                     a.refresh_active_song_loops();
                     if let Some(s) = shell::try_ui_shell() {
@@ -813,7 +813,7 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
 
     let plan = {
         let a = app.borrow();
-        let active_slug = a.setup_session.song().map(|s| s.slug.as_str());
+        let active_slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         plan_jump_to_loop(
             active_slug,
             a.licks.in_lick_mode(),

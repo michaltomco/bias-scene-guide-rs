@@ -876,7 +876,7 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
                 } else {
                     DeferredUiActions::default()
                 };
-                (!on && a.dropdowns.is_open(OverlayId::Recall), deferred)
+                (!on && a.core.dropdowns.is_open(OverlayId::Recall), deferred)
             };
             run_deferred_ui_actions(&app_ec, follow);
             if should_close {
@@ -994,7 +994,7 @@ pub(super) fn refresh_recall_btn(a: &App) {
         return;
     }
     btn.set_sensitive(!a.rec_running());
-    let pinned = a.dropdowns.is_pinned(OverlayId::Recall);
+    let pinned = a.core.dropdowns.is_pinned(OverlayId::Recall);
     kit::set_state(btn, kit::UiState::Open, pinned);
     if let Some(ref ic) = rw.pill_icon {
         ic.set_active(pinned);
@@ -1169,7 +1169,7 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     } else {
         None
     }
-    .or_else(|| match a.setup_session.active_setup() {
+    .or_else(|| match a.core.setup_session.active_setup() {
         ActiveSetup::StandalonePreset { uuid, name, .. } if !uuid.is_empty() => {
             Some((uuid.clone(), name.clone()))
         }
@@ -1182,7 +1182,8 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     });
 
     let song = if !in_lick {
-        a.setup_session
+        a.core
+            .setup_session
             .song()
             .map(|s| (s.slug.clone(), s.title.clone()))
     } else {
@@ -1195,16 +1196,16 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
             .as_ref()
             .and_then(|l| l.instrument.map(|i| i.as_str()))
     } else {
-        a.setup_session.active_setup().instrument()
+        a.core.setup_session.active_setup().instrument()
     };
     let song_inst = if !in_lick {
-        Some(a.setup_session.timeline_inst())
+        Some(a.core.setup_session.timeline_inst())
     } else {
         None
     };
     let detected_inst = a
+        .core
         .inst_detect
-        .detector
         .snapshot()
         .effective_instrument()
         .map(|i| i.as_str());
@@ -1229,7 +1230,7 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
         a.recall.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
         let ts = local_timestamp_ymd_hm();
-        let slug = a.setup_session.song().map(|s| s.slug.as_str());
+        let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let stem = default_export_stem(slug, &ts);
         let ctx = resolve_active_recall_context(&a);
         let default_title = default_recall_lick_title(
@@ -1396,7 +1397,7 @@ fn start_recall_export(app: &Rc<RefCell<App>>) {
         }
         let format = a.recall.export_format;
         let dir = expand_export_dir(&a.recall.export_dir, &home_dir(), &recall_dir_path());
-        let slug = a.setup_session.song().map(|s| s.slug.as_str());
+        let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let fallback = default_export_stem(slug, &local_timestamp_ymd_hm());
         let user_input = shell::ui_widgets()
             .and_then(|sw| {
@@ -1537,9 +1538,9 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
         };
         let dir = a.licks.licks_dir.clone();
         let json = a.licks.licks_json_path.clone();
-        let r = undo_saved_lick(&dir, &json, &mut a.licks.catalog, &id);
+        let r = undo_saved_lick(&dir, &json, &mut a.core.lick_catalog, &id);
         if r.is_ok() {
-            a.licks.reconcile = reconcile_licks_dir(&dir, &a.licks.catalog);
+            a.licks.reconcile = reconcile_licks_dir(&dir, &a.core.lick_catalog);
             if a.licks.expanded_edit_id.as_deref() == Some(id.as_str()) {
                 a.licks.expanded_edit_id = None;
             }
@@ -1626,7 +1627,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
             RecallAuditionEvent::Finished { seq } => {
                 let deferred = {
                     let mut a = app.borrow_mut();
-                    a.playback
+                    a.core
+                        .playback
                         .engines_mut()
                         .recall_audition
                         .clear_if_finished(seq);
@@ -1647,7 +1649,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                 eprintln!("recall audition error: {message}");
                 let deferred = {
                     let mut a = app.borrow_mut();
-                    a.playback
+                    a.core
+                        .playback
                         .engines_mut()
                         .recall_audition
                         .clear_if_finished(seq);
@@ -1678,7 +1681,11 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
             app.borrow_mut().recall.saving_lick = false;
             match res {
                 Ok(lick) => {
-                    app.borrow_mut().licks.reload_from_disk();
+                    {
+                        let mut a = app.borrow_mut();
+                        let App { core, licks, .. } = &mut *a;
+                        licks.reload_from_disk(&mut core.lick_catalog);
+                    }
                     rebuild_lick_rows(app);
                     set_recall_toast_state(
                         app,

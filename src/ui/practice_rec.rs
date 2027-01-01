@@ -244,7 +244,8 @@ pub(super) fn create_practice_engine_with_hub(
 }
 
 fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
-    a.setup_session
+    a.core
+        .setup_session
         .song()
         .as_ref()
         .map(|s| {
@@ -258,6 +259,7 @@ fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
 
 pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
     let slug = a
+        .core
         .setup_session
         .song()
         .map(|s| s.slug.as_str())
@@ -279,10 +281,10 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
         a.practice_wet_hub.clone(),
         a.practice_audio_io.clone(),
         tracks,
-        a.audio_settings.clone(),
+        a.core.audio_settings.clone(),
     );
     eng.set_event_callback(a.practice_emit.clone());
-    a.playback.set_practice_engine(Some(eng));
+    a.core.playback.set_practice_engine(Some(eng));
     a.practice_engine_slug = slug.to_string();
 }
 
@@ -309,7 +311,11 @@ fn resolve_active_practice_scope(a: &App) -> PracticeScope {
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+        a.core
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(0.0)
     };
     if a.pb().loop_enabled
         && let Some((la, lb)) = a.pb().loop_range
@@ -414,6 +420,7 @@ pub(super) fn handle_practice_events(app: &Rc<RefCell<App>>, events: &[PracticeE
         let mut a = app.borrow_mut();
         if let Some(pos_s) = eff.latest_playhead_s {
             let _ = a
+                .core
                 .playback
                 .handle(PlaybackIntent::UpdatePracticePlayhead { pos_s });
             snap_tab_clock(&mut a, Some(pos_s));
@@ -489,7 +496,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         a.practice_count_in_text = None;
         a.practice_error_msg = None;
         ensure_practice_engine_tracks(&mut a);
-        let Some(song) = a.setup_session.song() else {
+        let Some(song) = a.core.setup_session.song() else {
             return;
         };
         let slug = song.slug.clone();
@@ -987,11 +994,13 @@ fn pin_practice_preview_on_click(app: &Rc<RefCell<App>>) {
         let Ok(mut a) = app.try_borrow_mut() else {
             return;
         };
-        if !a.dropdowns.is_open(OverlayId::Practice) || a.dropdowns.is_pinned(OverlayId::Practice) {
+        if !a.core.dropdowns.is_open(OverlayId::Practice)
+            || a.core.dropdowns.is_pinned(OverlayId::Practice)
+        {
             return;
         }
-        a.dropdowns.click_inside_overlay(OverlayId::Practice);
-        let (vis, dismiss) = a.dropdowns.scrim_state();
+        a.core.dropdowns.click_inside_overlay(OverlayId::Practice);
+        let (vis, dismiss) = a.core.dropdowns.scrim_state();
         shell::try_ui_shell().map(|v| (v.header.sheet_host.clone(), vis, dismiss))
     };
     if let Some((host, vis, dismiss)) = scrim_update {
@@ -1367,7 +1376,7 @@ pub(super) fn refresh_practice_toolbar_btn(a: &App) {
         return;
     };
     let btn = &views.practice.btn;
-    let pinned = a.dropdowns.is_pinned(OverlayId::Practice);
+    let pinned = a.core.dropdowns.is_pinned(OverlayId::Practice);
     let snap = a.practice_engine().map(|e| e.snapshot());
     let capturing = snap.as_ref().is_some_and(|s| s.is_capturing());
     kit::set_state(btn, kit::UiState::RecLive, capturing);

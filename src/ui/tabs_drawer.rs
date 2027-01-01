@@ -68,20 +68,26 @@ fn clamp_tab_settings_scroll(_a: &App) {
 
 pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
     if plan.refresh_status {
-        let msg = a.tabs_session.status_message().unwrap_or("").to_string();
+        let msg = a
+            .core
+            .tabs_session
+            .status_message()
+            .unwrap_or("")
+            .to_string();
         set_tab_status(a, &msg);
     }
     if plan.refresh_play_canvas_data {
         let unroll = a
+            .core
             .setup_session
             .song()
-            .map(|s| a.catalog.song_tabs_cfg(&s.slug).unroll_repeats)
+            .map(|s| a.core.catalog.song_tabs_cfg(&s.slug).unroll_repeats)
             .unwrap_or(false);
         if let Some(s) = shell::try_ui_shell() {
             let tc = &s.tabs.canvas;
-            let part = a.tabs_session.active_part_rc();
-            let slots = a.tabs_session.timed_slots().to_vec();
-            let retune_state = match a.tabs_session.active_retune_cfg() {
+            let part = a.core.tabs_session.active_part_rc();
+            let slots = a.core.tabs_session.timed_slots().to_vec();
+            let retune_state = match a.core.tabs_session.active_retune_cfg() {
                 Some(cfg) => TabRetuneVisualState {
                     active: true,
                     target_tuning_midi: cfg.tuning_midi.clone(),
@@ -126,18 +132,19 @@ pub(super) fn recompute_tab_slots(a: &mut App) {
 }
 
 pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
-    let Some(song) = a.setup_session.song().cloned() else {
-        let plan = a.tabs_session.clear(None, None);
+    let Some(song) = a.core.setup_session.song().cloned() else {
+        let plan = a.core.tabs_session.clear(None, None);
         execute_tabs_plan(a, plan);
         return;
     };
-    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
         song.duration
     };
     let plan = a
+        .core
         .tabs_session
         .recompute_timings(&tcfg, dur, sync_loop_player);
     execute_tabs_plan(a, plan);
@@ -176,9 +183,9 @@ pub(super) fn open_external_url(app: &Rc<RefCell<App>>, raw_url: &str) {
 }
 
 fn apply_native_tab_import(a: &mut App, slug: &str, path: &Path) -> Result<(), String> {
-    match a.catalog.import_song_tab_file(slug, path) {
+    match a.core.catalog.import_song_tab_file(slug, path) {
         Ok(_updated) => {
-            if a.setup_session.song().is_some_and(|s| s.slug == slug) {
+            if a.core.setup_session.song().is_some_and(|s| s.slug == slug) {
                 a.refresh_active_song_tabs();
             }
             set_tab_status(a, "");
@@ -203,7 +210,7 @@ pub(super) fn handle_tab_convert_results(app: &Rc<RefCell<App>>, items: Vec<TabC
             if done.generation != a.tab_convert_gen {
                 continue;
             }
-            let cur_slug = a.setup_session.song().map(|s| s.slug.clone());
+            let cur_slug = a.core.setup_session.song().map(|s| s.slug.clone());
             if cur_slug.as_deref() != Some(done.song_slug.as_str()) {
                 continue;
             }
@@ -247,7 +254,7 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
             let err_opt = {
                 let mut a = app.borrow_mut();
                 a.tab_convert_gen = a.tab_convert_gen.wrapping_add(1);
-                if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
+                if let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) {
                     apply_native_tab_import(&mut a, &slug, &path).err()
                 } else {
                     None
@@ -274,7 +281,7 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
             }
             let (generation, song_slug, emit) = {
                 let mut a = app.borrow_mut();
-                let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+                let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
                     return;
                 };
                 a.tab_convert_gen = a.tab_convert_gen.wrapping_add(1);
@@ -629,8 +636,8 @@ pub(super) fn refresh_tabs_sourcing_ui(app: &Rc<RefCell<App>>) {
     ) = {
         let mut a = app.borrow_mut();
         let ctx = make_kit_ctx(&a);
-        let (title, slug, url) = if let Some(song) = a.setup_session.song() {
-            let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+        let (title, slug, url) = if let Some(song) = a.core.setup_session.song() {
+            let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
             (song.title.clone(), song.slug.clone(), tcfg.songsterr_url)
         } else {
             (String::new(), String::new(), String::new())
@@ -697,12 +704,13 @@ pub(super) fn refresh_tabs_sourcing_ui(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
-    let Some(song) = a.setup_session.song().cloned() else {
+    let Some(song) = a.core.setup_session.song().cloned() else {
         return false;
     };
     let slug = song.slug.clone();
     let tk_opt = a.active_tab_part_key();
     match a
+        .core
         .catalog
         .select_tabs_part(&slug, tk_opt.as_deref(), part_idx)
     {
@@ -711,13 +719,13 @@ pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
             if tk_opt.is_none() {
                 a.refresh_active_song_tabs();
             }
-            let tcfg = a.catalog.song_tabs_cfg(&slug);
+            let tcfg = a.core.catalog.song_tabs_cfg(&slug);
             let dur = if a.pb().duration_s > 0.0 {
                 a.pb().duration_s
             } else {
                 song.duration
             };
-            let plan = a.tabs_session.select_part(part_idx, &tcfg, dur);
+            let plan = a.core.tabs_session.select_part(part_idx, &tcfg, dur);
             execute_tabs_plan(a, plan);
             true
         }
@@ -742,34 +750,34 @@ pub(super) fn ensure_song_tabs_loaded(a: &mut App) {
 }
 
 pub(super) fn clear_song_tabs_state(a: &mut App, key: Option<TabsScoreKey>) {
-    let _ = a.tabs_session.clear(key, None);
+    let _ = a.core.tabs_session.clear(key, None);
 }
 
 pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_loop_player: bool) {
-    let Some(song) = a.setup_session.song().cloned() else {
-        let plan = a.tabs_session.clear(None, None);
+    let Some(song) = a.core.setup_session.song().cloned() else {
+        let plan = a.core.tabs_session.clear(None, None);
         execute_tabs_plan(a, plan);
         return;
     };
-    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
     let (tab_path, mtime) = if tcfg.file.is_empty() {
         (None, None)
     } else {
-        let p = a.catalog.tab_file_path(&tcfg.file);
+        let p = a.core.catalog.tab_file_path(&tcfg.file);
         let m = mtime_secs(&p);
         (Some(p), m)
     };
     let preset_part_pref = a
         .active_tab_part_key()
-        .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
+        .and_then(|k| a.core.catalog.preferred_tabs_part(&song.slug, &k));
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
         song.duration
     };
-    let _ = a.tabs_session.set_transpose(a.pb().transpose);
+    let _ = a.core.tabs_session.set_transpose(a.pb().transpose);
     let plan = if let Some(tp) = tab_path {
-        a.tabs_session.load_for_song(
+        a.core.tabs_session.load_for_song(
             TabsLoadRequest {
                 song_slug: &song.slug,
                 tab_path: Some(tp),
@@ -782,7 +790,7 @@ pub(super) fn load_song_tabs_state_inner(a: &mut App, force_reload: bool, sync_l
             sync_loop_player,
         )
     } else {
-        a.tabs_session.load_empty_for_song(
+        a.core.tabs_session.load_empty_for_song(
             &song.slug,
             &song.title,
             dur,
@@ -812,14 +820,15 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         let a = app.borrow();
         let ctx = make_kit_ctx(&a);
         let tcfg = a
+            .core
             .setup_session
             .song()
             .as_ref()
-            .map(|s| a.catalog.song_tabs_cfg(&s.slug))
+            .map(|s| a.core.catalog.song_tabs_cfg(&s.slug))
             .unwrap_or_default();
-        let has_song = a.setup_session.song().is_some();
-        let loaded = a.tabs_session.has_score();
-        let real_tab = a.tabs_session.has_real_score();
+        let has_song = a.core.setup_session.song().is_some();
+        let loaded = a.core.tabs_session.has_score();
+        let real_tab = a.core.tabs_session.has_real_score();
         let ui_sh = shell::try_ui_shell();
         if let Some(ref s) = ui_sh {
             s.tabs.setup_box.set_visible(has_song && !real_tab);
@@ -836,9 +845,9 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             s.tabs.file_lbl.set_text(fname);
             s.tabs.delete_btn.set_visible(real_tab);
         }
-        let settings_open = a.dropdowns.is_open(OverlayId::TabSettings);
-        let parts_open = a.dropdowns.is_open(OverlayId::TabParts);
-        let tuner_open = a.dropdowns.is_open(OverlayId::Tuner);
+        let settings_open = a.core.dropdowns.is_open(OverlayId::TabSettings);
+        let parts_open = a.core.dropdowns.is_open(OverlayId::TabParts);
+        let tuner_open = a.core.dropdowns.is_open(OverlayId::Tuner);
         if loaded && settings_open {
             clamp_tab_settings_scroll(&a);
         }
@@ -846,8 +855,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
             s.tabs.parts_section.set_visible(real_tab);
         }
         let transpose = a.player().transpose();
-        let active_orig = a.tabs_session.original_active_part();
-        let active_retune = a.tabs_session.active_retune_cfg();
+        let active_orig = a.core.tabs_session.original_active_part();
+        let active_retune = a.core.tabs_session.active_retune_cfg();
         if real_tab
             && let Some(pt) = active_orig
             && let Some(ref s) = ui_sh
@@ -889,8 +898,8 @@ pub(super) fn refresh_tabs_widgets(app: &Rc<RefCell<App>>) {
         (
             loaded,
             real_tab,
-            a.tabs_session.score().cloned(),
-            a.tabs_session.part_idx(),
+            a.core.tabs_session.score().cloned(),
+            a.core.tabs_session.part_idx(),
             settings_open,
             parts_open,
             tuner_open,
@@ -1006,12 +1015,12 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         if app.borrow().rec_open() {
             set_rec_open(app, false);
         }
-        if app.borrow().dropdowns.is_open(OverlayId::Songs) {
+        if app.borrow().core.dropdowns.is_open(OverlayId::Songs) {
             set_songs_open(app, false);
         }
         {
             let mut a = app.borrow_mut();
-            a.dropdowns.set_tabs_open(true);
+            a.core.dropdowns.set_tabs_open(true);
             load_song_tabs_state(&mut a, false);
         }
         refresh_tabs_widgets(app);
@@ -1029,7 +1038,7 @@ pub(super) fn set_tabs_open(app: &Rc<RefCell<App>>, open: bool) {
         set_toolbar_dropdown_open(app, OverlayId::TabSettings, false);
         let mut a = app.borrow_mut();
         a.anim_active = false;
-        a.dropdowns.set_tabs_open(false);
+        a.core.dropdowns.set_tabs_open(false);
         cancel_tab_loop_pick(&mut a);
         if let Some(fw) = shell::try_ui_shell().and_then(|s| RootExt::focus(&s.win))
             && is_descendant(
@@ -1055,14 +1064,14 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     };
     {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
-        let cur = a.catalog.song_tabs_cfg(&slug);
+        let cur = a.core.catalog.song_tabs_cfg(&slug);
         if (cur.offset - off).abs() < 1e-4 {
             return;
         }
-        match a.catalog.update_tabs_offset(&slug, off) {
+        match a.core.catalog.update_tabs_offset(&slug, off) {
             Ok(_updated) => {
                 a.refresh_active_song_tabs();
                 set_tab_status(&a, "");
@@ -1090,15 +1099,15 @@ fn snap_tab_offset_for_slot(cur_offset: f64, pos_s: f64, slot_start: f64, slot_e
 pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
     let shown_off = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         let Some(sl) = shell::try_ui_shell().and_then(|s| s.tabs.canvas.get_active_slot()) else {
             return;
         };
-        let cur = a.catalog.song_tabs_cfg(&slug);
+        let cur = a.core.catalog.song_tabs_cfg(&slug);
         let off = snap_tab_offset_for_slot(cur.offset, a.display_pos(), sl.start_time, sl.end_time);
-        match a.catalog.update_tabs_offset(&slug, off) {
+        match a.core.catalog.update_tabs_offset(&slug, off) {
             Ok(updated) => {
                 a.refresh_active_song_tabs();
                 set_tab_status(&a, "");
@@ -1120,12 +1129,12 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
 pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
     let shown_off = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
-        let cur = a.catalog.song_tabs_cfg(&slug);
+        let cur = a.core.catalog.song_tabs_cfg(&slug);
         let off = ((cur.offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0;
-        match a.catalog.update_tabs_offset(&slug, off) {
+        match a.core.catalog.update_tabs_offset(&slug, off) {
             Ok(updated) => {
                 a.refresh_active_song_tabs();
                 set_tab_status(&a, "");
@@ -1145,7 +1154,7 @@ pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
 }
 
 pub(super) fn refresh_tab_settings_btn(a: &App) {
-    let pinned = a.dropdowns.is_pinned(OverlayId::TabSettings);
+    let pinned = a.core.dropdowns.is_pinned(OverlayId::TabSettings);
     if let Some(s) = shell::try_ui_shell() {
         kit::set_state(&s.tabs.settings_btn, UiState::Active, pinned);
         s.tabs.settings_icon.set_active(pinned);
@@ -1153,7 +1162,7 @@ pub(super) fn refresh_tab_settings_btn(a: &App) {
 }
 
 pub(super) fn refresh_tab_toolbar_btn_visibility(a: &App) {
-    let show = a.tabs_session.has_score() && !a.rec_open();
+    let show = a.core.tabs_session.has_score() && !a.rec_open();
     if let Some(s) = shell::try_ui_shell() {
         let show_secondary = show && !s.header.compact_mode.get();
         s.tabs.settings_btn.set_visible(show_secondary);
@@ -1255,7 +1264,7 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
     let app_tlb = app.clone();
     tab_loop_btn.connect_clicked(move |_| {
         let mut a = app_tlb.borrow_mut();
-        let plan = a.tabs_session.toggle_loop_pick();
+        let plan = a.core.tabs_session.toggle_loop_pick();
         execute_tabs_plan(&mut a, plan);
     });
     tab_loaded_box.append(&tab_loop_btn);
@@ -1415,8 +1424,8 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
             kit::set_state(&rm_btn_c, UiState::Danger, false);
             {
                 let mut a = app_rm.borrow_mut();
-                if let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) {
-                    match a.catalog.remove_song_tab_file(&slug) {
+                if let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) {
+                    match a.core.catalog.remove_song_tab_file(&slug) {
                         Ok(_updated) => {
                             a.refresh_active_song_tabs();
                             set_tab_status(&a, "");
@@ -1511,14 +1520,14 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
         &off_minus,
         Rc::new(move || nudge_tab_offset(&app_om, -TAB_NUDGE)),
         app.clone(),
-        |a| a.dropdowns.is_tabs_open() && a.dropdowns.is_open(OverlayId::TabSettings),
+        |a| a.core.dropdowns.is_tabs_open() && a.core.dropdowns.is_open(OverlayId::TabSettings),
     );
     let app_op = app.clone();
     attach_hold_repeat(
         &off_plus,
         Rc::new(move || nudge_tab_offset(&app_op, TAB_NUDGE)),
         app.clone(),
-        |a| a.dropdowns.is_tabs_open() && a.dropdowns.is_open(OverlayId::TabSettings),
+        |a| a.core.dropdowns.is_tabs_open() && a.core.dropdowns.is_open(OverlayId::TabSettings),
     );
     let off_anchor = kit::icon_btn(
         UiIcon::Follow,

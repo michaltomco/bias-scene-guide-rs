@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn current_tab_beat_grid(a: &App) -> Option<metronome::BeatGrid> {
-    a.tabs_session.cached_beat_grid().cloned()
+    a.core.tabs_session.cached_beat_grid().cloned()
 }
 
 pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
@@ -11,7 +11,11 @@ pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+        a.core
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(0.0)
     };
     let beats = a.play_metro().current_beats();
     let grid = metronome::build_beat_grid_from_beats(&beats, dur);
@@ -52,7 +56,11 @@ pub(super) fn update_loop_controls(a: &App) {
             .map(|l| l.duration_s.max(0.1))
             .unwrap_or(0.1)
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+        a.core
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(0.0)
     };
 
     // Toggle Song-only vs Lick Mode Looper sections
@@ -60,7 +68,7 @@ pub(super) fn update_loop_controls(a: &App) {
         let lp = &views.looper;
         lp.scroll.set_visible(!in_lick);
         lp.add_btn.set_visible(!in_lick);
-        lp.add_btn.set_sensitive(a.tabs_session.has_score());
+        lp.add_btn.set_sensitive(a.core.tabs_session.has_score());
         lp.ab_bar.set_visible(in_lick);
     }
     if let Some(sw) = shell::ui_widgets()
@@ -204,7 +212,9 @@ pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
             apply_dirty_ui_borrowed(&mut a, &outcome)
         };
         let mut adjusted = deferred;
-        if adjusted.dirty.contains(DirtyUi::TAB_ANIM) && !app_c.borrow().dropdowns.is_tabs_open() {
+        if adjusted.dirty.contains(DirtyUi::TAB_ANIM)
+            && !app_c.borrow().core.dropdowns.is_tabs_open()
+        {
             adjusted.skip_tab_anim = true;
         }
         run_deferred_ui_actions(&app_c, adjusted);
@@ -242,10 +252,13 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
             plan.loop_start_s
         };
         // Pure state sync; UpdateCountInPosition never emits dirty flags or errors.
-        let _ = a.playback.handle(PlaybackIntent::UpdateCountInPosition {
-            pos_s: start_pos,
-            loop_range: fresh_bounds,
-        });
+        let _ = a
+            .core
+            .playback
+            .handle(PlaybackIntent::UpdateCountInPosition {
+                pos_s: start_pos,
+                loop_range: fresh_bounds,
+            });
         snap_tab_clock(&mut a, Some(start_pos));
         a.play_metro_mut().start_loop_count_in(plan);
         refresh_count_in_badge(&a);
@@ -265,7 +278,7 @@ pub(super) fn refresh_loop_btn(a: &App) {
         kit::set_state(
             &views.transport.loop_btn,
             kit::UiState::Active,
-            active || a.dropdowns.is_pinned(OverlayId::Looper),
+            active || a.core.dropdowns.is_pinned(OverlayId::Looper),
         );
         views.transport.loop_icon.queue_draw();
     }
@@ -335,7 +348,7 @@ pub(super) fn add_loop_from_range(
             a.licks.ephemeral_loop_draft.mark_a = a.pb().loop_range.map(|(la, _)| la);
             (outcome.rejected_reason.is_none(), Some(deferred))
         } else {
-            let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+            let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
                 return;
             };
             ensure_song_tabs_loaded(&mut a);
@@ -359,7 +372,7 @@ pub(super) fn add_loop_from_range(
                 practice_time_s: 0,
                 last_practiced_at: None,
             };
-            match a.catalog.add_song_loop(&slug, item) {
+            match a.core.catalog.add_song_loop(&slug, item) {
                 Ok(saved) => {
                     a.refresh_active_song_loops();
                     let added_spec = saved.last().map(|l| LoopSpec {
@@ -438,7 +451,7 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
     }
     let updated = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
         let Some(cur) = selected_saved_loop(&a).cloned() else {
@@ -451,7 +464,7 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
         };
         let new_start_s = next.start_s;
         let new_end_s = next.end_s;
-        match a.catalog.update_song_loop(&slug, next) {
+        match a.core.catalog.update_song_loop(&slug, next) {
             Ok(saved) => {
                 let _ = saved;
                 a.refresh_active_song_loops();
@@ -486,7 +499,7 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
             clear_edit = true;
             true
         } else if let (Some(slug), Some(mut item)) = (
-            a.setup_session.song().map(|s| s.slug.clone()),
+            a.core.setup_session.song().map(|s| s.slug.clone()),
             a.saved_loops().iter().find(|l| l.id == loop_id).cloned(),
         ) {
             if item.label == trimmed {
@@ -494,7 +507,7 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
                 true
             } else {
                 item.label = trimmed.to_string();
-                match a.catalog.update_song_loop(&slug, item) {
+                match a.core.catalog.update_song_loop(&slug, item) {
                     Ok(saved) => {
                         let _ = saved;
                         clear_edit = true;
@@ -528,10 +541,10 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
 pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
     let deleted = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.setup_session.song().map(|s| s.slug.clone()) else {
+        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
             return;
         };
-        match a.catalog.delete_song_loop(&slug, loop_id) {
+        match a.core.catalog.delete_song_loop(&slug, loop_id) {
             Ok(saved) => {
                 let _ = saved;
                 a.refresh_active_song_loops();
@@ -592,6 +605,7 @@ pub(super) fn sync_tab_loops(a: &App) {
 
 pub(super) fn refresh_tab_loop_widgets(a: &App) {
     let ui = a
+        .core
         .tabs_session
         .loop_pick_ui_state(a.pb().loop_range.is_some());
     if let Some(views) = shell::try_ui_shell() {
@@ -608,7 +622,7 @@ pub(super) fn refresh_tab_loop_widgets(a: &App) {
 }
 
 pub(super) fn cancel_tab_loop_pick(a: &mut App) {
-    let plan = a.tabs_session.cancel_loop_pick();
+    let plan = a.core.tabs_session.cancel_loop_pick();
     if plan.refresh_tab_loop_widgets {
         refresh_tab_loop_widgets(a);
     }
@@ -617,7 +631,7 @@ pub(super) fn cancel_tab_loop_pick(a: &mut App) {
 pub(super) fn handle_tab_beat_pick(app: &Rc<RefCell<App>>, pick: BeatPick) {
     let range_to_apply = {
         let mut a = app.borrow_mut();
-        let (plan, range) = a.tabs_session.pick_beat(pick);
+        let (plan, range) = a.core.tabs_session.pick_beat(pick);
         if plan.refresh_tab_loop_widgets {
             refresh_tab_loop_widgets(&a);
         }
@@ -707,7 +721,7 @@ pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
                     move |app_c, txt| {
                         let should_commit = {
                             let a = app_c.borrow();
-                            a.dropdowns.is_open(OverlayId::Looper)
+                            a.core.dropdowns.is_open(OverlayId::Looper)
                                 && a.editing_loop_id.as_deref() == Some(id_f.as_str())
                         };
                         if should_commit {
@@ -1080,7 +1094,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
             }),
             app.clone(),
             |a| {
-                a.dropdowns.is_open(OverlayId::Looper)
+                a.core.dropdowns.is_open(OverlayId::Looper)
                     && (a.pb().selected_loop_id.is_some()
                         || (a.licks.in_lick_mode() && a.pb().loop_range.is_some()))
             },
@@ -1131,18 +1145,18 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
         let started = {
             let mut a = app_la.borrow_mut();
             ensure_song_tabs_loaded(&mut a);
-            if !a.tabs_session.has_score() {
+            if !a.core.tabs_session.has_score() {
                 false
             } else {
-                if !a.tabs_session.loop_pick_ui_state(false).pick_mode {
-                    let plan = a.tabs_session.toggle_loop_pick();
+                if !a.core.tabs_session.loop_pick_ui_state(false).pick_mode {
+                    let plan = a.core.tabs_session.toggle_loop_pick();
                     execute_tabs_plan(&mut a, plan);
                 }
                 true
             }
         };
         if started {
-            if !app_la.borrow().dropdowns.is_tabs_open() {
+            if !app_la.borrow().core.dropdowns.is_tabs_open() {
                 set_tabs_open(&app_la, true);
             }
             set_toolbar_dropdown_open(&app_la, OverlayId::Looper, false);

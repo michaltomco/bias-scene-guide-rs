@@ -122,9 +122,9 @@ pub(super) fn set_songs_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         if open {
             let ctx = dropdown_context(&a);
-            a.dropdowns.open_overlay(OverlayId::Songs, ctx)
+            a.core.dropdowns.open_overlay(OverlayId::Songs, ctx)
         } else {
-            a.dropdowns.close_overlay(OverlayId::Songs)
+            a.core.dropdowns.close_overlay(OverlayId::Songs)
         }
     };
     execute_dropdown_plan(app, plan);
@@ -140,12 +140,13 @@ pub(super) fn rebuild_songs_rows(app: &Rc<RefCell<App>>) {
         let all_p = BiasLibrary::global().list_presets();
         let pc_m = BiasLibrary::global().load_preset_pc_map();
         let cur_slug = a
+            .core
             .setup_session
             .song()
             .map(|s| s.slug.clone())
             .unwrap_or_default();
         let proj = crate::song_picker::project(
-            &a.catalog,
+            &a.core.catalog,
             &all_p,
             &pc_m,
             crate::song_picker::SongPickerActive {
@@ -544,12 +545,13 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
         let all_p = BiasLibrary::global().list_presets();
         let pc_m = BiasLibrary::global().load_preset_pc_map();
         let cur_slug = a
+            .core
             .setup_session
             .song()
             .map(|s| s.slug.clone())
             .unwrap_or_default();
         let (preset_uuid, preset_name, preset_bank, preset_set_active, active_set_id) =
-            match a.setup_session.active_setup() {
+            match a.core.setup_session.active_setup() {
                 ActiveSetup::NoPreset => (String::new(), String::new(), String::new(), false, None),
                 ActiveSetup::StandalonePreset {
                     uuid, name, bank, ..
@@ -565,7 +567,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
                 ),
             };
         let proj = crate::song_picker::project_song(
-            &a.catalog,
+            &a.core.catalog,
             &all_p,
             &pc_m,
             &cur_slug,
@@ -587,6 +589,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
 
     let cur_slug = app
         .borrow()
+        .core
         .setup_session
         .song()
         .map(|s| s.slug.clone())
@@ -775,7 +778,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
         &none_btn,
         kit::UiState::Selected,
         matches!(
-            app.borrow().setup_session.active_setup(),
+            app.borrow().core.setup_session.active_setup(),
             ActiveSetup::NoPreset
         ),
     );
@@ -855,7 +858,7 @@ pub(super) fn rebuild_bias_presets(app: &Rc<RefCell<App>>) {
         lb.connect_clicked(move |_| {
             let res = {
                 let mut a = app_l.borrow_mut();
-                a.catalog.link_preset_to_song(&pu, &sl)
+                a.core.catalog.link_preset_to_song(&pu, &sl)
             };
             match res {
                 Ok(()) => {
@@ -919,7 +922,7 @@ pub(super) fn sync_app_after_preset_set_change(app: &Rc<RefCell<App>>) {
         })
     };
     execute_setup_plan(app, plan);
-    if app.borrow().dropdowns.is_open(OverlayId::Songs) {
+    if app.borrow().core.dropdowns.is_open(OverlayId::Songs) {
         rebuild_songs_rows(app);
     }
 }
@@ -961,9 +964,9 @@ pub(super) fn open_preset_set_dialog(
         a.songs_tab = SongsDialogTab::Catalog;
         a.songs_expand = Some(slug.to_string());
         sync_songs_dialog_tab_visibility(&a);
-        if !a.dropdowns.is_open(OverlayId::Songs) {
+        if !a.core.dropdowns.is_open(OverlayId::Songs) {
             let ctx = dropdown_context(&a);
-            Some(a.dropdowns.open_overlay(OverlayId::Songs, ctx))
+            Some(a.core.dropdowns.open_overlay(OverlayId::Songs, ctx))
         } else {
             None
         }
@@ -976,13 +979,13 @@ pub(super) fn open_preset_set_dialog(
         let a = app.borrow();
         let all_presets = BiasLibrary::global().list_presets();
         let pc_map = BiasLibrary::global().load_preset_pc_map();
-        let default_inst = if a.setup_session.timeline_inst() == "guitar" {
+        let default_inst = if a.core.setup_session.timeline_inst() == "guitar" {
             "guitar"
         } else {
             "bass"
         };
         let proj = crate::preset_set_editor::project(
-            &a.catalog,
+            &a.core.catalog,
             slug,
             edit_set.as_ref(),
             default_inst,
@@ -1210,7 +1213,7 @@ pub(super) fn open_preset_set_dialog(
             move || {
                 let res = {
                     let mut a = app_del.borrow_mut();
-                    a.catalog.delete_manual_preset_set(&slug_del, &id_del)
+                    a.core.catalog.delete_manual_preset_set(&slug_del, &id_del)
                 };
                 match res {
                     Ok(()) => {
@@ -1646,7 +1649,7 @@ pub(super) fn open_preset_set_dialog(
             let res = {
                 let mut a = app_sv.borrow_mut();
                 if let Some(ref id) = edit_id_sv {
-                    a.catalog.update_manual_preset_set(
+                    a.core.catalog.update_manual_preset_set(
                         &slug_sv,
                         id,
                         &label,
@@ -1655,7 +1658,7 @@ pub(super) fn open_preset_set_dialog(
                         &all_presets_sv,
                     )
                 } else {
-                    a.catalog.create_manual_preset_set(
+                    a.core.catalog.create_manual_preset_set(
                         &slug_sv,
                         &label,
                         &inst,
@@ -1773,9 +1776,9 @@ pub(super) fn open_export_bundle_view(app: &Rc<RefCell<App>>, slug: &str, song_t
 
     let (sheet_opt, avail_insts, has_tabs, default_dest, parent_win, ctx) = {
         let a = app.borrow();
-        let tracks = a.catalog.song_track_paths(slug);
+        let tracks = a.core.catalog.song_track_paths(slug);
         let avail = available_bundle_instruments(&tracks);
-        let tabs_cfg = a.catalog.song_tabs_cfg(slug);
+        let tabs_cfg = a.core.catalog.song_tabs_cfg(slug);
         let has_tabs = !tabs_cfg.file.trim().is_empty();
         let opts = ExportOptions {
             slug: slug.to_string(),
@@ -2556,16 +2559,6 @@ pub(super) fn open_import_bundle_view(app: &Rc<RefCell<App>>) {
     sync_songs_sheet_bounds(&app.borrow());
 }
 
-/// Origin of a **Song** / **Preset** / **Preset Set** activation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NavigationOrigin {
-    /// User explicitly navigated to a Song, Preset, or Preset Set.
-    /// Always notifies active **Practice Routines** of out-of-band navigation.
-    UserNavigation,
-    /// In-band advance driven by an active **Practice Routine** or **Repertoire** handoff.
-    InBandRoutine,
-}
-
 /// Unified entry point for every UI **Song**, **Preset**, and **Preset Set** activation.
 /// Unconditionally enforces OOB notification for user navigation and **Lick** mode teardown.
 pub(super) fn activate_song_setup(
@@ -2575,35 +2568,41 @@ pub(super) fn activate_song_setup(
     origin: NavigationOrigin,
     skip_if_same_song: bool,
 ) -> bool {
-    if origin == NavigationOrigin::UserNavigation {
-        notify_out_of_band_navigation(app, song_slug, None);
-    }
-    let plan = {
+    let (plan, close_queue_plan) = {
         let mut a = app.borrow_mut();
-        let was_in_lick_mode = a.licks.in_lick_mode();
-        if was_in_lick_mode {
+        a.core.bias_library = BiasLibrarySnapshot::from_global();
+        let effective_origin = if a.routines.suppress_oob_depth > 0 {
+            NavigationOrigin::InBandRoutine
+        } else {
+            origin
+        };
+        let plan = a
+            .core
+            .switch_song(song_slug, target, effective_origin, skip_if_same_song, true);
+        if plan.exited_lick_mode {
             clear_lick_mode_state(&mut a);
         }
-        let all_presets = BiasLibrary::global().list_presets();
-        a.run_setup_transition(|session, catalog| {
-            session.activate(
-                catalog,
-                &all_presets,
-                crate::setup_session::ActivationRequest {
-                    song_slug,
-                    target,
-                    skip_if_same_song: skip_if_same_song && !was_in_lick_mode,
-                    persist_prefs: true,
-                },
-                |uuid| BiasLibrary::global().resolve_bias_scene(uuid),
-            )
-        })
+        let close_queue_plan = if !plan.ran && plan.oob_close_queue {
+            Some(a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue))
+        } else {
+            None
+        };
+        (plan, close_queue_plan)
     };
-    let ran = plan.song_loaded.is_some() || plan.refresh_player_widgets;
-    if ran {
-        execute_setup_plan(app, plan);
+    if let Some(dp) = plan.dropdown_plan {
+        execute_dropdown_plan(app, dp);
+    } else if let Some(dp) = close_queue_plan {
+        execute_dropdown_plan(app, dp);
     }
-    ran
+    if plan.oob_changed {
+        let a = app.borrow();
+        refresh_top_dock(&a);
+        refresh_practice_hub_btn(&a);
+    }
+    if plan.ran {
+        execute_setup_plan(app, plan.setup_plan);
+    }
+    plan.ran
 }
 
 fn activate_preset_set_row(
@@ -2644,7 +2643,9 @@ fn unlink_preset_and_refresh(
 ) {
     let res = {
         let mut a = app.borrow_mut();
-        a.catalog.unlink_preset_from_song(preset_uuid, song_slug)
+        a.core
+            .catalog
+            .unlink_preset_from_song(preset_uuid, song_slug)
     };
     match res {
         Ok(removed) => {

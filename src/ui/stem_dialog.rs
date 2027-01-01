@@ -192,12 +192,12 @@ fn sync_stem_resep_lossy_guard(app: &Rc<RefCell<App>>, d: &StemDialogWidgets) {
         let has_full = if slug.is_empty() {
             false
         } else {
-            a.catalog.song_track_paths(&slug).contains_key("full")
+            a.core.catalog.song_track_paths(&slug).contains_key("full")
         };
         let has_lossless = if slug.is_empty() {
             false
         } else {
-            a.catalog.song_has_lossless_full(&slug)
+            a.core.catalog.song_has_lossless_full(&slug)
         };
         (has_full, has_lossless, a.stem_runner.is_running())
     };
@@ -347,6 +347,7 @@ fn set_stem_status(d: &StemDialogWidgets, text: &str, tone: kit::Tone) {
 pub(super) fn close_stem_dialog(app: &Rc<RefCell<App>>) {
     let plan = app
         .borrow_mut()
+        .core
         .dropdowns
         .close_overlay(OverlayId::SeparateAudioMixes);
     execute_dropdown_plan(app, plan);
@@ -1032,7 +1033,9 @@ pub(super) fn open_stem_dialog(
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.open_overlay(OverlayId::SeparateAudioMixes, ctx)
+        a.core
+            .dropdowns
+            .open_overlay(OverlayId::SeparateAudioMixes, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -1127,7 +1130,7 @@ pub(super) fn handle_stem_event(app: &Rc<RefCell<App>>, ev: StemEvent) {
                 }
                 refresh_songs_add_btn(&a);
                 let reload = ok && !a.rec_running() && !a.pb().playing;
-                (a.dropdowns.is_open(OverlayId::Songs) && ok, reload)
+                (a.core.dropdowns.is_open(OverlayId::Songs) && ok, reload)
             };
             if songs_op {
                 rebuild_songs_rows(app);

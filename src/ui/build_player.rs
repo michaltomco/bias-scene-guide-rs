@@ -54,7 +54,7 @@ pub(super) fn build_player(
     kit::add_class(&panel, kit::UiClass::PlayerStrip);
     kit::add_class(&panel, kit::UiClass::PlayerCard);
     panel.set_hexpand(true);
-    panel.set_vexpand(app.borrow().dropdowns.is_tabs_open() || app.borrow().rec_open());
+    panel.set_vexpand(app.borrow().core.dropdowns.is_tabs_open() || app.borrow().rec_open());
 
     // Row 1: Scene Picker MixBar centered above the timeline bar
     let scene_semaphore_box = gtk4::Box::new(Orientation::Horizontal, 2);
@@ -201,14 +201,15 @@ pub(super) fn build_player(
         |a| {
             let scene = if a.bias_state != crate::hypr::BiasWinState::Stopped {
                 let cap = a.active_scene_capacity();
-                a.setup_session
+                a.core
+                    .setup_session
                     .active_scene()
                     .filter(|&sc| (1..=cap).contains(&sc))
                     .map(|sc| sc as u8)
             } else {
                 None
             };
-            let pinned = a.dropdowns.is_pinned(OverlayId::Edit);
+            let pinned = a.core.dropdowns.is_pinned(OverlayId::Edit);
             (UiIcon::EditScene { scene, pinned }, pinned)
         },
         {
@@ -328,7 +329,7 @@ pub(super) fn build_player(
         18,
         16,
         |a| {
-            let active = a.pb().loop_enabled || a.dropdowns.is_pinned(OverlayId::Looper);
+            let active = a.pb().loop_enabled || a.core.dropdowns.is_pinned(OverlayId::Looper);
             (UiIcon::Loop, active)
         },
         {

@@ -246,7 +246,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         else {
             return;
         };
-        let (apl_id, apl_idx) = match a.routines.session_mgr.active() {
+        let (apl_id, apl_idx) = match a.core.session_mgr.active() {
             crate::practice_routine::ActiveSession::Playlist(p) if !p.is_stopped() => {
                 (Some(p.playlist_id().to_string()), Some(p.current_idx()))
             }
@@ -255,7 +255,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         (
             rb,
             a.routines.playlist_store.all().to_vec(),
-            a.catalog.list_repertoire_songs(),
+            a.core.catalog.list_repertoire_songs(),
             a.playlists_tab.expanded_playlist_id.clone(),
             apl_id,
             apl_idx,
@@ -385,7 +385,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
                 let was_active = {
                     let mut a = app_dl.borrow_mut();
                     let active = matches!(
-                        a.routines.session_mgr.active(),
+                        a.core.session_mgr.active(),
                         crate::practice_routine::ActiveSession::Playlist(p)
                             if p.playlist_id() == pid_dl
                     );
@@ -573,7 +573,7 @@ fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
         (
             sheet,
             pl,
-            a.catalog.list_repertoire_songs(),
+            a.core.catalog.list_repertoire_songs(),
             String::new(),
             a.kit_ctx(),
         )
@@ -614,7 +614,7 @@ fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
             let a = app_ps.borrow();
             (
                 a.routines.playlist_store.get(&pid_ps).cloned(),
-                a.catalog.list_repertoire_songs(),
+                a.core.catalog.list_repertoire_songs(),
             )
         };
         if let Some(p) = cur_pl {
@@ -702,7 +702,7 @@ fn populate_picker_rows(
                 let a = app_ap.borrow();
                 (
                     a.routines.playlist_store.get(&pid_ap).cloned(),
-                    a.catalog.list_repertoire_songs(),
+                    a.core.catalog.list_repertoire_songs(),
                     a.playlists_tab.picker_query.clone(),
                 )
             };
@@ -728,12 +728,11 @@ fn mutate_playlist_and_sync(
             BiasLibrary::global().list_presets(),
         );
         if let Some(pl) = updated {
-            let App {
-                catalog, routines, ..
-            } = &mut *a;
-            let resolver = crate::practice_routine::SongCatalogResolver::new(catalog, &all_presets);
+            let App { core, .. } = &mut *a;
+            let resolver =
+                crate::practice_routine::SongCatalogResolver::new(&core.catalog, &all_presets);
             if let crate::practice_routine::ActiveSession::Playlist(session) =
-                routines.session_mgr.active_mut()
+                core.session_mgr.active_mut()
                 && session.playlist_id() == playlist_id
             {
                 session.sync_from_playlist(&pl, &resolver)

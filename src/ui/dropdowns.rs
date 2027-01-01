@@ -274,11 +274,11 @@ pub(super) fn dropdown_context(a: &App) -> DropdownContext {
     let focused_or_editing_dropdown =
         find_focused_or_editing_dropdown(a.editing_loop_id.is_some(), |id| {
             let (_, drawer) = toolbar_dropdown_widgets(a, id);
-            a.dropdowns.has_open_submenu_for(id)
+            a.core.dropdowns.has_open_submenu_for(id)
                 || is_descendant(focused_ref, drawer.as_ref().map(|w| w.upcast_ref()))
         });
     DropdownContext {
-        external_modal_open: a.dropdowns.is_open(OverlayId::Songs),
+        external_modal_open: a.core.dropdowns.is_open(OverlayId::Songs),
         rec_open: a.rec_open(),
         rec_running: a.rec_running(),
         help_mode_active: shell::try_ui_shell().is_some_and(|s| s.help_ctrl.is_help_mode()),
@@ -307,7 +307,7 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
                 kit::set_state(
                     btn,
                     kit::UiState::Open,
-                    a.dropdowns.is_pinned(OverlayId::InstrumentDetection),
+                    a.core.dropdowns.is_pinned(OverlayId::InstrumentDetection),
                 );
             }
         }
@@ -317,12 +317,12 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
                 kit::set_state(
                     &views.header.songs_btn,
                     kit::UiState::Open,
-                    a.dropdowns.is_open(OverlayId::Songs),
+                    a.core.dropdowns.is_open(OverlayId::Songs),
                 );
             }
         }
         OverlayId::CompactOverflow => {
-            let open = a.dropdowns.is_open(OverlayId::CompactOverflow);
+            let open = a.core.dropdowns.is_open(OverlayId::CompactOverflow);
             if let Some(views) = shell::try_ui_shell() {
                 kit::set_state(&views.header.overflow.btn, kit::UiState::Active, open);
                 views.header.overflow.icon.set_active(open);
@@ -377,7 +377,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
         OverlayId::Tuner => {
             {
                 let mut a = app.borrow_mut();
-                if a.tuner.close() {
+                if a.core.tuner.close() {
                     a.inst_vol_muted = false;
                     refresh_instrument_vol_widgets(&mut a);
                     refresh_bias_btn(&a);
@@ -515,7 +515,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             {
                 let mut a = app.borrow_mut();
                 let port = a.rec_input_port.clone();
-                a.tuner.open(port);
+                a.core.tuner.open(port);
                 if let Some(views) = shell::try_ui_shell() {
                     views.tuner.canvas.queue_draw();
                 }
@@ -628,8 +628,8 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             }
             if should_enforce {
                 app.borrow()
+                    .core
                     .inst_detect
-                    .detector
                     .request_focusrite_enforce_if_auto();
             }
             refresh_instrument_detection_ui(app);
@@ -710,7 +710,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
             let a = app_rp.borrow();
             let (btn_opt, menu_opt, scroll_opt, max_h) = floating_submenu_widgets(&a, sm);
             if let (Some(btn), Some(menu)) = (btn_opt, menu_opt)
-                && a.dropdowns.is_open(sm)
+                && a.core.dropdowns.is_open(sm)
             {
                 position_floating_submenu(
                     &a,
@@ -743,7 +743,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
                         rt.borrow_mut().dropdown_hover_timers[id.index()] = None;
                     }
                     let ctx = dropdown_context(&a);
-                    a.dropdowns.on_hover_timer_fire(id, ctx)
+                    a.core.dropdowns.on_hover_timer_fire(id, ctx)
                 };
                 execute_dropdown_plan(&app_t, fire_plan);
             },
@@ -805,9 +805,11 @@ pub(super) fn set_compact_overflow_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         if open {
             let ctx = dropdown_context(&a);
-            a.dropdowns.open_overlay(OverlayId::CompactOverflow, ctx)
+            a.core
+                .dropdowns
+                .open_overlay(OverlayId::CompactOverflow, ctx)
         } else {
-            a.dropdowns.close_overlay(OverlayId::CompactOverflow)
+            a.core.dropdowns.close_overlay(OverlayId::CompactOverflow)
         }
     };
     execute_dropdown_plan(app, plan);
@@ -817,7 +819,7 @@ pub(super) fn set_toolbar_dropdown_open(app: &Rc<RefCell<App>>, which: OverlayId
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.set_open(which, open, ctx)
+        a.core.dropdowns.set_open(which, open, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -826,7 +828,7 @@ pub(super) fn click_toggle_toolbar_dropdown(app: &Rc<RefCell<App>>, which: Overl
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.on_click_toggle_pin(which, ctx)
+        a.core.dropdowns.on_click_toggle_pin(which, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -839,7 +841,7 @@ pub(super) fn hover_enter_toolbar_dropdown(app: &Rc<RefCell<App>>, which: Overla
             return;
         };
         let ctx = dropdown_context(&a);
-        a.dropdowns.on_hover_enter_btn(which, ctx)
+        a.core.dropdowns.on_hover_enter_btn(which, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -852,7 +854,7 @@ pub(super) fn hover_leave_btn_toolbar_dropdown(app: &Rc<RefCell<App>>, which: Ov
             return;
         };
         let ctx = dropdown_context(&a);
-        a.dropdowns.on_hover_leave_btn(which, ctx)
+        a.core.dropdowns.on_hover_leave_btn(which, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -864,7 +866,7 @@ pub(super) fn hover_enter_drawer_toolbar_dropdown(app: &Rc<RefCell<App>>, which:
             glib::idle_add_local_once(move || hover_enter_drawer_toolbar_dropdown(&app_c, which));
             return;
         };
-        a.dropdowns.on_hover_enter_drawer(which)
+        a.core.dropdowns.on_hover_enter_drawer(which)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -877,7 +879,7 @@ pub(super) fn hover_leave_drawer_toolbar_dropdown(app: &Rc<RefCell<App>>, which:
             return;
         };
         let ctx = dropdown_context(&a);
-        a.dropdowns.on_hover_leave_drawer(which, ctx)
+        a.core.dropdowns.on_hover_leave_drawer(which, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -886,7 +888,7 @@ pub(super) fn notify_dropdown_focus_leave(app: &Rc<RefCell<App>>, which: Overlay
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.on_focus_leave(which, ctx)
+        a.core.dropdowns.on_focus_leave(which, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
@@ -967,7 +969,7 @@ pub(super) fn connect_dropdown_entry_focus_leave<F>(
 }
 
 pub(super) fn close_other_toolbar_dropdowns(app: &Rc<RefCell<App>>, keep: Option<OverlayId>) {
-    let plan = app.borrow_mut().dropdowns.close_all_except(keep);
+    let plan = app.borrow_mut().core.dropdowns.close_all_except(keep);
     execute_dropdown_plan(app, plan);
 }
 
@@ -1053,18 +1055,18 @@ pub(super) fn set_floating_submenu_open(app: &Rc<RefCell<App>>, which: OverlayId
     let plan = {
         let mut a = app.borrow_mut();
         let ctx = dropdown_context(&a);
-        a.dropdowns.set_submenu_open(which, open, ctx)
+        a.core.dropdowns.set_submenu_open(which, open, ctx)
     };
     execute_dropdown_plan(app, plan);
 }
 
 pub(super) fn toggle_floating_submenu(app: &Rc<RefCell<App>>, which: OverlayId) {
-    let is_open = app.borrow().dropdowns.is_open(which);
+    let is_open = app.borrow().core.dropdowns.is_open(which);
     set_floating_submenu_open(app, which, !is_open);
 }
 
 pub(super) fn reposition_open_floating_submenus(a: &App) {
-    if let Some(sm) = a.dropdowns.open_submenu() {
+    if let Some(sm) = a.core.dropdowns.open_submenu() {
         let (btn_opt, menu_opt, scroll_opt, max_h) = floating_submenu_widgets(a, sm);
         if let (Some(btn), Some(menu)) = (btn_opt, menu_opt) {
             position_floating_submenu(a, sm, &menu, &btn, scroll_opt.as_ref().map(|s| (s, max_h)));
@@ -1135,7 +1137,7 @@ pub(super) fn show_toolbar_dropdown(app: &Rc<RefCell<App>>, which: OverlayId, op
         let app_rp = app.clone();
         glib::idle_add_local_once(move || {
             let a = app_rp.borrow();
-            if a.dropdowns.is_open(which) {
+            if a.core.dropdowns.is_open(which) {
                 position_toolbar_dropdown(&a, which);
             }
         });
@@ -1144,7 +1146,7 @@ pub(super) fn show_toolbar_dropdown(app: &Rc<RefCell<App>>, which: OverlayId, op
 
 pub(super) fn reposition_open_toolbar_dropdowns(a: &App) {
     for &id in OverlayId::TOOLBAR_POPOVERS {
-        if a.dropdowns.is_open(id) {
+        if a.core.dropdowns.is_open(id) {
             position_toolbar_dropdown(a, id);
         }
     }

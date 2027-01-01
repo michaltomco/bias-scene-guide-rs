@@ -8,20 +8,20 @@ use crate::rec_controller::RecordingController;
 use crate::recall_buffer::RecallAuditionPlayer;
 use std::sync::Arc;
 
-pub(super) struct MpvPlayerAdapter {
+pub(crate) struct MpvPlayerAdapter {
     player: MpvPlayer,
 }
 
 impl MpvPlayerAdapter {
-    pub(super) fn new(player: MpvPlayer) -> Self {
+    pub(crate) fn new(player: MpvPlayer) -> Self {
         Self { player }
     }
 
-    pub(super) fn inner(&self) -> &MpvPlayer {
+    pub(crate) fn inner(&self) -> &MpvPlayer {
         &self.player
     }
 
-    pub(super) fn load_song(
+    pub(crate) fn load_song(
         &mut self,
         slug: &str,
         tracks: std::collections::BTreeMap<String, String>,
@@ -30,7 +30,7 @@ impl MpvPlayerAdapter {
         self.player.load_song(slug, tracks, duration_s);
     }
 
-    pub(super) fn stop_and_close(&mut self) {
+    pub(crate) fn stop_and_close(&mut self) {
         self.player.stop_and_close();
     }
 }

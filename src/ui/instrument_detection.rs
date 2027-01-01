@@ -4,11 +4,10 @@ use super::{
     schedule_prefs_save, set_app_settings_open, set_toolbar_dropdown_open, shell,
     wire_toolbar_dropdown_motion,
 };
-use crate::bias_library::BiasLibrary;
+use crate::app_state::BiasLibrarySnapshot;
 use crate::icons::UiIcon;
 use crate::instrument_detection::{
     DetectedInstrument, DetectionState, FocusriteAlsaState, PhysicalState, ProfileClass,
-    plan_instrument_switch,
 };
 use crate::instrument_detector::{
     CalibrationEvent, CalibrationHandle, DetectorEvent, InstrumentDetectionSnapshot,
@@ -58,7 +57,6 @@ pub(super) struct InstrumentDetectionWidgets {
 }
 
 pub(super) struct InstrumentDetectionUi {
-    pub(super) detector: InstrumentDetector,
     /// Capture-mode only display override (used exclusively by `--capture-surface`).
     pub(super) capture_snapshot: Option<InstrumentDetectionSnapshot>,
     pub(super) cal_step: ProfileClass,
@@ -73,9 +71,8 @@ pub(super) struct InstrumentDetectionUi {
 }
 
 impl InstrumentDetectionUi {
-    pub(super) fn new(detector: InstrumentDetector) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            detector,
             capture_snapshot: None,
             cal_step: ProfileClass::Unplugged,
             cal_running: false,
@@ -89,10 +86,10 @@ impl InstrumentDetectionUi {
         }
     }
 
-    pub(super) fn snapshot(&self) -> InstrumentDetectionSnapshot {
+    pub(super) fn snapshot(&self, detector: &InstrumentDetector) -> InstrumentDetectionSnapshot {
         self.capture_snapshot
             .clone()
-            .unwrap_or_else(|| self.detector.snapshot())
+            .unwrap_or_else(|| detector.snapshot())
     }
 }
 
@@ -262,7 +259,10 @@ pub(super) fn build_instrument_detection_popover(
     let status_detail_lbl = Label::builder().xalign(0.0).wrap(true).build();
     kit::add_class(&status_detail_lbl, kit::UiClass::TextMuted);
 
-    let init_enabled = app.borrow().inst_detect.snapshot().enabled;
+    let init_enabled = {
+        let a = app.borrow();
+        a.inst_detect.snapshot(&a.core.inst_detect).enabled
+    };
     let popover_sw = kit::switch_row("Instrument Detection", init_enabled, None, ctx, {
         let app_c = app.clone();
         move |on| set_instrument_detection_enabled(&app_c, on)
@@ -274,7 +274,7 @@ pub(super) fn build_instrument_detection_popover(
     {
         let app_c = app.clone();
         switch_now_btn.connect_clicked(move |_| {
-            app_c.borrow().inst_detect.detector.confirm_pending_switch();
+            app_c.borrow().core.inst_detect.confirm_pending_switch();
         });
     }
 
@@ -293,7 +293,7 @@ pub(super) fn build_instrument_detection_popover(
     {
         let app_c = app.clone();
         resume_auto_btn.connect_clicked(move |_| {
-            app_c.borrow().inst_detect.detector.resume_auto();
+            app_c.borrow().core.inst_detect.resume_auto();
         });
     }
 
@@ -362,7 +362,10 @@ pub(super) fn append_settings_section(
     settings_body.append(&kit::section_header("INSTRUMENT DETECTION"));
 
     let (init_enabled, init_fr) = {
-        let snap = app.borrow().inst_detect.snapshot();
+        let snap = {
+            let a = app.borrow();
+            a.inst_detect.snapshot(&a.core.inst_detect)
+        };
         (snap.enabled, snap.focusrite_auto_inst_air)
     };
 
@@ -396,10 +399,10 @@ pub(super) fn append_settings_section(
             move |on| {
                 let changed = {
                     let a = app_c.borrow();
-                    if a.inst_detect.detector.snapshot().focusrite_auto_inst_air == on {
+                    if a.core.inst_detect.snapshot().focusrite_auto_inst_air == on {
                         false
                     } else {
-                        a.inst_detect.detector.set_focusrite_auto(on);
+                        a.core.inst_detect.set_focusrite_auto(on);
                         true
                     }
                 };
@@ -548,7 +551,7 @@ pub(super) fn build_calibration_modal(
                 } else {
                     let step = a.inst_detect.cal_step;
                     a.inst_detect.cal_clear_confirm = false;
-                    match a.inst_detect.detector.clear_calibration_step(step) {
+                    match a.core.inst_detect.clear_calibration_step(step) {
                         Ok(()) => {
                             a.inst_detect.cal_warning = None;
                             a.inst_detect.cal_message =
@@ -648,7 +651,7 @@ pub(super) fn build_calibration_modal(
 }
 
 pub(super) fn set_instrument_detection_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
-    let open_calibration = !app.borrow().inst_detect.detector.set_enabled(enabled);
+    let open_calibration = !app.borrow().core.inst_detect.set_enabled(enabled);
     if open_calibration {
         if let Some(sw) = shell::ui_widgets() {
             let w = sw.inst_detect.borrow();
@@ -671,10 +674,13 @@ pub(super) fn set_calibration_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         if open {
             let ctx = super::dropdown_context(&a);
-            a.dropdowns
+            a.core
+                .dropdowns
                 .open_overlay(OverlayId::InstrumentCalibration, ctx)
         } else {
-            a.dropdowns.close_overlay(OverlayId::InstrumentCalibration)
+            a.core
+                .dropdowns
+                .close_overlay(OverlayId::InstrumentCalibration)
         }
     };
     execute_dropdown_plan(app, plan);
@@ -696,12 +702,9 @@ fn start_calibration_take_ui(app: &Rc<RefCell<App>>) {
         a.inst_detect.cal_peak_dbfs = None;
         a.inst_detect.cal_warning = None;
         a.inst_detect.cal_message = Some(format!("Recording {} silence (3s)...", step.label()));
-        let h = a
-            .inst_detect
-            .detector
-            .start_calibration_take(step, move |ev| {
-                emit(ev);
-            });
+        let h = a.core.inst_detect.start_calibration_take(step, move |ev| {
+            emit(ev);
+        });
         a.inst_detect.cal_handle = Some(h);
     }
     refresh_instrument_detection_ui(app);
@@ -755,8 +758,8 @@ pub(super) fn handle_calibration_event(app: &Rc<RefCell<App>>, ev: CalibrationEv
 }
 
 pub(super) fn sync_detector_session_busy(a: &App) {
-    a.inst_detect
-        .detector
+    a.core
+        .inst_detect
         .set_session_busy(a.pb().playing || a.rec_running());
 }
 
@@ -778,68 +781,36 @@ pub(super) fn handle_detector_event(app: &Rc<RefCell<App>>, ev: DetectorEvent) {
 /// Apply a committed physical `Bass` <-> `Guitar` change across Preset/Preset Set,
 /// Audio Mix (`no_bass` <-> `no_guitar`), Tabs Part, Re-Tuning, and default Lick instrument.
 pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: DetectedInstrument) {
-    let _apply_guard = app.borrow().inst_detect.detector.enter_apply_switch();
-    let (setup_plan, mix_to_set, next_tuning) = {
+    let switch_plan = {
         let mut a = app.borrow_mut();
-        let all_p = BiasLibrary::global().list_presets();
-        let setup_plan = a.run_setup_transition(|session, catalog| {
-            session.switch_for_detected_instrument(catalog, &all_p, inst.as_str(), |uuid| {
-                BiasLibrary::global().resolve_bias_scene(uuid)
-            })
-        });
-        let cur_mix = a.pb().mix_mode.clone();
-        let plan = plan_instrument_switch(
-            inst,
-            &cur_mix,
-            |k| {
-                a.setup_session
-                    .song()
-                    .is_some_and(|s| s.tracks.contains_key(k))
-            },
-            a.tuner.tuning_bass_midi(),
-            a.tuner.tuning_guitar_midi(),
-        );
-        // Align Tabs Part respecting any per-Preset preference.
-        if let Some(song) = a.setup_session.song().cloned() {
-            let tcfg = a.catalog.song_tabs_cfg(&song.slug);
-            let preset_pref = a
-                .active_tab_part_key()
-                .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
-            let dur = if a.pb().duration_s > 0.0 {
-                a.pb().duration_s
-            } else {
-                song.duration
-            };
-            let tabs_plan = a.tabs_session.apply_instrument_part_preference(
-                preset_pref,
-                inst.as_str(),
-                song.tabs.default_part,
-                &tcfg,
-                dur,
-            );
+        a.core.bias_library = BiasLibrarySnapshot::from_global();
+        let switch_plan = a.core.apply_detected_instrument_switch(inst);
+        if let Some(tabs_plan) = switch_plan.tabs_plan.clone() {
             execute_tabs_plan(&mut a, tabs_plan);
         }
-        (setup_plan, plan.next_mix_mode, plan.next_tuning_midi)
+        switch_plan
     };
 
-    execute_setup_plan(app, setup_plan);
+    execute_setup_plan(app, switch_plan.setup_plan);
 
-    if let Some(mode) = mix_to_set {
-        let _ = super::dispatch_playback(
+    if let Some(mode) = switch_plan.next_mix_mode {
+        let _ = super::dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
+    }
+
+    if let Some(next_tuning) = switch_plan.next_tuning_midi {
+        super::tuner_view::apply_tuner_tuning(
             app,
-            PlaybackIntent::SetAudioMix {
-                mix_mode: mode.to_string(),
-            },
+            next_tuning,
+            switch_plan.next_tuning_fold_octaves,
         );
     }
 
-    if crate::retune::is_valid_tuning(&next_tuning) {
-        let fold = app.borrow().tuner.fold_octaves();
-        super::tuner_view::apply_tuner_tuning(app, next_tuning, fold);
+    if switch_plan.refresh_tabs_widgets {
+        refresh_tabs_widgets(app);
     }
-
-    refresh_tabs_widgets(app);
-    refresh_player_widgets(&app.borrow());
+    if switch_plan.refresh_player_widgets {
+        refresh_player_widgets(&app.borrow());
+    }
 }
 
 pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
@@ -894,7 +865,7 @@ pub(super) fn refresh_instrument_detection_ui(app: &Rc<RefCell<App>>) {
     ) = {
         let a = app.borrow();
         let d = &a.inst_detect;
-        let snap = d.snapshot();
+        let snap = d.snapshot(&a.core.inst_detect);
         let (pl, pt, pm) = pill_presentation(&snap.state);
         let (tt, dt) = popover_status_text(&snap.state);
         let (show_sn, show_ra, mismatch) = match &snap.state {

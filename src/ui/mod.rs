@@ -35,7 +35,7 @@ use edit_drawer::*;
 use instrument_detection::*;
 use licks::*;
 use looper::*;
-use playback_adapters::{AppPlaybackRuntime, new_app_playback_runtime};
+use playback_adapters::{MpvPlayerAdapter, new_app_playback_runtime};
 use playlists_tab::*;
 use practice_rec::*;
 use recall::*;
@@ -52,6 +52,9 @@ use tuner_view::*;
 pub use run::run;
 
 use crate::RecordLaunchRequest;
+use crate::app_state::{
+    AppState, AppStateParts, BiasLibrarySnapshot, LoadedSongState, NavigationOrigin,
+};
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
 use crate::bias_audio::{
@@ -87,8 +90,7 @@ use crate::tabs_session::{
 };
 use crate::toolbar_dropdowns::{
     DROPDOWN_EDGE_PAD, DropdownAlign, DropdownContext, DropdownPlan, EscapeAction, EscapeContext,
-    HOVER_CLOSE_DELAY_MS, OverlayId, OverlayTier, ToolbarDropdownManager,
-    compute_floating_dropdown_pos,
+    HOVER_CLOSE_DELAY_MS, OverlayId, OverlayTier, compute_floating_dropdown_pos,
 };
 use crate::tuner::{DEFAULT_A4_HZ, TunerUpdate};
 use crate::tuner_session::{TunerSession, TunerSessionConfig};
@@ -301,25 +303,6 @@ fn has_coord_saved_loops(loops: &[SavedLoop]) -> bool {
         .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct LoadedSongState {
-    slug: String,
-    title: String,
-    duration: f64,
-    tracks: BTreeMap<String, String>,
-}
-
-impl LoadedSongState {
-    fn from_song(song: &SongInfo) -> Self {
-        Self {
-            slug: song.slug.clone(),
-            title: song.title.clone(),
-            duration: song.duration,
-            tracks: song.tracks.clone(),
-        }
-    }
-}
-
 fn should_switch_song(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool {
     loaded.is_none_or(|cur| {
         cur.slug != next.slug
@@ -330,9 +313,7 @@ fn should_switch_song(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool
 }
 
 pub struct App {
-    catalog: SongCatalog,
-    setup_session: SetupSession,
-    loaded_song: Option<LoadedSongState>,
+    core: AppState<MpvPlayerAdapter>,
     size: (i32, i32),
 
     bias_state: BiasWinState,
@@ -355,11 +336,9 @@ pub struct App {
     theme_mode: crate::theme::ThemeMode,
     last_omarchy_gen: String,
     live_theme_slug: String,
-    dropdowns: ToolbarDropdownManager,
     syncing_loop_speed: Cell<bool>,
     editing_loop_id: Option<String>,
 
-    tabs_session: TabsSession,
     anim_active: bool,
 
     // Persistent shell views & GLib/GIO runtime handles live outside `RefCell<App>`
@@ -400,7 +379,6 @@ pub struct App {
     metronome_volume: i32,
     metronome_sound: click_audio::MetronomeSound,
     metronome_offset_ms: i32,
-    audio_settings: Arc<AudioMixSettings>,
     rec_explicit_dir: Option<PathBuf>,
     rec_tabs_visible: bool,
     rec_play_pos_s: Option<f64>,
@@ -410,11 +388,7 @@ pub struct App {
     rec_anim_active: bool,
     syncing_rec_controls: bool,
 
-    // Tuner and global Re-Tuning coordinator
-    tuner: TunerSession,
-
-    // Unified playback runtime owning state, Speed Ramp, and all 6 audio engines.
-    playback: AppPlaybackRuntime,
+    // Practice recording state
     practice_latency_ms: i32,
     practice_audio_io: Arc<crate::audio_io::PlatformAudioIo>,
     practice_wet_hub: crate::audio_io::WetAudioHub,
@@ -526,7 +500,7 @@ fn attach_hold_repeat(
             let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
             let alive = held_s.get() && gest_s.is_active() && btn_s.is_mapped() && {
                 let a = app_s.borrow();
-                a.setup_session.song().is_some() && win_vis && ac_s(&a)
+                a.core.setup_session.song().is_some() && win_vis && ac_s(&a)
             };
             if !alive {
                 held_s.set(false);
@@ -553,7 +527,7 @@ fn attach_hold_repeat(
                 let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
                 let alive = held_r.get() && gest_r.is_active() && btn_r.is_mapped() && {
                     let a = app_r.borrow();
-                    a.setup_session.song().is_some() && win_vis && ac_r(&a)
+                    a.core.setup_session.song().is_some() && win_vis && ac_r(&a)
                 };
                 if !alive {
                     held_r.set(false);
@@ -643,17 +617,17 @@ fn bias_has_alert(a: &App) -> bool {
         &a.bias_route_status,
         a.inst_available,
         a.inst_vol_muted,
-        a.tuner.muted_bias(),
+        a.core.tuner.muted_bias(),
     )
 }
 
 fn active_preset_display_label(a: &App) -> Option<String> {
-    if let Some(ps) = a.setup_session.active_preset_set_for_timeline()
+    if let Some(ps) = a.core.setup_session.active_preset_set_for_timeline()
         && !ps.label.is_empty()
     {
         return Some(ps.label.clone());
     }
-    let uuid = a.setup_session.active_setup().primary_preset_uuid()?;
+    let uuid = a.core.setup_session.active_setup().primary_preset_uuid()?;
     BiasLibrary::global()
         .list_presets()
         .into_iter()
@@ -670,7 +644,7 @@ fn refresh_bias_btn(a: &App) {
         kit::set_state(
             &bias.btn,
             kit::UiState::Open,
-            a.dropdowns.is_pinned(OverlayId::BiasSound),
+            a.core.dropdowns.is_pinned(OverlayId::BiasSound),
         );
         kit::set_state(&bias.btn, kit::UiState::Warn, alert);
         kit::set_state(&bias.power_btn, kit::UiState::Active, running);
@@ -878,42 +852,43 @@ impl App {
     }
 
     pub(super) fn pb(&self) -> &PlaybackState {
-        self.playback.state()
+        self.core.playback.state()
     }
 
     pub(super) fn player(&self) -> &MpvPlayer {
-        self.playback.engines().player.inner()
+        self.core.playback.engines().player.inner()
     }
 
     pub(super) fn play_metro(&self) -> &PlayMetronome {
-        &self.playback.engines().metronome
+        &self.core.playback.engines().metronome
     }
 
     pub(super) fn play_metro_mut(&mut self) -> &mut PlayMetronome {
-        &mut self.playback.engines_mut().metronome
+        &mut self.core.playback.engines_mut().metronome
     }
 
     pub(super) fn practice_engine(&self) -> Option<&crate::practice_rec::PracticeRecEngine> {
-        self.playback.engines().practice.as_ref()
+        self.core.playback.engines().practice.as_ref()
     }
 
     pub(super) fn rec_controller(&self) -> &RecordingController {
-        &self.playback.engines().recording
+        &self.core.playback.engines().recording
     }
 
     pub(super) fn lick_preview(&self) -> &crate::lick_library::LickPreviewController {
-        &self.playback.engines().lick_preview
+        &self.core.playback.engines().lick_preview
     }
 
     pub(super) fn recall_audition(&self) -> &crate::recall_buffer::RecallAuditionPlayer {
-        &self.playback.engines().recall_audition
+        &self.core.playback.engines().recall_audition
     }
 
     pub(super) fn saved_loops(&self) -> &[SavedLoop] {
         if self.licks.in_lick_mode() {
             return &[];
         }
-        self.setup_session
+        self.core
+            .setup_session
             .song()
             .map(|s| s.loops.as_slice())
             .unwrap_or(&[])
@@ -936,27 +911,32 @@ impl App {
     }
 
     fn active_member_count(&self) -> usize {
-        self.setup_session.active_member_count()
+        self.core.setup_session.active_member_count()
     }
 
     fn active_scene_capacity(&self) -> i32 {
-        self.setup_session.scene_capacity()
+        self.core.setup_session.scene_capacity()
     }
 
     fn refresh_active_song_loops(&mut self) {
-        self.setup_session.refresh_active_song_loops(&self.catalog);
+        self.core
+            .setup_session
+            .refresh_active_song_loops(&self.core.catalog);
     }
 
     fn refresh_active_song_tabs(&mut self) {
-        self.setup_session.refresh_active_song_tabs(&self.catalog);
+        self.core
+            .setup_session
+            .refresh_active_song_tabs(&self.core.catalog);
     }
 
     fn active_preset_set_for_timeline(&self) -> Option<&song_catalog::PresetSet> {
-        self.setup_session.active_preset_set_for_timeline()
+        self.core.setup_session.active_preset_set_for_timeline()
     }
 
     fn active_tab_part_key(&self) -> Option<String> {
-        self.setup_session
+        self.core
+            .setup_session
             .active_tab_part_key()
             .map(|s| s.to_string())
     }
@@ -965,7 +945,7 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut SetupSession, &SongCatalog) -> SetupPlan,
     ) -> SetupPlan {
-        f(&mut self.setup_session, &self.catalog)
+        f(&mut self.core.setup_session, &self.core.catalog)
     }
 }
 
@@ -987,9 +967,9 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
         if !plan.reload_song_audio_ui
             && plan.midi_switch.is_some()
-            && let Some(chosen) = a.setup_session.active_setup().instrument()
+            && let Some(chosen) = a.core.setup_session.active_setup().instrument()
         {
-            a.inst_detect.detector.notify_user_override_if_opposing(
+            a.core.inst_detect.notify_user_override_if_opposing(
                 crate::instrument_detector::UserOverrideKind::PresetSwitch {
                     instrument: chosen.to_string(),
                 },
@@ -1004,9 +984,15 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             None
         };
         if reload_song_opt.is_none() {
-            let marker_times = a.setup_session.markers().iter().map(|m| m.time).collect();
+            let marker_times = a
+                .core
+                .setup_session
+                .markers()
+                .iter()
+                .map(|m| m.time)
+                .collect();
             // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
-            let _ = a.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+            let _ = a.core.playback.handle(PlaybackIntent::UpdateSceneMarkers {
                 times: marker_times,
             });
             if plan.rebuild_edit_rows {
@@ -1016,15 +1002,15 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
                 views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
             }
             if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
-                && let Some(song) = a.setup_session.song().cloned()
+                && let Some(song) = a.core.setup_session.song().cloned()
             {
-                let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
                 let dur = if a.pb().duration_s > 0.0 {
                     a.pb().duration_s
                 } else {
                     song.duration
                 };
-                let tabs_plan = a.tabs_session.apply_part_preference(
+                let tabs_plan = a.core.tabs_session.apply_part_preference(
                     plan.preferred_tab_part,
                     song.tabs.default_part,
                     &tcfg,
@@ -1040,11 +1026,13 @@ pub(super) fn execute_setup_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
             reload_song_opt,
             !plan.reload_song_audio_ui
                 && plan.rebuild_edit_rows
-                && a.dropdowns.is_open(OverlayId::Edit),
+                && a.core.dropdowns.is_open(OverlayId::Edit),
             !plan.reload_song_audio_ui
                 && plan.rebuild_loop_rows
-                && a.dropdowns.is_open(OverlayId::Looper),
-            !plan.reload_song_audio_ui && plan.refresh_tabs_widgets && a.dropdowns.is_tabs_open(),
+                && a.core.dropdowns.is_open(OverlayId::Looper),
+            !plan.reload_song_audio_ui
+                && plan.refresh_tabs_widgets
+                && a.core.dropdowns.is_tabs_open(),
             plan.rebuild_scene_semaphore,
             plan.refresh_scene_buttons,
             plan.refresh_player_widgets,
@@ -1100,7 +1088,7 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
         (
             shell::try_ui_shell().map(|v| v.transport.scene_semaphore_box.clone()),
             a.active_scene_capacity(),
-            a.dropdowns.is_open(OverlayId::Edit),
+            a.core.dropdowns.is_open(OverlayId::Edit),
             a.kit_ctx(),
         )
     };
@@ -1140,7 +1128,7 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
                         .map(|s| s.theme_registry.palette())
                         .unwrap_or_else(|| crate::theme::resolve_palette(a.theme_mode).0),
                     r,
-                    r && a.setup_session.active_scene() == Some(sc),
+                    r && a.core.setup_session.active_scene() == Some(sc),
                 )
             };
             let idx = (sc as usize)
@@ -1168,7 +1156,7 @@ fn rebuild_scene_semaphore(app: &Rc<RefCell<App>>) {
     let should_reposition = {
         let a = app.borrow();
         refresh_scene_btns(&a);
-        edit_open && a.dropdowns.is_open(OverlayId::Edit)
+        edit_open && a.core.dropdowns.is_open(OverlayId::Edit)
     };
     if should_reposition {
         position_toolbar_dropdown(&app.borrow(), OverlayId::Edit);
@@ -1181,7 +1169,7 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
         if a.bias_state == BiasWinState::Stopped {
             return;
         }
-        a.setup_session.select_scene_manual(scene_num)
+        a.core.setup_session.select_scene_manual(scene_num)
     };
     if plan.refresh_scene_buttons {
         let midi_switch = plan.midi_switch.clone();
@@ -1229,7 +1217,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             v.as_ref().map(|s| s.recording.takes_scroll.clone()),
             card_w,
             card_h,
-            a.dropdowns.is_tabs_open(),
+            a.core.dropdowns.is_tabs_open(),
             a.rec_open(),
             v.as_ref().map(|s| s.transport.timeline.clone()),
             v.as_ref().map(|s| s.tabs.canvas.widget()),
@@ -1270,7 +1258,7 @@ fn update_window_geometry(app: &Rc<RefCell<App>>) {
             views.transport.edit_btn.set_visible(!is_compact);
             views.header.overflow.btn.set_visible(is_compact);
         }
-        if !is_compact && a.dropdowns.is_open(OverlayId::CompactOverflow) {
+        if !is_compact && a.core.dropdowns.is_open(OverlayId::CompactOverflow) {
             close_overflow = true;
         }
         refresh_tab_toolbar_btn_visibility(&a);
@@ -1348,11 +1336,11 @@ fn save_current_prefs(a: &App) {
         return;
     }
     let state_file = state_file_path();
-    let (last_song, last_preset_uuid, last_preset_set_id) = a.setup_session.prefs_identity();
+    let (last_song, last_preset_uuid, last_preset_set_id) = a.core.setup_session.prefs_identity();
     if let Err(e) = prefs::save_prefs(
         &state_file,
         &prefs::UserPrefs {
-            auto_switch: a.setup_session.auto_switch(),
+            auto_switch: a.core.setup_session.auto_switch(),
             card_width: a.card_width,
             card_height: a.card_height,
             last_song,
@@ -1381,16 +1369,16 @@ fn save_current_prefs(a: &App) {
                 .map(|s| s.help_ctrl.delay())
                 .unwrap_or_default(),
             practice_hub_tab: a.licks.tab,
-            custom_tunings: a.tuner.custom_tunings().to_vec(),
-            tuner_tuning_midi: a.tuner.tuning_midi().to_vec(),
-            tuner_tuning_bass_midi: a.tuner.tuning_bass_midi().to_vec(),
-            tuner_tuning_guitar_midi: a.tuner.tuning_guitar_midi().to_vec(),
-            tuner_fold_octaves: a.tuner.fold_octaves(),
+            custom_tunings: a.core.tuner.custom_tunings().to_vec(),
+            tuner_tuning_midi: a.core.tuner.tuning_midi().to_vec(),
+            tuner_tuning_bass_midi: a.core.tuner.tuning_bass_midi().to_vec(),
+            tuner_tuning_guitar_midi: a.core.tuner.tuning_guitar_midi().to_vec(),
+            tuner_fold_octaves: a.core.tuner.fold_octaves(),
             hover_dropdowns: a.hover_dropdowns,
-            instrument_detection_enabled: a.inst_detect.detector.snapshot().enabled,
-            focusrite_auto_inst_air: a.inst_detect.detector.snapshot().focusrite_auto_inst_air,
-            last_preset_bass_uuid: a.setup_session.last_preset_bass_uuid().to_string(),
-            last_preset_guitar_uuid: a.setup_session.last_preset_guitar_uuid().to_string(),
+            instrument_detection_enabled: a.core.inst_detect.snapshot().enabled,
+            focusrite_auto_inst_air: a.core.inst_detect.snapshot().focusrite_auto_inst_air,
+            last_preset_bass_uuid: a.core.setup_session.last_preset_bass_uuid().to_string(),
+            last_preset_guitar_uuid: a.core.setup_session.last_preset_guitar_uuid().to_string(),
         },
     ) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
@@ -1416,7 +1404,7 @@ fn schedule_prefs_save(app: &Rc<RefCell<App>>, save_now: bool) {
 }
 
 fn refresh_app_settings_btn(a: &App) {
-    let pinned = a.dropdowns.is_pinned(OverlayId::AppSettings);
+    let pinned = a.core.dropdowns.is_pinned(OverlayId::AppSettings);
     if let Some(views) = shell::try_ui_shell() {
         kit::set_state(&views.header.app_settings_btn, kit::UiState::Open, pinned);
         views.header.app_settings_icon.queue_draw();
@@ -1428,7 +1416,9 @@ fn set_app_settings_open(app: &Rc<RefCell<App>>, open: bool) {
 }
 
 fn preset_connected_for_auto(a: &App) -> bool {
-    a.setup_session.preset_connected_for_auto(&a.catalog)
+    a.core
+        .setup_session
+        .preset_connected_for_auto(&a.core.catalog)
 }
 
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
@@ -1450,7 +1440,7 @@ fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {
     let target = pos.unwrap_or(a.pb().position_s);
     let speed = a.player().speed();
-    a.tabs_session.snap_playhead(target, speed);
+    a.core.tabs_session.snap_playhead(target, speed);
 }
 
 fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
@@ -1458,11 +1448,11 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
         return;
     };
     let tc = &views.tabs.canvas;
-    if !a.dropdowns.is_tabs_open() || !a.tabs_session.has_score() {
+    if !a.core.dropdowns.is_tabs_open() || !a.core.tabs_session.has_score() {
         return;
     }
     let raw_pos = if interpolated {
-        a.tabs_session.smooth_pos()
+        a.core.tabs_session.smooth_pos()
     } else {
         a.display_pos()
     };
@@ -1471,7 +1461,11 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
-        a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+        a.core
+            .setup_session
+            .song()
+            .map(|s| s.duration)
+            .unwrap_or(0.0)
     };
     let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
     tc.set_state(pos);
@@ -1482,10 +1476,10 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
         let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
         let mut a = app.borrow_mut();
         if a.anim_active
-            || !a.dropdowns.is_tabs_open()
+            || !a.core.dropdowns.is_tabs_open()
             || !a.pb().playing
             || !win_vis
-            || !a.tabs_session.has_score()
+            || !a.core.tabs_session.has_score()
         {
             return;
         }
@@ -1498,25 +1492,27 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             let win_vis = shell::try_ui_shell().is_some_and(|s| s.win.is_visible());
             let mut a = app_c.borrow_mut();
             if !a.anim_active
-                || !a.dropdowns.is_tabs_open()
+                || !a.core.dropdowns.is_tabs_open()
                 || !a.pb().playing
                 || !win_vis
-                || !a.tabs_session.has_score()
+                || !a.core.tabs_session.has_score()
             {
                 a.anim_active = false;
-                a.tabs_session.reset_playhead_clock();
+                a.core.tabs_session.reset_playhead_clock();
                 return ControlFlow::Break;
             }
             let snap = a.player().snapshot();
             if !snap.playing {
                 a.anim_active = false;
-                a.tabs_session.reset_playhead_clock();
+                a.core.tabs_session.reset_playhead_clock();
                 return ControlFlow::Break;
             }
             let base_speed = crate::mpv::clamp_speed(snap.speed);
-            let raw_pos =
-                a.tabs_session
-                    .step_playhead(fc.frame_time(), snap.extrapolated_pos(), base_speed);
+            let raw_pos = a.core.tabs_session.step_playhead(
+                fc.frame_time(),
+                snap.extrapolated_pos(),
+                base_speed,
+            );
             let in_preroll =
                 a.play_metro().active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
             let dur = if snap.duration > 0.0 {
@@ -1524,7 +1520,11 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
             } else if a.pb().duration_s > 0.0 {
                 a.pb().duration_s
             } else {
-                a.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+                a.core
+                    .setup_session
+                    .song()
+                    .map(|s| s.duration)
+                    .unwrap_or(0.0)
             };
             let pos = clamp_playhead_pos(raw_pos, dur, a.pb().loop_range, in_preroll);
             if let Some(views) = shell::try_ui_shell() {
@@ -1559,7 +1559,8 @@ fn update_hover_pill(a: &App) {
     let dur = (if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
-        a.setup_session
+        a.core
+            .setup_session
             .song()
             .map(|s| s.duration)
             .unwrap_or(min_dur)
@@ -1600,7 +1601,7 @@ fn update_hover_pill(a: &App) {
 }
 
 fn refresh_mix_btn(a: &App) {
-    let active = a.dropdowns.is_pinned(OverlayId::AudioMix);
+    let active = a.core.dropdowns.is_pinned(OverlayId::AudioMix);
     if let Some(views) = shell::try_ui_shell() {
         kit::set_state(&views.transport.mix.btn, kit::UiState::Active, active);
         views.transport.mix.icon.queue_draw();
@@ -1608,7 +1609,7 @@ fn refresh_mix_btn(a: &App) {
 }
 
 fn refresh_player_widgets(a: &App) {
-    let Some(song) = a.setup_session.song() else {
+    let Some(song) = a.core.setup_session.song() else {
         return;
     };
     let dur = if a.pb().duration_s > 0.0 {
@@ -1632,10 +1633,10 @@ fn refresh_player_widgets(a: &App) {
         }
     }
     refresh_mix_btn(a);
-    let auto_on = a.setup_session.auto_switch();
+    let auto_on = a.core.setup_session.auto_switch();
     if let Some(views) = shell::try_ui_shell() {
         let ab = &views.edit.auto_btn;
-        ab.set_sensitive(!a.setup_session.markers().is_empty());
+        ab.set_sensitive(!a.core.setup_session.markers().is_empty());
         kit::set_state(ab, kit::UiState::Muted, !preset_connected_for_auto(a));
         kit::set_state(ab, kit::UiState::Active, auto_on);
         views.edit.auto_icon.set_active(auto_on);
@@ -1688,7 +1689,7 @@ fn render_song_info(
     bank_changed: bool,
     preset_changed: bool,
 ) {
-    let is_song_switch = should_switch_song(app.borrow().loaded_song.as_ref(), &song);
+    let is_song_switch = should_switch_song(app.borrow().core.loaded_song.as_ref(), &song);
     if is_song_switch {
         let outcome = {
             let mut a = app.borrow_mut();
@@ -1700,7 +1701,13 @@ fn render_song_info(
                     .filter(|m| song.tracks.contains_key(**m))
                     .map(|m| (*m).to_string())
                     .collect(),
-                scene_marker_times: a.setup_session.markers().iter().map(|m| m.time).collect(),
+                scene_marker_times: a
+                    .core
+                    .setup_session
+                    .markers()
+                    .iter()
+                    .map(|m| m.time)
+                    .collect(),
                 loops: song
                     .loops
                     .iter()
@@ -1743,19 +1750,19 @@ fn render_song_info(
                 let def_inst = song.default_inst.clone();
                 let _ = a.run_setup_transition(|ss, cat| ss.set_timeline_inst(cat, &def_inst));
             }
-            a.setup_session.replace_active_song(song);
+            a.core.setup_session.replace_active_song(song);
             refresh_edit_set_bar(&a);
             if let Some(views) = shell::try_ui_shell() {
                 views
                     .edit
                     .auto_btn
-                    .set_sensitive(!a.setup_session.markers().is_empty());
+                    .set_sensitive(!a.core.setup_session.markers().is_empty());
             }
-            let prev_tab_sig = a.tabs_session.view_sig().map(|s| s.to_string());
-            let had_tab_score = a.tabs_session.has_score();
+            let prev_tab_sig = a.core.tabs_session.view_sig().map(|s| s.to_string());
+            let had_tab_score = a.core.tabs_session.has_score();
             ensure_tabs_for_saved_loops(&mut a);
-            let tabs_changed = a.tabs_session.view_sig() != prev_tab_sig.as_deref()
-                || a.tabs_session.has_score() != had_tab_score;
+            let tabs_changed = a.core.tabs_session.view_sig() != prev_tab_sig.as_deref()
+                || a.core.tabs_session.has_score() != had_tab_score;
             let sync_outcome = if loops_changed
                 || (tabs_changed && a.pb().loop_enabled && a.pb().selected_loop_id.is_some())
             {
@@ -1772,10 +1779,10 @@ fn render_song_info(
                 None
             };
             (
-                a.dropdowns.is_open(OverlayId::Songs),
-                a.dropdowns.is_open(OverlayId::Edit),
-                a.dropdowns.is_open(OverlayId::Looper) && loops_changed,
-                a.dropdowns.is_tabs_open() && preset_changed,
+                a.core.dropdowns.is_open(OverlayId::Songs),
+                a.core.dropdowns.is_open(OverlayId::Edit),
+                a.core.dropdowns.is_open(OverlayId::Looper) && loops_changed,
+                a.core.dropdowns.is_tabs_open() && preset_changed,
                 sync_outcome,
             )
         };
@@ -1794,19 +1801,22 @@ fn render_song_info(
         if tabs_op {
             {
                 let mut a = app.borrow_mut();
-                if let Some(song) = a.setup_session.song().cloned() {
-                    let tcfg = a.catalog.song_tabs_cfg(&song.slug);
+                if let Some(song) = a.core.setup_session.song().cloned() {
+                    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
                     let pref = a
                         .active_tab_part_key()
-                        .and_then(|k| a.catalog.preferred_tabs_part(&song.slug, &k));
+                        .and_then(|k| a.core.catalog.preferred_tabs_part(&song.slug, &k));
                     let dur = if a.pb().duration_s > 0.0 {
                         a.pb().duration_s
                     } else {
                         song.duration
                     };
-                    let tabs_plan =
-                        a.tabs_session
-                            .apply_part_preference(pref, tcfg.default_part, &tcfg, dur);
+                    let tabs_plan = a.core.tabs_session.apply_part_preference(
+                        pref,
+                        tcfg.default_part,
+                        &tcfg,
+                        dur,
+                    );
                     execute_tabs_plan(&mut a, tabs_plan);
                 }
             }
@@ -1826,7 +1836,7 @@ fn render_song_info(
         if let Some(sw) = shell::ui_widgets() {
             *sw.editing_loop_entry.borrow_mut() = None;
         }
-        a.dropdowns.force_close_all()
+        a.core.dropdowns.force_close_all()
     };
     execute_dropdown_plan(app, close_plan);
     {
@@ -1835,17 +1845,18 @@ fn render_song_info(
         a.anim_active = false;
         a.mix_inst = song_catalog::pick_default_mix_instrument(&song.default_inst, &song.tracks);
         a.edit_picker_row = None;
-        a.setup_session.replace_active_song(song.clone());
-        a.playback
-            .engines_mut()
-            .player
-            .load_song(&song.slug, song.tracks.clone(), song.duration);
+        a.core.setup_session.replace_active_song(song.clone());
+        a.core.playback.engines_mut().player.load_song(
+            &song.slug,
+            song.tracks.clone(),
+            song.duration,
+        );
         let snap = a.player().snapshot();
         let vol = a.player().volume();
         let muted = a.player().muted();
         let transpose = a.player().transpose();
         // Pure state sync; SyncPlayerInit never emits dirty flags or errors.
-        let _ = a.playback.handle(PlaybackIntent::SyncPlayerInit {
+        let _ = a.core.playback.handle(PlaybackIntent::SyncPlayerInit {
             pos_s: snap.pos,
             duration_s: song.duration,
             playing: snap.playing,
@@ -1856,18 +1867,18 @@ fn render_song_info(
         });
         refresh_edit_set_bar(&a);
         a.songs_expand = None;
-        let transpose_outcome = a.playback.handle(PlaybackIntent::SetTranspose {
+        let transpose_outcome = a.core.playback.handle(PlaybackIntent::SetTranspose {
             semitones: crate::mpv::DEFAULT_TRANSPOSE,
         });
         // Apply DirtyUi::TRANSPORT | TAB_TRANSPOSE so transpose_entry Active state clears too.
         let _ = apply_dirty_ui_borrowed(&mut a, &transpose_outcome);
-        a.dropdowns.set_tabs_open(false);
+        a.core.dropdowns.set_tabs_open(false);
         clear_song_tabs_state(&mut a, None);
         a.rec_anim_active = false;
         a.rec_controller().close_session();
         a.rec_explicit_dir = None;
         a.play_metro_mut().stop();
-        if a.tuner.stop_and_restore_bias_mute() {
+        if a.core.tuner.stop_and_restore_bias_mute() {
             a.inst_vol_muted = false;
             refresh_instrument_vol_widgets(&mut a);
             refresh_bias_btn(&a);
@@ -1878,7 +1889,7 @@ fn render_song_info(
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;
         a.dragging = false;
-        a.loaded_song = Some(LoadedSongState::from_song(&song));
+        a.core.loaded_song = Some(LoadedSongState::from_song(&song));
         load_song_tabs_state(&mut a, false);
         refresh_player_widgets(&a);
         refresh_bias_btn(&a);
@@ -2091,7 +2102,7 @@ pub(super) fn build_shell(
     {
         let app_sc = app.clone();
         sheet_host.set_on_scrim_click(move || {
-            let plan = app_sc.borrow_mut().dropdowns.on_scrim_click();
+            let plan = app_sc.borrow_mut().core.dropdowns.on_scrim_click();
             execute_dropdown_plan(&app_sc, plan);
         });
     }
