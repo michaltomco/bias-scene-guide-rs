@@ -282,7 +282,7 @@ pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
         a.audio_settings.clone(),
     );
     eng.set_event_callback(a.practice_emit.clone());
-    a.playback.engines_mut().practice.set_engine(Some(eng));
+    a.playback.set_practice_engine(Some(eng));
     a.practice_engine_slug = slug.to_string();
 }
 
@@ -477,10 +477,11 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         if !bias_ready {
             let outcome = dispatch_playback_borrowed(
                 &mut a,
-                PlaybackIntent::StartPracticeCapture { bias_ready: false },
+                PlaybackIntent::StartPracticeCapture(
+                    crate::playback_coordinator::PracticeCaptureStart::BiasUnavailable,
+                ),
             );
             let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
-            a.practice_banner_override = Some(BIAS_UNAVAILABLE_BANNER.to_string());
             refresh_practice_ui(&a);
             return;
         }
@@ -525,10 +526,11 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             silent_count_in,
             metronome_enabled: a.pb().metronome_enabled,
         };
-        a.playback.engines_mut().practice.stage_capture(cfg);
         let outcome = dispatch_playback_borrowed(
             &mut a,
-            PlaybackIntent::StartPracticeCapture { bias_ready: true },
+            PlaybackIntent::StartPracticeCapture(
+                crate::playback_coordinator::PracticeCaptureStart::Start(Box::new(cfg)),
+            ),
         );
         if outcome.rejected_reason.is_some() {
             return;
@@ -606,19 +608,10 @@ pub(super) fn select_practice_pass(app: &Rc<RefCell<App>>, pass_id: u64) {
 pub(super) fn clear_practice_passes(app: &Rc<RefCell<App>>) {
     let deferred = {
         let mut a = app.borrow_mut();
-        a.practice_count_in_text = None;
-        a.practice_error_msg = None;
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::StopPracticeReview { resume_mpv: false },
-        );
-        if let Some(eng) = a.practice_engine() {
-            eng.clear_passes();
-        }
+        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::ClearPracticePasses);
         apply_dirty_ui_borrowed(&mut a, &outcome)
     };
     run_deferred_ui_actions(app, deferred);
-    rebuild_practice_pass_pills(app);
 }
 
 pub(super) fn set_practice_solo(app: &Rc<RefCell<App>>, mode: SoloMode) {

@@ -574,10 +574,9 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
         let mut a = app.borrow_mut();
         let path = a.licks.licks_dir.join(&lick.file);
         let emit = a.licks.preview_emit.clone();
-        a.playback
-            .engines_mut()
-            .lick_preview
-            .stage_preview(PendingLickPreview {
+        let outcome = dispatch_playback_borrowed(
+            &mut a,
+            PlaybackIntent::StartLickPreview(crate::playback_coordinator::LickPreviewRequest {
                 lick_id: lick.id.clone(),
                 path,
                 emit: Arc::new(move |ev| {
@@ -585,8 +584,8 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
                         e(ev);
                     }
                 }),
-            });
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::StartLickPreview);
+            }),
+        );
         if outcome.error.is_none() {
             a.licks.set_error(None);
         }
@@ -1881,12 +1880,18 @@ mod tests {
                 fake_io.clone(),
             ),
             None,
-            RecordingController::with_audio_io(fake_io.clone(), fake_io.clone(), settings, None),
+            RecordingController::with_audio_io(
+                fake_io.clone(),
+                fake_io.clone(),
+                settings.clone(),
+                None,
+            ),
             crate::lick_library::LickPreviewController::new(
                 Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
                 fake_io.clone(),
             ),
             crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
+            settings,
         );
         let _ = rt.handle(PlaybackIntent::SwitchSong {
             song: return_song.clone(),
@@ -1912,11 +1917,8 @@ mod tests {
         });
         assert!(!rt.state().lick_mode);
         assert_eq!(rt.state().loops, vec![saved_loop]);
-        rt.engines_mut()
-            .metronome
-            .inner_mut()
-            .sync_playback(false, false);
-        rt.engines().recording.inner().shutdown();
+        rt.engines_mut().metronome.sync_playback(false, false);
+        rt.engines().recording.shutdown();
         draft.clear();
     }
 }

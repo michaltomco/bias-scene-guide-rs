@@ -512,7 +512,7 @@ pub(super) fn start_quick_queue_from_repertoire(
     if seeds.is_empty() {
         return;
     }
-    let effects = {
+    let (effects, close_plan) = {
         let mut a = app.borrow_mut();
         let items: Vec<RoutineItem> = seeds
             .into_iter()
@@ -524,7 +524,7 @@ pub(super) fn start_quick_queue_from_repertoire(
         a.routines.summary = None;
         a.routines.adhoc_to_save = Some(routine.clone());
         a.routines.last_tick_instant = Some(Instant::now());
-        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App {
             catalog,
             licks,
@@ -533,10 +533,12 @@ pub(super) fn start_quick_queue_from_repertoire(
         } = &mut *a;
         let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
         let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        routines
+        let fx = routines
             .session_mgr
-            .start_routine(&routine, true, chime, &resolver)
+            .start_routine(&routine, true, chime, &resolver);
+        (fx, close_plan)
     };
+    execute_dropdown_plan(app, close_plan);
     apply_routine_effects(app, effects);
     {
         let a = app.borrow();
@@ -597,7 +599,7 @@ pub(super) fn notify_out_of_band_navigation(
     target_song_slug: &str,
     target_loop_id: Option<&str>,
 ) {
-    let changed = {
+    let (changed, close_plan) = {
         let mut a = app.borrow_mut();
         if a.routines.suppress_oob_depth > 0 {
             return;
@@ -607,18 +609,20 @@ pub(super) fn notify_out_of_band_navigation(
             target_song_slug,
             target_loop_id,
         );
-        if close_queue {
-            let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
-        }
-        changed
+        let close_plan = if close_queue {
+            Some(a.dropdowns.close_overlay(OverlayId::PlaylistQueue))
+        } else {
+            None
+        };
+        (changed, close_plan)
     };
+    if let Some(plan) = close_plan {
+        execute_dropdown_plan(app, plan);
+    }
     if changed {
         let a = app.borrow();
         refresh_top_dock(&a);
         refresh_practice_hub_btn(&a);
-        if let Some(ref qp) = a.routines.queue_popover {
-            qp.set_visible(false);
-        }
     }
 }
 
@@ -795,8 +799,8 @@ fn load_routine_item_paused(
     preset_override: Option<&PresetOverride>,
 ) {
     app.borrow_mut().routines.suppress_oob_depth += 1;
-    // Stop active Count-In before transitioning.
-    app.borrow_mut().play_metro_mut().cancel_count_in();
+    // Stop active Count-In before transitioning via PlaybackRuntime.
+    let _ = dispatch_playback(app, PlaybackIntent::CancelLoopCountIn);
     match target {
         RoutineItemTarget::Song { song_slug } => {
             load_song_with_optional_override(app, song_slug, preset_override);
@@ -961,7 +965,7 @@ fn load_playlist_song_and_play(
 // ---------------------------------------------------------------------------
 
 pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
-    let effects = {
+    let (effects, close_plan) = {
         let mut a = app.borrow_mut();
         let Some(routine) = a.routines.routine_store.get(routine_id).cloned() else {
             return;
@@ -972,7 +976,7 @@ pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
         a.routines.summary = None;
         a.routines.adhoc_to_save = None;
         a.routines.last_tick_instant = Some(Instant::now());
-        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App {
             catalog,
             licks,
@@ -981,10 +985,12 @@ pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
         } = &mut *a;
         let lick_fn = |id: &str| resolve_lick_target(&licks.catalog, id);
         let resolver = SongCatalogResolver::new(catalog, &all_presets).with_lick_resolver(&lick_fn);
-        routines
+        let fx = routines
             .session_mgr
-            .start_routine(&routine, false, chime, &resolver)
+            .start_routine(&routine, false, chime, &resolver);
+        (fx, close_plan)
     };
+    execute_dropdown_plan(app, close_plan);
     schedule_prefs_save(app, false);
     set_toolbar_dropdown_open(app, OverlayId::PracticeHub, false);
     apply_routine_effects(app, effects);
@@ -994,7 +1000,7 @@ pub(super) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
 }
 
 pub(super) fn start_playlist_by_id(app: &Rc<RefCell<App>>, playlist_id: &str, start_idx: usize) {
-    let effects = {
+    let (effects, close_plan) = {
         let mut a = app.borrow_mut();
         let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {
             return;
@@ -1002,15 +1008,17 @@ pub(super) fn start_playlist_by_id(app: &Rc<RefCell<App>>, playlist_id: &str, st
         let all_presets = BiasLibrary::global().list_presets();
         a.routines.summary = None;
         a.routines.adhoc_to_save = None;
-        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App {
             catalog, routines, ..
         } = &mut *a;
         let resolver = SongCatalogResolver::new(catalog, &all_presets);
-        routines
+        let fx = routines
             .session_mgr
-            .start_playlist(&pl, start_idx, &resolver)
+            .start_playlist(&pl, start_idx, &resolver);
+        (fx, close_plan)
     };
+    execute_dropdown_plan(app, close_plan);
     set_songs_open(app, false);
     apply_playlist_effects(app, effects);
     {
@@ -1085,15 +1093,13 @@ pub(super) fn dock_toggle_pause(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn dock_stop(app: &Rc<RefCell<App>>) {
-    let summary = {
+    let (summary, close_plan) = {
         let mut a = app.borrow_mut();
-        let _ = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
+        let close_plan = a.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         a.routines.last_tick_instant = None;
-        a.routines.session_mgr.stop_current()
+        (a.routines.session_mgr.stop_current(), close_plan)
     };
-    if let Some(ref qp) = app.borrow().routines.queue_popover {
-        qp.set_visible(false);
-    }
+    execute_dropdown_plan(app, close_plan);
     if let Some(s) = summary {
         show_session_summary(app, s);
     }
@@ -1140,16 +1146,6 @@ pub(super) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool) {
         }
     };
     execute_dropdown_plan(app, plan);
-    if actual {
-        rebuild_playlist_queue_popover(app);
-    }
-    let a = app.borrow();
-    if actual {
-        position_playlist_queue_popover(&a);
-    }
-    if let Some(ref qp) = a.routines.queue_popover {
-        qp.set_visible(actual);
-    }
 }
 
 fn try_save_adhoc_summary(state: &mut RoutinesUiState) -> Result<(), String> {
@@ -1177,16 +1173,6 @@ pub(super) fn dismiss_session_summary(app: &Rc<RefCell<App>>) {
         .dropdowns
         .close_overlay(OverlayId::SessionSummary);
     execute_dropdown_plan(app, plan);
-    let mut a = app.borrow_mut();
-    a.routines.summary = None;
-    a.routines.adhoc_to_save = None;
-    if let Some(ref lbl) = a.routines.summary_error_lbl {
-        lbl.set_text("");
-        lbl.set_visible(false);
-    }
-    if let Some(ref ov) = a.routines.summary_overlay {
-        ov.set_visible(false);
-    }
 }
 
 fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSummary) {

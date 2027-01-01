@@ -516,6 +516,7 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     #[cfg(unix)]
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -535,9 +536,6 @@ mod tests {
         fs::create_dir_all(&d).expect("mkdir");
         d
     }
-
-    #[cfg(unix)]
-    use std::path::PathBuf;
 
     #[cfg(unix)]
     struct FakeFfmpegGuard {
@@ -593,6 +591,7 @@ mod tests {
         f()
     }
 
+    #[cfg(unix)]
     fn write_test_flac(path: &Path, frames: usize) {
         use flacenc::component::BitRepr;
         let mut samples = Vec::with_capacity(frames * 2);
