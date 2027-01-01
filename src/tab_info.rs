@@ -1,5 +1,6 @@
-use crate::gp_parser::{self, SyncAnchor, TabMeasure, TabScore};
+use crate::gp_parser::{self, TabMeasure, TabScore};
 use crate::song_catalog::{SongCatalog, TabsCfg};
+use crate::tab_timing::{SyncAnchor, TabTimingMap, normalize_anchors};
 use crate::util;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -260,9 +261,7 @@ pub fn build_tab_info(
             .unwrap_or(0),
     };
 
-    let base_slots = gp_parser::build_playback_slots(score);
-    let timed_slots =
-        gp_parser::compute_slot_timings(&base_slots, &tabs_cfg.sync_anchors, tabs_cfg.offset);
+    let timing = TabTimingMap::raw(score).synced(&tabs_cfg.sync_anchors, tabs_cfg.offset);
 
     let parts: Vec<TabPartInfo> = score
         .parts
@@ -281,9 +280,9 @@ pub fn build_tab_info(
 
     let target_part = &score.parts[selected_part];
     let mut sections = Vec::new();
-    let mut bars = Vec::with_capacity(timed_slots.len());
+    let mut bars = Vec::with_capacity(timing.slots().len());
 
-    for slot in &timed_slots {
+    for slot in timing.slots() {
         let Some(measure) = target_part.measures.get(slot.measure_idx) else {
             continue;
         };
@@ -311,7 +310,7 @@ pub fn build_tab_info(
             end_time: slot.end_time,
             time_num: measure.time_num,
             time_den: measure.time_den,
-            tempo_bpm: measure.tempo_bpm,
+            tempo_bpm: timing.tempo_at(slot.start_time),
             section,
             active_note_count,
             palm_mute,
@@ -344,7 +343,10 @@ pub fn build_tab_info(
         bar_count,
         slot_count,
         has_repeats,
-        sync_anchors: tabs_cfg.sync_anchors.iter().map(Into::into).collect(),
+        sync_anchors: normalize_anchors(&tabs_cfg.sync_anchors)
+            .iter()
+            .map(Into::into)
+            .collect(),
         parts,
         sections,
         bars,
@@ -997,7 +999,7 @@ mod tests {
                 SyncAnchor {
                     bar: 1,
                     pass: 1,
-                    time: 1.0,
+                    time: 1.004,
                 },
                 SyncAnchor {
                     bar: 1,
@@ -1015,6 +1017,8 @@ mod tests {
         assert_eq!(report.bars.len(), 5);
         assert_eq!(report.bars[0].bar_number, 1);
         assert_eq!(report.bars[0].pass_num, 1);
+        assert_eq!(report.sync_anchors[0].time, 1.0);
+        assert_eq!(report.bars[0].tempo_bpm, 96.0);
         assert!((report.bars[0].start_time - 1.5).abs() < 1e-6);
         assert!((report.bars[0].end_time - 4.0).abs() < 1e-6);
         assert_eq!(report.bars[0].active_note_count, 2);

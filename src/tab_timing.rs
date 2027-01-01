@@ -16,7 +16,7 @@ pub fn normalize_anchors(anchors: &[SyncAnchor]) -> Vec<SyncAnchor> {
     let mut by_bar = BTreeMap::new();
     for a in anchors.iter().filter(|a| a.time.is_finite()) {
         let pass = a.pass.max(1);
-        let time = (a.time * 100.0).round() / 100.0;
+        let time = round_cs(a.time);
         by_bar.insert(
             (a.bar, pass),
             SyncAnchor {
@@ -407,10 +407,93 @@ pub fn compute_slot_timings(
         .collect()
 }
 
+impl TabTimingMap {
+    /// Pick the closest start in playback order, preferring the earlier bar on ties.
+    pub fn nearest_bar_start(&self, time: f64) -> Option<&PlaybackSlot> {
+        let distance = |slot: &PlaybackSlot| (slot.start_time - time).abs();
+        self.slots
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+
+    /// Time shift to another timing of the same score at the same playback position.
+    /// Slot order follows repeats, even when anchor order by bar and pass does not.
+    pub fn lag_to(&self, target: &Self, time: f64) -> f64 {
+        let (index, fraction) = self.locate_time(time);
+        let Some((from, to)) = self.slots.get(index).zip(target.slots.get(index)) else {
+            return 0.0;
+        };
+        let start = to.start_time - from.start_time;
+        let end = to.end_time - from.end_time;
+        start + fraction * (end - start)
+    }
+}
+
+pub fn round_cs(time: f64) -> f64 {
+    (time * 100.0).round() / 100.0
+}
+
+impl PlaybackSlot {
+    pub fn anchor_with_lag(&self, lag: f64) -> SyncAnchor {
+        SyncAnchor {
+            bar: self.bar_number,
+            pass: self.pass_num,
+            time: round_cs(self.start_time + lag),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gp_parser::build_empty_tab_score;
+
+    #[test]
+    fn calibration_picks_the_nearest_bar_start_and_keeps_its_pass() {
+        let mut score = build_empty_tab_score("Repeat", 6.0, 120.0, "Bass");
+        score.parts[0].measures[0].repeat_start = true;
+        score.parts[0].measures[1].repeat_end = 2;
+        let raw = TabTimingMap::raw(&score);
+        let slot = raw.nearest_bar_start(3.1).unwrap();
+        assert_eq!(
+            slot.anchor_with_lag(0.236),
+            SyncAnchor {
+                bar: 1,
+                pass: 2,
+                time: 4.24
+            }
+        );
+        assert_eq!(raw.nearest_bar_start(3.0).unwrap().bar_number, 2);
+        assert!(TabTimingMap::default().nearest_bar_start(0.0).is_none());
+    }
+
+    #[test]
+    fn sync_lag_tracks_playback_order_across_repeats_and_inverts_for_diagnostics() {
+        let mut score = build_empty_tab_score("Repeat", 6.0, 120.0, "Bass");
+        score.parts[0].measures[0].repeat_start = true;
+        score.parts[0].measures[1].repeat_end = 2;
+        let raw = TabTimingMap::raw(&score);
+        let synced = raw.synced(
+            &[
+                SyncAnchor {
+                    bar: 1,
+                    pass: 2,
+                    time: 7.0,
+                },
+                SyncAnchor {
+                    bar: 2,
+                    pass: 1,
+                    time: 3.0,
+                },
+            ],
+            0.5,
+        );
+        // Raw 2..4 s spans 3.5..7.5 s in the recording.
+        assert_eq!(raw.lag_to(&synced, 1.0), 1.5);
+        assert_eq!(raw.lag_to(&synced, 3.0), 2.5);
+        assert_eq!(synced.lag_to(&raw, 5.5), -2.5);
+        assert_eq!(raw.lag_to(&synced, 8.0), 3.5);
+    }
 
     #[test]
     fn raw_timing_distinguishes_repeat_passes_and_tempo_changes() {

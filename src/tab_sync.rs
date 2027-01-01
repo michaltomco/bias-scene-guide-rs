@@ -6,8 +6,9 @@
 
 use crate::audio_codec::{AudioCodec, AudioDecodeSpec, SAMPLE_RATE};
 use crate::bias_library::{BiasLibrary, PresetInfo};
-use crate::gp_parser::{self, PlaybackSlot, SyncAnchor, TabPart, TabScore};
+use crate::gp_parser::{self, TabPart, TabScore};
 use crate::song_catalog::{PresetPartSync, SongCatalog};
+use crate::tab_timing::{SyncAnchor, TabTimingMap, normalize_anchors, round_cs};
 use crate::util;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -44,7 +45,7 @@ const MIN_WINDOW_CHROMA_FRAMES: usize = 10;
 const DEFAULT_MAX_OFFSET_S: f64 = 30.0;
 const COARSE_CLIP_S: f64 = 40.0;
 const MAX_ANCHORS: usize = 10;
-const MIN_ANCHOR_SPACING_BARS: i32 = 8;
+const MIN_ANCHOR_SPACING_BARS: usize = 8;
 
 /// Role of a `TabPart` for stem-to-part correlation pairing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -590,7 +591,7 @@ struct TabFeatures {
     last_active_s: f64,
 }
 
-fn collect_tab_features(score: &TabScore, timed_slots: &[PlaybackSlot]) -> TabFeatures {
+fn collect_tab_features(score: &TabScore, timing: &TabTimingMap) -> TabFeatures {
     let mut out = TabFeatures {
         first_active_s: f64::INFINITY,
         last_active_s: 0.0,
@@ -602,20 +603,15 @@ fn collect_tab_features(score: &TabScore, timed_slots: &[PlaybackSlot]) -> TabFe
         if role != PartRole::Percussion {
             out.has_pitched_parts = true;
         }
-        for slot in timed_slots {
+        for slot in timing.slots() {
             let Some(measure) = part.measures.get(slot.measure_idx) else {
                 continue;
             };
-            let slot_dur = (slot.end_time - slot.start_time).max(0.01);
-            let beat_q = slot.beat_quarters.max(0.25);
             for beat in &measure.beats {
                 if beat.rest || beat.notes.is_empty() {
                     continue;
                 }
-                let t0 = slot.start_time + beat.start_frac * slot_dur;
-                let avail = (1.0 - beat.start_frac).max(0.001);
-                let frac_dur = (beat.dur_quarters / beat_q).clamp(0.02_f64.min(avail), avail);
-                let t1 = slot.start_time + (beat.start_frac + frac_dur) * slot_dur;
+                let (t0, t1) = slot.note_span(beat.start_frac, beat.dur_quarters);
                 if t0 < out.first_active_s {
                     out.first_active_s = t0;
                 }
@@ -1058,26 +1054,6 @@ fn percentile(mut vals: Vec<f64>, p: f64) -> f64 {
     vals[idx.min(vals.len() - 1)]
 }
 
-fn round_cs(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-
-fn slots_covering_range(slots: &[PlaybackSlot], t0: f64, t1: f64) -> (i32, i32, i32, i32) {
-    let mut first = None;
-    let mut last = None;
-    for s in slots {
-        if s.end_time >= t0 && s.start_time <= t1 {
-            if first.is_none() {
-                first = Some((s.bar_number, s.pass_num));
-            }
-            last = Some((s.bar_number, s.pass_num));
-        }
-    }
-    let (bs, ps) = first.unwrap_or((1, 1));
-    let (be, pe) = last.unwrap_or((bs, ps));
-    (bs, be, ps, pe)
-}
-
 fn global_chroma_stats(
     chroma_pairs: &[ChromaChannelPair<'_>],
     t0: f64,
@@ -1133,12 +1109,12 @@ fn global_chroma_stats(
 pub fn verify_sync(
     audio: &AudioFeatures,
     score: &TabScore,
-    base_slots: &[PlaybackSlot],
+    raw: &TabTimingMap,
     offset: f64,
     sync_anchors: &[SyncAnchor],
 ) -> SyncReport {
-    let timed_slots = gp_parser::compute_slot_timings(base_slots, sync_anchors, offset);
-    let tab = collect_tab_features(score, &timed_slots);
+    let timing = raw.synced(sync_anchors, offset);
+    let tab = collect_tab_features(score, &timing);
 
     let span_end = tab.last_active_s.min(audio.duration_s);
     let span_start = tab.first_active_s.max(0.0);
@@ -1225,13 +1201,16 @@ pub fn verify_sync(
             let snr = if s > 1e-9 { (best_onset - m) / s } else { 0.0 };
             let chroma_zero =
                 combined_chroma_cos(&chroma_pairs, w_start, w_end, 0, 0).unwrap_or(0.0);
-            let (bar_start, bar_end, pass_start, pass_end) =
-                slots_covering_range(&timed_slots, w_start, w_end);
+            let mut covered = timing
+                .slots_covering(w_start, w_end)
+                .map(|s| (s.bar_number, s.pass_num));
+            let (bar_start, pass_start) = covered.next().unwrap_or((1, 1));
+            let (bar_end, pass_end) = covered.last().unwrap_or((bar_start, pass_start));
             let center_s = 0.5 * (w_start + w_end);
             windows.push(WindowDiagnostic {
                 start_s: w_start,
                 end_s: w_end,
-                tab_raw_center_s: center_s - offset,
+                tab_raw_center_s: center_s + timing.lag_to(raw, center_s),
                 bar_start,
                 bar_end,
                 pass_start,
@@ -1332,7 +1311,7 @@ pub fn verify_sync(
     SyncReport {
         verdict,
         offset,
-        sync_anchors: sync_anchors.to_vec(),
+        sync_anchors: normalize_anchors(sync_anchors),
         has_pitched_parts: tab.has_pitched_parts,
         global_chroma_cos,
         global_chroma_z,
@@ -1388,56 +1367,6 @@ fn interp_chroma_at_onset_lag(
     c0 * (1.0 - frac) + c1 * frac
 }
 
-fn find_slot_near_raw_time(raw_slots: &[PlaybackSlot], target_raw_t: f64) -> &PlaybackSlot {
-    let mut best = &raw_slots[0];
-    let mut best_d = f64::INFINITY;
-    for s in raw_slots {
-        let d = (s.start_time - target_raw_t).abs();
-        if d < best_d {
-            best_d = d;
-            best = s;
-        }
-    }
-    best
-}
-
-fn raw_time_for_slot(raw_slots: &[PlaybackSlot], bar: i32, pass: i32) -> f64 {
-    raw_slots
-        .iter()
-        .find(|s| s.bar_number == bar && s.pass_num == pass)
-        .or_else(|| raw_slots.iter().find(|s| s.bar_number == bar))
-        .map(|s| s.start_time)
-        .unwrap_or(0.0)
-}
-
-fn anchor_predicted_lag(raw_slots: &[PlaybackSlot], anchors: &[SyncAnchor], raw_t: f64) -> f64 {
-    if anchors.is_empty() {
-        return 0.0;
-    }
-    let pts: Vec<(f64, f64)> = anchors
-        .iter()
-        .map(|a| {
-            let rt = raw_time_for_slot(raw_slots, a.bar, a.pass);
-            (rt, a.time - rt)
-        })
-        .collect();
-    if raw_t <= pts[0].0 {
-        return pts[0].1;
-    }
-    if raw_t >= pts.last().unwrap().0 {
-        return pts.last().unwrap().1;
-    }
-    for pair in pts.windows(2) {
-        let (t0, l0) = pair[0];
-        let (t1, l1) = pair[1];
-        if raw_t >= t0 && raw_t <= t1 {
-            let span = (t1 - t0).max(1e-6);
-            return l0 + (raw_t - t0) / span * (l1 - l0);
-        }
-    }
-    pts.last().unwrap().1
-}
-
 /// Linear regression of `lag = a + b * raw_t` returning `(intercept, slope)`.
 fn linear_fit(points: &[(f64, f64)]) -> (f64, f64) {
     if points.len() < 2 {
@@ -1463,23 +1392,22 @@ fn linear_fit(points: &[(f64, f64)]) -> (f64, f64) {
 pub fn calibrate_sync(
     audio: &AudioFeatures,
     score: &TabScore,
-    base_slots: &[PlaybackSlot],
+    raw: &TabTimingMap,
     initial_offset: f64,
     initial_anchors: &[SyncAnchor],
     max_offset_s: f64,
 ) -> CalibrationReport {
-    let initial_report = verify_sync(audio, score, base_slots, initial_offset, initial_anchors);
-    let raw_slots = gp_parser::compute_slot_timings(base_slots, &[], 0.0);
-    if raw_slots.is_empty() {
+    let initial_report = verify_sync(audio, score, raw, initial_offset, initial_anchors);
+    let Some(first_slot) = raw.slots().first() else {
         return CalibrationReport {
             calibrated_offset: initial_offset,
-            calibrated_sync_anchors: initial_anchors.to_vec(),
+            calibrated_sync_anchors: initial_report.sync_anchors.clone(),
             calibrated_report: initial_report.clone(),
             initial_report,
         };
-    }
+    };
 
-    let tab = collect_tab_features(score, &raw_slots);
+    let tab = collect_tab_features(score, raw);
     let onset_len = ((tab.last_active_s + 2.0) * ONSET_HZ as f64).ceil() as usize;
     let chroma_len = ((tab.last_active_s + 2.0) * CHROMA_HZ as f64).ceil() as usize;
 
@@ -1669,38 +1597,30 @@ pub fn calibrate_sync(
             // Seed endpoints: extrapolate first anchor back to bar 1 pass 1 using earliest clean windows
             let head_n = clean_obs.len().min(5);
             let (head_a, head_b) = linear_fit(&clean_obs[..head_n]);
-            let first_slot = &raw_slots[0];
             let first_lag = head_a + head_b * first_slot.start_time;
-            let first_time = round_cs(first_slot.start_time + first_lag);
+            let first = first_slot.anchor_with_lag(first_lag);
 
             let last_obs = *clean_obs.last().unwrap();
-            let last_slot = find_slot_near_raw_time(&raw_slots, last_obs.0);
+            let last_slot = raw.nearest_bar_start(last_obs.0).unwrap_or(first_slot);
             let tail_start = clean_obs.len().saturating_sub(5);
             let (tail_a, tail_b) = linear_fit(&clean_obs[tail_start..]);
             let last_lag = tail_a + tail_b * last_slot.start_time;
-            let last_time = round_cs(last_slot.start_time + last_lag);
+            let last = last_slot.anchor_with_lag(last_lag);
 
-            let mut anchors = vec![SyncAnchor {
-                bar: first_slot.bar_number,
-                pass: first_slot.pass_num,
-                time: first_time,
-            }];
-            if (last_slot.bar_number != first_slot.bar_number
-                || last_slot.pass_num != first_slot.pass_num)
-                && last_time > first_time + 0.05
-            {
-                anchors.push(SyncAnchor {
-                    bar: last_slot.bar_number,
-                    pass: last_slot.pass_num,
-                    time: last_time,
-                });
+            // Validate spacing and monotonicity in playback order, including repeat passes.
+            let mut anchors = BTreeMap::new();
+            if last_slot.slot_idx != first_slot.slot_idx && last.time > first.time + 0.05 {
+                anchors.insert(last_slot.slot_idx, last);
             }
+            anchors.insert(first_slot.slot_idx, first);
 
             // Greedily add interior anchors while max residual > 70 ms
             while anchors.len() < MAX_ANCHORS {
+                let current: Vec<_> = anchors.values().cloned().collect();
+                let prediction = raw.synced(&current, 0.0);
                 let mut worst: Option<(f64, f64, f64)> = None; // (abs_err, raw_t, obs_lag)
                 for &(rt, obs_lag) in &clean_obs {
-                    let pred = anchor_predicted_lag(&raw_slots, &anchors, rt);
+                    let pred = raw.lag_to(&prediction, rt);
                     let err = (obs_lag - pred).abs();
                     if worst.is_none_or(|w| err > w.0) {
                         worst = Some((err, rt, obs_lag));
@@ -1712,39 +1632,40 @@ pub fn calibrate_sync(
                 if max_err <= 0.070 {
                     break;
                 }
-                let slot = find_slot_near_raw_time(&raw_slots, rt);
+                let Some(slot) = raw.nearest_bar_start(rt) else {
+                    break;
+                };
                 if anchors
-                    .iter()
-                    .any(|a| (a.bar - slot.bar_number).abs() < MIN_ANCHOR_SPACING_BARS)
+                    .keys()
+                    .any(|idx| idx.abs_diff(slot.slot_idx) < MIN_ANCHOR_SPACING_BARS)
                 {
                     break;
                 }
-                let new_time = round_cs(slot.start_time + obs_lag);
-                let mut cand = anchors.clone();
-                cand.push(SyncAnchor {
-                    bar: slot.bar_number,
-                    pass: slot.pass_num,
-                    time: new_time,
-                });
-                cand.sort_by_key(|a| (a.bar, a.pass));
-                // Enforce strictly increasing times
-                let monotonic = cand.windows(2).all(|p| p[1].time > p[0].time + 0.05);
-                if !monotonic {
+                let candidate = slot.anchor_with_lag(obs_lag);
+                if anchors
+                    .range(..slot.slot_idx)
+                    .next_back()
+                    .is_some_and(|(_, prev)| candidate.time <= prev.time + 0.05)
+                    || anchors
+                        .range(slot.slot_idx..)
+                        .next()
+                        .is_some_and(|(_, next)| next.time <= candidate.time + 0.05)
+                {
                     break;
                 }
-                anchors = cand;
+                anchors.insert(slot.slot_idx, candidate);
             }
-            (0.0, anchors)
+            (0.0, anchors.into_values().collect())
         }
     };
 
     // 4. Mandatory fresh unbiased verification pass
-    let calibrated_report = verify_sync(audio, score, base_slots, cal_offset, &cal_anchors);
+    let calibrated_report = verify_sync(audio, score, raw, cal_offset, &cal_anchors);
 
     CalibrationReport {
         initial_report,
         calibrated_offset: cal_offset,
-        calibrated_sync_anchors: cal_anchors,
+        calibrated_sync_anchors: calibrated_report.sync_anchors.clone(),
         calibrated_report,
     }
 }
@@ -2179,7 +2100,7 @@ fn run_tab_sync_with_deps(
         None => None,
     };
 
-    let base_slots = gp_parser::build_playback_slots(&score);
+    let raw = TabTimingMap::raw(&score);
     let audio = match extract_audio_features_from_tracks_with_codec(&tracks, codec) {
         Ok(a) => a,
         Err(e) => {
@@ -2192,7 +2113,7 @@ fn run_tab_sync_with_deps(
         let cal = calibrate_sync(
             &audio,
             &score,
-            &base_slots,
+            &raw,
             init_offset,
             &init_anchors,
             opts.max_offset_s,
@@ -2206,7 +2127,7 @@ fn run_tab_sync_with_deps(
         return finalize_calibration(&opts, &mut catalog, &target, &cal, stdout, stderr);
     }
 
-    let report = verify_sync(&audio, &score, &base_slots, init_offset, &init_anchors);
+    let report = verify_sync(&audio, &score, &raw, init_offset, &init_anchors);
     if opts.json_out {
         let out = json!({
             "slug": opts.slug,
@@ -2372,11 +2293,10 @@ mod tests {
         let mut drums = vec![0.0f64; total_samples];
         let mut bass = vec![0.0f64; total_samples];
 
-        let slots = gp_parser::build_playback_slots(score);
-        for slot in &slots {
-            let slot_dur = slot.end_time - slot.start_time;
+        let raw = TabTimingMap::raw(score);
+        for slot in raw.slots() {
             for beat in &score.parts[0].measures[slot.measure_idx].beats {
-                let t = time_map(slot.start_time + beat.start_frac * slot_dur);
+                let t = time_map(slot.note_span(beat.start_frac, beat.dur_quarters).0);
                 if t < 0.0 {
                     continue;
                 }
@@ -2399,10 +2319,9 @@ mod tests {
             for beat in &score.parts[1].measures[slot.measure_idx].beats {
                 let midi = beat.notes[0].midi.unwrap_or(40) as f64;
                 let freq = 440.0 * 2.0f64.powf((midi - 69.0) / 12.0);
-                let t0 = time_map(slot.start_time + beat.start_frac * slot_dur);
-                let t1 = time_map(
-                    slot.start_time + (beat.start_frac + beat.dur_quarters / 4.0) * slot_dur,
-                );
+                let (start, end) = slot.note_span(beat.start_frac, beat.dur_quarters);
+                let t0 = time_map(start);
+                let t1 = time_map(end);
                 if t1 <= 0.0 {
                     continue;
                 }
@@ -2460,11 +2379,46 @@ mod tests {
             38, 41, 43, 40, 38, 38, 45, 43, 36, 40, 43, 41, 35, 38, 43, 40,
         ];
         let score = make_synthetic_score(36, 120.0, &pitches);
-        let slots = gp_parser::build_playback_slots(&score);
+        let raw = TabTimingMap::raw(&score);
         let audio = synth_audio_for_score(&score, |t| t, 76.0);
-        let rep = verify_sync(&audio, &score, &slots, 0.0, &[]);
+        let rep = verify_sync(&audio, &score, &raw, 0.0, &[]);
         assert_eq!(rep.verdict, SyncVerdict::Pass, "report: {rep:?}");
         assert!(rep.median_abs_lag_ms <= 20.0);
+    }
+
+    #[test]
+    fn verify_sync_maps_audio_windows_back_to_raw_time_through_repeat_anchors() {
+        let mut score = make_synthetic_score(4, 120.0, &[38, 41, 43, 40]);
+        score.parts[0].measures[0].repeat_start = true;
+        score.parts[0].measures[3].repeat_end = 2;
+        let raw = TabTimingMap::raw(&score);
+        let audio = synth_audio_for_score(&score, |t| 1.5 + t + t.min(8.0) * 0.5, 23.0);
+        let anchors = [
+            SyncAnchor {
+                bar: 1,
+                pass: 0,
+                time: 1.004,
+            },
+            SyncAnchor {
+                bar: 1,
+                pass: 2,
+                time: 13.0,
+            },
+        ];
+        let report = verify_sync(&audio, &score, &raw, 0.5, &anchors);
+        let first = &report.windows[0];
+        // The 8-second first pass spans 1.5..13.5 s, touching the second pass.
+        assert_eq!(first.tab_raw_center_s, 4.0);
+        assert_eq!((first.bar_start, first.pass_start), (1, 1));
+        assert_eq!((first.bar_end, first.pass_end), (1, 2));
+        assert_eq!(
+            report.sync_anchors[0],
+            SyncAnchor {
+                bar: 1,
+                pass: 1,
+                time: 1.0
+            }
+        );
     }
 
     #[test]
@@ -2497,9 +2451,9 @@ mod tests {
                 text: String::new(),
             });
         }
-        let slots = gp_parser::build_playback_slots(&score);
+        let raw = TabTimingMap::raw(&score);
         let audio = synth_audio_for_score(&score, |t| t, 76.0);
-        let rep = verify_sync(&audio, &score, &slots, 0.0, &[]);
+        let rep = verify_sync(&audio, &score, &raw, 0.0, &[]);
         assert_eq!(rep.verdict, SyncVerdict::Pass, "report: {rep:?}");
         assert!(rep.median_abs_lag_ms <= 20.0);
     }
@@ -2510,9 +2464,9 @@ mod tests {
             38, 41, 43, 40, 38, 38, 45, 43, 36, 40, 43, 41, 35, 38, 43, 40,
         ];
         let score = make_synthetic_score(36, 120.0, &pitches);
-        let slots = gp_parser::build_playback_slots(&score);
+        let raw = TabTimingMap::raw(&score);
         let audio = synth_audio_for_score(&score, |t| t + 1.45, 78.0);
-        let cal = calibrate_sync(&audio, &score, &slots, 0.0, &[], 10.0);
+        let cal = calibrate_sync(&audio, &score, &raw, 0.0, &[], 10.0);
         assert!(
             matches!(cal.initial_report.verdict, SyncVerdict::Fail(_)),
             "initial should fail: {:?}",
@@ -2539,10 +2493,10 @@ mod tests {
             41,
         ];
         let score = make_synthetic_score(48, 120.0, &pitches);
-        let slots = gp_parser::build_playback_slots(&score);
+        let raw = TabTimingMap::raw(&score);
         // +3.50 s intro plus 1.8% slower live tempo
         let audio = synth_audio_for_score(&score, |t| 3.50 + t * 1.018, 104.0);
-        let cal = calibrate_sync(&audio, &score, &slots, 0.0, &[], 10.0);
+        let cal = calibrate_sync(&audio, &score, &raw, 0.0, &[], 10.0);
         assert_eq!(
             cal.calibrated_report.verdict,
             SyncVerdict::Pass,
@@ -2566,9 +2520,9 @@ mod tests {
             38, 41, 43, 40, 38, 38, 45, 43, 36, 40, 43, 41, 35, 38, 43, 40,
         ];
         let score = make_synthetic_score(36, 120.0, &pitches);
-        let slots = gp_parser::build_playback_slots(&score);
+        let raw = TabTimingMap::raw(&score);
         let audio = synth_audio_for_score(&score, |t| t + 0.25, 76.0);
-        let rep = verify_sync(&audio, &score, &slots, 0.0, &[]);
+        let rep = verify_sync(&audio, &score, &raw, 0.0, &[]);
         assert_eq!(
             rep.verdict,
             SyncVerdict::Fail(FailReason::NeedsOffset),
@@ -2586,9 +2540,9 @@ mod tests {
         ];
         let score_a = make_synthetic_score(36, 120.0, &pitches_a);
         let score_b = make_synthetic_score(36, 120.0, &pitches_b);
-        let slots_a = gp_parser::build_playback_slots(&score_a);
+        let raw_a = TabTimingMap::raw(&score_a);
         let audio_b = synth_audio_for_score(&score_b, |t| t, 76.0);
-        let rep = verify_sync(&audio_b, &score_a, &slots_a, 0.0, &[]);
+        let rep = verify_sync(&audio_b, &score_a, &raw_a, 0.0, &[]);
         assert_eq!(
             rep.verdict,
             SyncVerdict::Fail(FailReason::PitchMismatch),
@@ -2602,10 +2556,10 @@ mod tests {
             38, 41, 43, 40, 38, 38, 45, 43, 36, 40, 43, 41, 35, 38, 43, 40,
         ];
         let score = make_synthetic_score(48, 120.0, &pitches);
-        let slots = gp_parser::build_playback_slots(&score);
+        let raw = TabTimingMap::raw(&score);
         // Sudden +4.7 s jump halfway through song
         let audio = synth_audio_for_score(&score, |t| if t < 48.0 { t } else { t + 4.7 }, 104.0);
-        let rep = verify_sync(&audio, &score, &slots, 0.0, &[]);
+        let rep = verify_sync(&audio, &score, &raw, 0.0, &[]);
         assert_eq!(
             rep.verdict,
             SyncVerdict::Fail(FailReason::StructuralMismatch),
