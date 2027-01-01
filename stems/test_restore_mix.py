@@ -1,0 +1,457 @@
+import hashlib
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+STEMS_DIR = Path(__file__).resolve().parent
+if str(STEMS_DIR) not in sys.path:
+    sys.path.insert(0, str(STEMS_DIR))
+
+
+def _make_clean_song_mixes(duration_s: float = 8.0, sr: int = 48000) -> dict[str, np.ndarray]:
+    """Build deterministic multi-band stereo 48 kHz mixes summing cleanly to full."""
+    n = int(round(duration_s * sr))
+    t = np.arange(n, dtype=np.float64) / float(sr)
+    rng = np.random.default_rng(272)
+
+    # Rich, steady harmonic backing across sub, bass_low_mid, body, presence, and air.
+    sub = 0.08 * np.sin(2.0 * math.pi * 55.0 * t)
+    low_mid = 0.10 * np.sin(2.0 * math.pi * 140.0 * t)
+    body = 0.10 * np.sin(2.0 * math.pi * 440.0 * t) + 0.06 * np.sin(2.0 * math.pi * 660.0 * t)
+    presence = 0.07 * np.sin(2.0 * math.pi * 1760.0 * t) + 0.04 * np.sin(2.0 * math.pi * 2800.0 * t)
+    air = 0.03 * np.sin(2.0 * math.pi * 6500.0 * t) + 0.015 * rng.standard_normal(n)
+
+    def stereo(mono: np.ndarray, offset: float = 0.0) -> np.ndarray:
+        r = np.roll(mono, int(round(offset * sr)))
+        return np.stack([mono, r], axis=1).astype(np.float32)
+
+    guitar = stereo(0.55 * body + 0.45 * presence, offset=0.0002)
+    bass = stereo(0.85 * sub + 0.70 * low_mid, offset=0.0001)
+    vocals = stereo(0.35 * body + 0.35 * presence + 0.15 * np.sin(2.0 * math.pi * 520.0 * t), offset=0.0003)
+    drums = stereo(0.55 * sub + 0.35 * low_mid + 0.85 * air, offset=0.00015)
+
+    full = (bass + guitar + vocals + drums).astype(np.float32)
+    # Keep headroom well below -1 dBTP so PCM_16 FLAC writes never clip.
+    peak = float(np.max(np.abs(full)))
+    if peak > 0.65:
+        scale = 0.65 / peak
+        full = (full * scale).astype(np.float32)
+        bass = (bass * scale).astype(np.float32)
+        guitar = (guitar * scale).astype(np.float32)
+        vocals = (vocals * scale).astype(np.float32)
+        drums = (drums * scale).astype(np.float32)
+
+    return {
+        "full": full,
+        "bass": bass,
+        "no_bass": (full - bass).astype(np.float32),
+        "guitar": guitar,
+        "no_guitar": (full - guitar).astype(np.float32),
+        "vocals": vocals,
+        "no_vocals": (full - vocals).astype(np.float32),
+        "drums": drums,
+        "no_drums": (full - drums).astype(np.float32),
+    }
+
+
+def _write_song_dir(root: Path, mixes: dict[str, np.ndarray], sr: int = 48000) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    for name, arr in mixes.items():
+        sf.write(str(root / f"{name}.flac"), arr, sr, format="FLAC", subtype="PCM_16")
+    return root
+
+
+class TestRestoreMixIsolationAndConfig(unittest.TestCase):
+    def test_import_restore_mix_does_not_import_torch_or_msst(self) -> None:
+        code = (
+            f"import sys\nsys.path.insert(0, {str(STEMS_DIR)!r})\n"
+            "import restore_mix\n"
+            "for mod in ('torch', 'audio_separator', 'msst_runner', 'apollo_restorer'):\n"
+            "    assert mod not in sys.modules, f'{mod} imported'\n"
+            "print('OK')\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "OK")
+
+    def test_sub_bands_and_detection_config_validation(self) -> None:
+        import restore_mix
+
+        self.assertEqual(
+            restore_mix.SUB_BANDS,
+            (
+                ("sub", 20.0, 80.0),
+                ("bass_low_mid", 80.0, 250.0),
+                ("body", 250.0, 1000.0),
+                ("presence", 1000.0, 4000.0),
+                ("air", 4000.0, 16000.0),
+            ),
+        )
+        cfg = restore_mix.DetectionConfig()
+        self.assertEqual(cfg.n_fft, 4096)
+        self.assertEqual(cfg.hop, 1024)
+        self.assertEqual(cfg.active_threshold_dbfs, -45.0)
+        self.assertEqual(cfg.rolling_window_s, 30.0)
+        self.assertLess(cfg.t_low, cfg.t_high)
+        self.assertEqual(cfg.min_gap_ms, 150.0)
+        self.assertEqual(cfg.min_duration_ms, 250.0)
+        self.assertEqual(cfg.pad_ms, 150.0)
+
+        with self.assertRaises(ValueError):
+            restore_mix.DetectionConfig(t_low=0.6, t_high=0.6)
+        with self.assertRaises(ValueError):
+            restore_mix.DetectionConfig(t_low=0.7, t_high=0.5)
+        with self.assertRaises(ValueError):
+            restore_mix.DetectionConfig(t_low=0.0, t_high=0.5)
+
+
+class TestLoadCanonicalMixes(unittest.TestCase):
+    def test_loads_default_all_four_and_subset(self) -> None:
+        import restore_mix
+
+        with tempfile.TemporaryDirectory() as tmp:
+            song_dir = _write_song_dir(Path(tmp) / "song", _make_clean_song_mixes(duration_s=1.0))
+
+            full, mixes = restore_mix.load_canonical_instrument_mixes(song_dir, None)
+            self.assertEqual(full.shape, (48000, 2))
+            self.assertEqual(full.dtype, np.float32)
+            self.assertEqual(list(mixes.keys()), ["bass", "guitar", "vocals", "drums"])
+            for iso, no_iso in mixes.values():
+                self.assertEqual(iso.shape, (48000, 2))
+                self.assertEqual(no_iso.shape, (48000, 2))
+
+            full2, sub = restore_mix.load_canonical_instrument_mixes(song_dir, ["guitar", "bass"])
+            self.assertEqual(full2.shape, (48000, 2))
+            self.assertEqual(list(sub.keys()), ["guitar", "bass"])
+
+    def test_fails_fast_on_invalid_instrument_missing_file_and_mismatch(self) -> None:
+        import restore_mix
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Invalid instrument name / empty list
+            s_ok = _write_song_dir(root / "ok", _make_clean_song_mixes(duration_s=0.5))
+            with self.assertRaises(ValueError):
+                restore_mix.load_canonical_instrument_mixes(s_ok, [])
+            with self.assertRaises(ValueError):
+                restore_mix.load_canonical_instrument_mixes(s_ok, ["synth"])
+
+            # Missing full.flac
+            s_no_full = _write_song_dir(root / "no_full", _make_clean_song_mixes(duration_s=0.5))
+            (s_no_full / "full.flac").unlink()
+            with self.assertRaises(FileNotFoundError):
+                restore_mix.load_canonical_instrument_mixes(s_no_full, ["guitar"])
+
+            # Missing no_guitar.flac
+            s_no_gtr = _write_song_dir(root / "no_gtr", _make_clean_song_mixes(duration_s=0.5))
+            (s_no_gtr / "no_guitar.flac").unlink()
+            with self.assertRaises(FileNotFoundError):
+                restore_mix.load_canonical_instrument_mixes(s_no_gtr, ["guitar"])
+
+            # Mismatched sample count
+            s_len = _write_song_dir(root / "bad_len", _make_clean_song_mixes(duration_s=0.5))
+            arr, sr = sf.read(str(s_len / "no_guitar.flac"), dtype="float32", always_2d=True)
+            sf.write(str(s_len / "no_guitar.flac"), arr[:-100], sr, format="FLAC", subtype="PCM_16")
+            with self.assertRaises(ValueError):
+                restore_mix.load_canonical_instrument_mixes(s_len, ["guitar"])
+
+            # Wrong sample rate
+            s_sr = _write_song_dir(root / "bad_sr", _make_clean_song_mixes(duration_s=0.5))
+            arr, _ = sf.read(str(s_sr / "guitar.flac"), dtype="float32", always_2d=True)
+            sf.write(str(s_sr / "guitar.flac"), arr, 44100, format="FLAC", subtype="PCM_16")
+            with self.assertRaises(ValueError):
+                restore_mix.load_canonical_instrument_mixes(s_sr, ["guitar"])
+
+            # Mono channel count
+            s_ch = _write_song_dir(root / "bad_ch", _make_clean_song_mixes(duration_s=0.5))
+            arr, sr = sf.read(str(s_ch / "guitar.flac"), dtype="float32", always_2d=True)
+            sf.write(str(s_ch / "guitar.flac"), arr[:, :1], sr, format="FLAC", subtype="PCM_16")
+            with self.assertRaises(ValueError):
+                restore_mix.load_canonical_instrument_mixes(s_ch, ["guitar"])
+
+
+class TestDetectSpectralHoles(unittest.TestCase):
+    def test_clean_mix_and_silence_produce_zero_false_positives(self) -> None:
+        import restore_mix
+
+        mixes = _make_clean_song_mixes(duration_s=8.0)
+        res = restore_mix.detect_spectral_holes(
+            mixes["full"], mixes["guitar"], mixes["no_guitar"]
+        )
+        self.assertEqual(res.windows, [], msg=f"Unexpected windows: {res.windows}")
+        self.assertEqual(res.coverage_pct, 0.0)
+        self.assertLess(res.max_score, 0.35)
+
+        silent = np.zeros_like(mixes["full"])
+        res_silent = restore_mix.detect_spectral_holes(silent, silent, silent)
+        self.assertEqual(res_silent.active_frames, 0)
+        self.assertEqual(res_silent.windows, [])
+        self.assertEqual(res_silent.max_score, 0.0)
+
+    def test_legitimate_solo_passage_produces_zero_false_positives(self) -> None:
+        import restore_mix
+
+        sr = 48000
+        mixes = _make_clean_song_mixes(duration_s=8.0, sr=sr)
+        full = mixes["full"].copy()
+        iso = mixes["guitar"].copy()
+        no_iso = mixes["no_guitar"].copy()
+
+        # Replace 3.0s..5.5s with a clean legitimate solo: Full ≈ Iso, No ≈ 0.
+        s0, s1 = int(3.0 * sr), int(5.5 * sr)
+        t = np.arange(s1 - s0, dtype=np.float64) / float(sr)
+        solo_mono = (
+            0.22 * np.sin(2.0 * math.pi * 440.0 * t)
+            + 0.14 * np.sin(2.0 * math.pi * 660.0 * t)
+            + 0.10 * np.sin(2.0 * math.pi * 1320.0 * t)
+        ).astype(np.float32)
+        solo = np.stack([solo_mono, solo_mono], axis=1)
+        full[s0:s1] = solo
+        iso[s0:s1] = solo * 0.98
+        no_iso[s0:s1] = solo * 0.02
+
+        res = restore_mix.detect_spectral_holes(full, iso, no_iso, sr=sr)
+        self.assertEqual(res.windows, [], msg=f"Solo falsely flagged: {res.windows}")
+        self.assertEqual(res.coverage_pct, 0.0)
+
+    def test_detects_synthetic_spectral_hole_dropout_within_tight_tolerance(self) -> None:
+        import restore_mix
+
+        sr = 48000
+        mixes = _make_clean_song_mixes(duration_s=10.0, sr=sr)
+        full = mixes["full"].copy()
+        iso = mixes["guitar"].copy()
+        no_iso = mixes["no_guitar"].copy()
+
+        # Inject a 2.0s severe ducking / spectral hole from 4.0s to 6.0s in no_guitar
+        # while iso does NOT cleanly take over (genuine hollowed dropout).
+        hole_start, hole_end = 4.0, 6.0
+        s0, s1 = int(hole_start * sr), int(hole_end * sr)
+        no_iso[s0:s1] *= 0.06
+
+        cfg = restore_mix.DetectionConfig(pad_ms=150.0)
+        res = restore_mix.detect_spectral_holes(full, iso, no_iso, sr=sr, config=cfg)
+
+        self.assertEqual(len(res.windows), 1, msg=f"Expected 1 window, got {res.windows}")
+        win = res.windows[0]
+        raw_start_s = win.raw_start_sample / float(sr)
+        raw_end_s = win.raw_end_sample / float(sr)
+        self.assertAlmostEqual(raw_start_s, hole_start, delta=0.15)
+        self.assertAlmostEqual(raw_end_s, hole_end, delta=0.15)
+        self.assertAlmostEqual(win.start_s, hole_start - 0.15, delta=0.15)
+        self.assertAlmostEqual(win.end_s, hole_end + 0.15, delta=0.15)
+        self.assertGreaterEqual(win.peak_score, cfg.t_high)
+        self.assertGreater(win.indicators["deficit"], 0.6)
+        self.assertGreater(res.coverage_pct, 18.0)
+        self.assertLess(res.coverage_pct, 26.0)
+
+    def test_detects_synthetic_phase_cancellation_over_subtraction(self) -> None:
+        import restore_mix
+
+        sr = 48000
+        mixes = _make_clean_song_mixes(duration_s=10.0, sr=sr)
+        full = mixes["full"].copy()
+        iso = mixes["guitar"].copy()
+        no_iso = mixes["no_guitar"].copy()
+
+        # Inject strong inverted-phase cancellation over 3.0s..5.0s:
+        # iso + no_iso still equals full, but E_iso + E_no >> E_full!
+        p_start, p_end = 3.0, 5.0
+        s0, s1 = int(p_start * sr), int(p_end * sr)
+        t = np.arange(s1 - s0, dtype=np.float64) / float(sr)
+        cancel_mono = (0.35 * np.sin(2.0 * math.pi * 1200.0 * t)).astype(np.float32)
+        cancel = np.stack([cancel_mono, cancel_mono], axis=1)
+        iso[s0:s1] += cancel
+        no_iso[s0:s1] -= cancel
+
+        res = restore_mix.detect_spectral_holes(full, iso, no_iso, sr=sr)
+        self.assertEqual(len(res.windows), 1, msg=f"Expected 1 window, got {res.windows}")
+        win = res.windows[0]
+        raw_start_s = win.raw_start_sample / float(sr)
+        raw_end_s = win.raw_end_sample / float(sr)
+        self.assertAlmostEqual(raw_start_s, p_start, delta=0.15)
+        self.assertAlmostEqual(raw_end_s, p_end, delta=0.15)
+        self.assertGreater(win.indicators["phase_excess"], 0.7)
+        self.assertEqual(win.worst_band, "presence")
+
+
+class TestHysteresisAndWindowShaping(unittest.TestCase):
+    def test_hysteresis_gap_merging_spike_rejection_and_padding_clamping(self) -> None:
+        import restore_mix
+
+        sr = 48000
+        hop = 1024
+        n_samples = int(4.0 * sr)
+
+        # Build a synthetic score trace directly via the shaping/hysteresis helper boundary.
+        # 1) Hysteresis: rises above t_high=0.60, stays between t_low=0.35 and t_high=0.60,
+        #    must stay in one continuous segment until dropping below t_low.
+        scores = np.zeros(100, dtype=np.float64)
+        scores[10:15] = 0.75
+        scores[15:25] = 0.45
+        scores[25:30] = 0.70
+        segs = restore_mix._hysteresis_segments(scores, t_low=0.35, t_high=0.60)
+        self.assertEqual(segs, [(10, 29)])
+
+        # 2) Gap merging (< 150 ms) & spike rejection (< 250 ms) & edge clamping [0, n_samples].
+        # At hop=1024, sr=48000 -> 1 frame = 21.33 ms.
+        # - Two segments near start separated by 4 frames (~85 ms < 150 ms) -> merged & clamped at 0.
+        # - Isolated spike of 6 frames (~128 ms < 250 ms) -> discarded.
+        # - Final segment ending near song end -> padded & clamped to n_samples.
+        frame_scores = np.zeros(int(math.ceil(n_samples / hop)), dtype=np.float64)
+        raw_segs = [(2, 10), (14, 24), (80, 85), (160, 184)]
+        for fs, fe in raw_segs:
+            frame_scores[fs : fe + 1] = 0.85
+
+        indicators = {
+            "deficit": frame_scores.copy(),
+            "phase_excess": np.zeros_like(frame_scores),
+            "mask_collapse": frame_scores * 0.8,
+            "flatness_crest": frame_scores * 0.4,
+        }
+        band_scores = np.zeros((len(restore_mix.SUB_BANDS), len(frame_scores)), dtype=np.float64)
+        band_scores[2] = frame_scores  # "body"
+
+        cfg = restore_mix.DetectionConfig(
+            min_gap_ms=150.0,
+            min_duration_ms=250.0,
+            pad_ms=200.0,
+        )
+        windows = restore_mix._shape_windows(
+            raw_segs, frame_scores, indicators, band_scores, n_samples, sr, cfg
+        )
+        self.assertEqual(len(windows), 2)
+        # First merged window padded back from 2*hop (42.7 ms) by 200 ms -> clamped to 0.
+        self.assertEqual(windows[0].start_sample, 0)
+        self.assertEqual(windows[0].raw_start_sample, 2 * hop)
+        self.assertEqual(windows[0].raw_end_sample, 25 * hop)
+        self.assertEqual(windows[0].worst_band, "body")
+        # Second window padded past n_samples -> clamped to n_samples.
+        self.assertEqual(windows[1].end_sample, n_samples)
+
+        # With larger min_gap_ms=0, the two early segments (9 frames ~192ms, 11 frames ~235ms)
+        # are NOT merged and both are rejected as < 250ms spikes!
+        cfg_strict = restore_mix.DetectionConfig(
+            min_gap_ms=0.0,
+            min_duration_ms=250.0,
+            pad_ms=100.0,
+        )
+        windows_strict = restore_mix._shape_windows(
+            raw_segs, frame_scores, indicators, band_scores, n_samples, sr, cfg_strict
+        )
+        self.assertEqual(len(windows_strict), 1)
+        self.assertEqual(windows_strict[0].raw_start_sample, 160 * hop)
+
+
+def _sha256_map(song_dir: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for p in sorted(song_dir.glob("*.flac")):
+        result[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return result
+
+
+class TestDetectOnlyCliAndOrchestrator(unittest.TestCase):
+    def test_run_restoration_detect_only_deterministic_and_preserves_canonical_flacs(self) -> None:
+        import restore_mix
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mixes = _make_clean_song_mixes(duration_s=8.0)
+            s0, s1 = int(3.0 * 48000), int(4.5 * 48000)
+            mixes["no_guitar"][s0:s1] *= 0.05
+            song_dir = _write_song_dir(root / "song", mixes)
+            hashes_before = _sha256_map(song_dir)
+
+            report_path = root / "reports" / "detect.json"
+            r1 = restore_mix.run_restoration(
+                song_dir,
+                instruments=["guitar", "bass"],
+                mode="detect-only",
+                report_path=report_path,
+            )
+            r2 = restore_mix.run_restoration(
+                song_dir,
+                instruments=["guitar", "bass"],
+                mode="detect-only",
+            )
+            self.assertEqual(r1, r2)
+            self.assertEqual(r1["mode"], "detect-only")
+            self.assertEqual(r1["instruments"], ["guitar", "bass"])
+            self.assertEqual(r1["results"]["guitar"]["window_count"], 1)
+            self.assertEqual(r1["results"]["bass"]["window_count"], 0)
+            self.assertGreater(r1["results"]["guitar"]["coverage_pct"], 0.0)
+            self.assertTrue(report_path.is_file())
+            self.assertEqual(json.loads(report_path.read_text(encoding="utf-8")), r1)
+            self.assertEqual(list(report_path.parent.glob("*.tmp")), [])
+
+            hashes_after = _sha256_map(song_dir)
+            self.assertEqual(hashes_after, hashes_before)
+
+            with self.assertRaises(ValueError):
+                restore_mix.run_restoration(song_dir, mode="unknown-mode")
+
+    def test_cli_detect_only_subprocess_zero_torch_and_json_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mixes = _make_clean_song_mixes(duration_s=6.0)
+            s0, s1 = int(2.0 * 48000), int(3.2 * 48000)
+            mixes["no_guitar"][s0:s1] *= 0.05
+            song_dir = _write_song_dir(root / "song", mixes)
+            report_path = root / "out.json"
+            hashes_before = _sha256_map(song_dir)
+
+            # Run CLI in subprocess with torch blocked and verify no forbidden imports.
+            code = (
+                f"import sys\n"
+                f"sys.path.insert(0, {str(STEMS_DIR)!r})\n"
+                "import restore_mix\n"
+                f"rc = restore_mix.main([{str(song_dir)!r}, '--mode', 'detect-only', "
+                f"'--instruments', 'guitar,bass', '--report', {str(report_path)!r}, "
+                "'--pad-ms', '120'])\n"
+                "assert rc == 0\n"
+                "for mod in ('torch', 'audio_separator', 'msst_runner', 'apollo_restorer'):\n"
+                "    assert mod not in sys.modules, f'{mod} imported'\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+            stdout_data = json.loads(proc.stdout)
+            file_data = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(stdout_data, file_data)
+            self.assertEqual(stdout_data["instruments"], ["guitar", "bass"])
+            self.assertEqual(stdout_data["results"]["guitar"]["window_count"], 1)
+            self.assertEqual(_sha256_map(song_dir), hashes_before)
+
+    def test_cli_parse_args_defaults_and_flags(self) -> None:
+        import restore_mix
+
+        args = restore_mix.parse_args(["/tmp/fake-song"])
+        self.assertEqual(args.song_dir, Path("/tmp/fake-song"))
+        self.assertEqual(args.mode, "detect-only")
+        self.assertIsNone(args.instruments)
+        self.assertIsNone(args.report)
+        self.assertEqual(args.t_high, 0.60)
+        self.assertEqual(args.t_low, 0.35)
+        self.assertEqual(args.min_gap_ms, 150.0)
+        self.assertEqual(args.min_duration_ms, 250.0)
+        self.assertEqual(args.pad_ms, 150.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

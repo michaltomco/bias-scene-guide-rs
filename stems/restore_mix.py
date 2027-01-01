@@ -1,0 +1,742 @@
+#!/usr/bin/env python3
+"""Pure NumPy/SciPy/soundfile self-referencing STFT spectral-hole detector & CLI.
+
+Zero PyTorch, audio_separator, msst_runner, or apollo_restorer imports so CI
+and detect-only inspection runs execute deterministically on CPU without CUDA.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import tempfile
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import dsp
+import numpy as np
+import soundfile as sf
+from scipy import ndimage, signal
+
+SUB_BANDS: tuple[tuple[str, float, float], ...] = (
+    ("sub", 20.0, 80.0),
+    ("bass_low_mid", 80.0, 250.0),
+    ("body", 250.0, 1000.0),
+    ("presence", 1000.0, 4000.0),
+    ("air", 4000.0, 16000.0),
+)
+
+_EPS = 1e-12
+
+__all__ = [
+    "SUB_BANDS",
+    "DetectionConfig",
+    "AnomalyWindow",
+    "DetectionResult",
+    "load_canonical_instrument_mixes",
+    "detect_spectral_holes",
+    "run_restoration",
+    "parse_args",
+    "main",
+    "dsp",
+]
+
+
+@dataclass(frozen=True)
+class DetectionConfig:
+    """Configuration for the self-referencing STFT spectral-hole detector."""
+
+    n_fft: int = 4096
+    hop: int = 1024
+    active_threshold_dbfs: float = -45.0
+    rolling_window_s: float = 30.0
+    t_high: float = 0.60
+    t_low: float = 0.35
+    min_gap_ms: float = 150.0
+    min_duration_ms: float = 250.0
+    pad_ms: float = 150.0
+
+    def __post_init__(self) -> None:
+        if self.n_fft <= 0:
+            raise ValueError(f"n_fft must be positive, got {self.n_fft}")
+        if self.hop <= 0 or self.hop > self.n_fft:
+            raise ValueError(
+                f"hop must be in (0, n_fft], got hop={self.hop}, n_fft={self.n_fft}"
+            )
+        if self.rolling_window_s <= 0.0:
+            raise ValueError(
+                f"rolling_window_s must be positive, got {self.rolling_window_s}"
+            )
+        if not (0.0 < self.t_low < self.t_high <= 1.0):
+            raise ValueError(
+                f"Expected 0 < t_low < t_high <= 1.0, got t_low={self.t_low}, t_high={self.t_high}"
+            )
+        if self.min_gap_ms < 0.0:
+            raise ValueError(f"min_gap_ms must be >= 0, got {self.min_gap_ms}")
+        if self.min_duration_ms < 0.0:
+            raise ValueError(
+                f"min_duration_ms must be >= 0, got {self.min_duration_ms}"
+            )
+        if self.pad_ms < 0.0:
+            raise ValueError(f"pad_ms must be >= 0, got {self.pad_ms}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class AnomalyWindow:
+    """One padded, shaped anomaly window returned by detect_spectral_holes."""
+
+    start_sample: int
+    end_sample: int
+    raw_start_sample: int
+    raw_end_sample: int
+    start_s: float
+    end_s: float
+    duration_s: float
+    peak_score: float
+    mean_score: float
+    worst_band: str
+    indicators: dict[str, float]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start_sample": int(self.start_sample),
+            "end_sample": int(self.end_sample),
+            "raw_start_sample": int(self.raw_start_sample),
+            "raw_end_sample": int(self.raw_end_sample),
+            "start_s": round(float(self.start_s), 4),
+            "end_s": round(float(self.end_s), 4),
+            "duration_s": round(float(self.duration_s), 4),
+            "peak_score": round(float(self.peak_score), 4),
+            "mean_score": round(float(self.mean_score), 4),
+            "worst_band": self.worst_band,
+            "indicators": {k: round(float(v), 4) for k, v in self.indicators.items()},
+        }
+
+
+@dataclass(frozen=True)
+class DetectionResult:
+    """Per-Instrument anomaly detection summary."""
+
+    sample_rate: int
+    sample_count: int
+    duration_s: float
+    active_frames: int
+    total_frames: int
+    coverage_pct: float
+    max_score: float
+    windows: list[AnomalyWindow]
+    config: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "sample_rate": int(self.sample_rate),
+            "sample_count": int(self.sample_count),
+            "duration_s": round(float(self.duration_s), 4),
+            "active_frames": int(self.active_frames),
+            "total_frames": int(self.total_frames),
+            "coverage_pct": round(float(self.coverage_pct), 4),
+            "max_score": round(float(self.max_score), 4),
+            "window_count": len(self.windows),
+            "windows": [w.to_dict() for w in self.windows],
+            "config": dict(self.config),
+        }
+
+
+def _normalize_instruments(instruments: Sequence[str] | None) -> list[str]:
+    if instruments is None:
+        return list(dsp.INSTRUMENTS)
+    selected: list[str] = []
+    seen: set[str] = set()
+    for raw in instruments:
+        name = raw.strip().lower()
+        if name not in dsp.INSTRUMENTS:
+            raise ValueError(
+                f"Invalid instrument {raw!r}; expected a subset of {dsp.INSTRUMENTS}"
+            )
+        if name not in seen:
+            selected.append(name)
+            seen.add(name)
+    if not selected:
+        raise ValueError(
+            f"At least one instrument must be selected from {dsp.INSTRUMENTS}"
+        )
+    return selected
+
+
+def _read_canonical_flac(path: Path) -> tuple[np.ndarray, int]:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing required canonical FLAC: {path}")
+    arr, sr = sf.read(str(path), dtype="float32", always_2d=True)
+    if int(sr) != dsp.SAMPLE_RATE:
+        raise ValueError(
+            f"{path.name} sample rate {sr} Hz != required {dsp.SAMPLE_RATE} Hz"
+        )
+    if arr.shape[1] != 2:
+        raise ValueError(f"{path.name} channel count {arr.shape[1]} != required 2")
+    return arr, int(sr)
+
+
+def load_canonical_instrument_mixes(
+    song_dir: Path | str,
+    instruments: Sequence[str] | None = None,
+) -> tuple[np.ndarray, dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """Validate and load canonical 48 kHz stereo FLAC mixes for target instruments.
+
+    Raises FileNotFoundError if any required canonical FLAC is missing and
+    ValueError for invalid instrument names, wrong sample rate/channels, or
+    mismatched sample counts.
+    """
+    root = Path(song_dir)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Song directory does not exist: {root}")
+    selected = _normalize_instruments(instruments)
+
+    full, _ = _read_canonical_flac(root / "full.flac")
+    expected_len = len(full)
+    per_instrument: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    for inst in selected:
+        iso, _ = _read_canonical_flac(root / f"{inst}.flac")
+        if len(iso) != expected_len:
+            raise ValueError(
+                f"{inst}.flac sample count {len(iso)} != full.flac sample count {expected_len}"
+            )
+        no_iso, _ = _read_canonical_flac(root / f"no_{inst}.flac")
+        if len(no_iso) != expected_len:
+            raise ValueError(
+                f"no_{inst}.flac sample count {len(no_iso)} != full.flac sample count {expected_len}"
+            )
+        per_instrument[inst] = (iso, no_iso)
+
+    return full, per_instrument
+
+
+def _stereo_stft_power(
+    arr: np.ndarray,
+    sr: int,
+    win: np.ndarray,
+    n_fft: int,
+    hop: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute stereo-averaged one-sided PSD power spectrogram (F, T)."""
+    freqs = np.empty(0, dtype=np.float64)
+    p_acc: np.ndarray | None = None
+    n_ch = arr.shape[1]
+    for ch in range(n_ch):
+        freqs, _, z = signal.stft(
+            arr[:, ch].astype(np.float32, copy=False),
+            fs=sr,
+            window=win,
+            nperseg=n_fft,
+            noverlap=n_fft - hop,
+            boundary="zeros",
+            padded=True,
+            scaling="psd",
+        )
+        p_ch = (np.abs(z).astype(np.float64)) ** 2
+        if p_acc is None:
+            p_acc = p_ch
+        else:
+            p_acc += p_ch
+    assert p_acc is not None
+    return freqs, p_acc / float(n_ch)
+
+
+def _rolling_median_1d(values: np.ndarray, win_frames: int) -> np.ndarray:
+    """Compute a 1D rolling median, falling back to global median for short inputs."""
+    n = len(values)
+    if n == 0:
+        return values.copy()
+    if n <= win_frames:
+        return np.full(n, float(np.median(values)), dtype=np.float64)
+    odd_win = max(3, int(win_frames) | 1)
+    return ndimage.median_filter(values, size=odd_win, mode="nearest")
+
+
+def _rolling_median_bins(matrix: np.ndarray, win_frames: int) -> np.ndarray:
+    """Fast local rolling median along axis 1 for (F, T) bin matrices."""
+    n_bins, n_frames = matrix.shape
+    if n_frames == 0:
+        return matrix.copy()
+    if n_frames <= win_frames:
+        return np.repeat(np.median(matrix, axis=1, keepdims=True), n_frames, axis=1)
+
+    step = max(1, win_frames // 16)
+    idx = np.arange(0, n_frames, step)
+    if idx[-1] != n_frames - 1:
+        idx = np.append(idx, n_frames - 1)
+    sub = matrix[:, idx]
+    odd_win = max(3, int(round(win_frames / float(step))) | 1)
+    sub_med = ndimage.median_filter(sub, size=(1, odd_win), mode="nearest")
+
+    full_x = np.arange(n_frames, dtype=np.float64)
+    sub_x = idx.astype(np.float64)
+    out = np.empty_like(matrix, dtype=np.float64)
+    for b in range(n_bins):
+        out[b] = np.interp(full_x, sub_x, sub_med[b])
+    return out
+
+
+def _ramp(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    """Linearly map [lo, hi] onto [0.0, 1.0] with hard clipping."""
+    return np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+
+
+def _hysteresis_segments(
+    scores: np.ndarray,
+    t_low: float,
+    t_high: float,
+) -> list[tuple[int, int]]:
+    """Convert per-frame scores into inclusive (start_frame, end_frame) raw segments."""
+    segments: list[tuple[int, int]] = []
+    in_seg = False
+    start = 0
+    for i, val in enumerate(scores):
+        if not in_seg:
+            if val >= t_high:
+                in_seg = True
+                start = i
+        elif val < t_low:
+            segments.append((start, i - 1))
+            in_seg = False
+    if in_seg:
+        segments.append((start, len(scores) - 1))
+    return segments
+
+
+def _shape_windows(
+    raw_frame_segs: list[tuple[int, int]],
+    scores: np.ndarray,
+    indicators: dict[str, np.ndarray],
+    band_scores: np.ndarray,
+    n_samples: int,
+    sr: int,
+    cfg: DetectionConfig,
+) -> list[AnomalyWindow]:
+    """Merge short gaps, drop short spikes, pad boundaries, and clamp to song bounds."""
+    if not raw_frame_segs or n_samples == 0:
+        return []
+
+    hop = cfg.hop
+    min_gap_samples = int(round(cfg.min_gap_ms * sr / 1000.0))
+    min_dur_samples = int(round(cfg.min_duration_ms * sr / 1000.0))
+    pad_samples = int(round(cfg.pad_ms * sr / 1000.0))
+
+    raw_samples = [
+        (max(0, fs * hop), min(n_samples, (fe + 1) * hop)) for fs, fe in raw_frame_segs
+    ]
+
+    # Step 1: merge consecutive raw segments separated by < min_gap_ms.
+    merged_raw: list[tuple[int, int]] = [raw_samples[0]]
+    for rs, re in raw_samples[1:]:
+        ps, pe = merged_raw[-1]
+        if rs - pe < min_gap_samples:
+            merged_raw[-1] = (ps, max(pe, re))
+        else:
+            merged_raw.append((rs, re))
+
+    # Step 2: drop isolated spikes shorter than min_duration_ms.
+    accepted_raw = [(rs, re) for rs, re in merged_raw if (re - rs) >= min_dur_samples]
+    if not accepted_raw:
+        return []
+
+    # Step 3: pad accepted windows and clamp to [0, n_samples], then merge overlaps.
+    padded_entries: list[tuple[int, int, int, int]] = []
+    for rs, re in accepted_raw:
+        ps = max(0, rs - pad_samples)
+        pe = min(n_samples, re + pad_samples)
+        if not padded_entries:
+            padded_entries.append((ps, pe, rs, re))
+        else:
+            prev_ps, prev_pe, prev_rs, prev_re = padded_entries[-1]
+            if ps <= prev_pe:
+                padded_entries[-1] = (
+                    prev_ps,
+                    max(prev_pe, pe),
+                    min(prev_rs, rs),
+                    max(prev_re, re),
+                )
+            else:
+                padded_entries.append((ps, pe, rs, re))
+
+    n_frames = len(scores)
+    band_names = [b[0] for b in SUB_BANDS]
+    windows: list[AnomalyWindow] = []
+    for ps, pe, rs, re in padded_entries:
+        f_start = max(0, min(n_frames - 1, rs // hop))
+        f_end = max(f_start + 1, min(n_frames, int(math.ceil(re / float(hop)))))
+        win_scores = scores[f_start:f_end]
+        band_means = np.mean(band_scores[:, f_start:f_end], axis=1)
+        worst_idx = int(np.argmax(band_means))
+        ind_summary = {
+            name: float(np.mean(arr[f_start:f_end]))
+            for name, arr in indicators.items()
+        }
+        windows.append(
+            AnomalyWindow(
+                start_sample=ps,
+                end_sample=pe,
+                raw_start_sample=rs,
+                raw_end_sample=re,
+                start_s=ps / float(sr),
+                end_s=pe / float(sr),
+                duration_s=(pe - ps) / float(sr),
+                peak_score=float(np.max(win_scores)),
+                mean_score=float(np.mean(win_scores)),
+                worst_band=band_names[worst_idx],
+                indicators=ind_summary,
+            )
+        )
+    return windows
+
+
+def detect_spectral_holes(
+    full: np.ndarray,
+    iso: np.ndarray,
+    no_iso: np.ndarray,
+    sr: int = dsp.SAMPLE_RATE,
+    config: DetectionConfig | None = None,
+) -> DetectionResult:
+    """Detect hollowed, ducked, or phase-canceling passages using pure STFT DSP."""
+    cfg = DetectionConfig() if config is None else config
+    if sr <= 0:
+        raise ValueError(f"Sample rate must be positive, got {sr}")
+
+    full_arr = np.asarray(full, dtype=np.float32)
+    iso_arr = np.asarray(iso, dtype=np.float32)
+    no_arr = np.asarray(no_iso, dtype=np.float32)
+    if full_arr.ndim != 2 or iso_arr.shape != full_arr.shape or no_arr.shape != full_arr.shape:
+        raise ValueError(
+            f"Expected matching 2D (samples, channels) arrays, got "
+            f"full={full_arr.shape}, iso={iso_arr.shape}, no_iso={no_arr.shape}"
+        )
+
+    n_samples = len(full_arr)
+    if n_samples == 0:
+        return DetectionResult(
+            sample_rate=sr,
+            sample_count=0,
+            duration_s=0.0,
+            active_frames=0,
+            total_frames=0,
+            coverage_pct=0.0,
+            max_score=0.0,
+            windows=[],
+            config=cfg.to_dict(),
+        )
+
+    win = np.hanning(cfg.n_fft).astype(np.float32)
+    freqs, p_full = _stereo_stft_power(full_arr, sr, win, cfg.n_fft, cfg.hop)
+    _, p_iso = _stereo_stft_power(iso_arr, sr, win, cfg.n_fft, cfg.hop)
+    _, p_no = _stereo_stft_power(no_arr, sr, win, cfg.n_fft, cfg.hop)
+
+    n_frames = p_full.shape[1]
+    df = float(sr) / float(cfg.n_fft)
+
+    # Parseval frame mean-square power from one-sided PSD.
+    if p_full.shape[0] > 2:
+        frame_ms = df * (p_full[0] + 2.0 * np.sum(p_full[1:-1], axis=0) + p_full[-1])
+    else:
+        frame_ms = df * np.sum(p_full, axis=0)
+    frame_rms_dbfs = 10.0 * np.log10(np.maximum(frame_ms, _EPS))
+    active_mask = frame_rms_dbfs > cfg.active_threshold_dbfs
+
+    win_frames = max(3, int(round(cfg.rolling_window_s * sr / cfg.hop)))
+    n_bands = len(SUB_BANDS)
+
+    e_full = np.zeros((n_bands, n_frames), dtype=np.float64)
+    e_iso = np.zeros((n_bands, n_frames), dtype=np.float64)
+    e_no = np.zeros((n_bands, n_frames), dtype=np.float64)
+    for b_idx, (_, f_lo, f_hi) in enumerate(SUB_BANDS):
+        if b_idx == n_bands - 1:
+            b_mask = (freqs >= f_lo) & (freqs <= f_hi)
+        else:
+            b_mask = (freqs >= f_lo) & (freqs < f_hi)
+        if np.any(b_mask):
+            e_full[b_idx] = np.sum(p_full[b_mask], axis=0)
+            e_iso[b_idx] = np.sum(p_iso[b_mask], axis=0)
+            e_no[b_idx] = np.sum(p_no[b_mask], axis=0)
+
+    # Legitimate solo damping: when Full ≈ Iso cleanly with low No energy and no cancellation.
+    e_full_tot = np.sum(e_full, axis=0)
+    e_iso_tot = np.sum(e_iso, axis=0)
+    e_no_tot = np.sum(e_no, axis=0)
+    iso_share = e_iso_tot / (e_full_tot + _EPS)
+    no_share = e_no_tot / (e_full_tot + _EPS)
+    excess_ratio_tot = (e_iso_tot + e_no_tot) / (e_full_tot + _EPS)
+    iso_ok = _ramp(iso_share, 0.80, 0.92)
+    no_ok = _ramp(0.12 - no_share, 0.0, 0.06)
+    phase_ok = _ramp(1.40 - excess_ratio_tot, 0.0, 0.25)
+    solo_conf = iso_ok * no_ok * phase_ok
+    non_solo_weight = 1.0 - solo_conf
+
+    band_active = (
+        10.0 * np.log10(np.maximum(df * e_full, _EPS))
+        > (cfg.active_threshold_dbfs - 15.0)
+    )
+
+    # Indicator 1: Sub-band subtraction-depth deficit vs. local rolling baseline.
+    deficit_per_band = np.zeros((n_bands, n_frames), dtype=np.float64)
+    for b_idx in range(n_bands):
+        ratio_db = 10.0 * np.log10((e_no[b_idx] + _EPS) / (e_full[b_idx] + _EPS))
+        base_db = _rolling_median_1d(ratio_db, win_frames)
+        drop_db = np.maximum(0.0, base_db - ratio_db)
+        score_b = _ramp(drop_db, 3.0, 12.0)
+        deficit_per_band[b_idx] = np.where(band_active[b_idx], score_b, 0.0)
+    deficit = np.max(deficit_per_band, axis=0) * non_solo_weight
+
+    # Indicator 2: Phase-cancellation / over-subtraction non-additivity (never solo-damped).
+    phase_per_band = np.zeros((n_bands, n_frames), dtype=np.float64)
+    for b_idx in range(n_bands):
+        excess_db = np.maximum(
+            0.0,
+            10.0
+            * np.log10(
+                (e_iso[b_idx] + e_no[b_idx] + _EPS) / (e_full[b_idx] + _EPS)
+            ),
+        )
+        score_b = _ramp(excess_db, 1.5, 6.0)
+        phase_per_band[b_idx] = np.where(band_active[b_idx], score_b, 0.0)
+    band_phase_score = np.max(phase_per_band, axis=0)
+
+    # Frequency bins covering musical range [20 Hz, 16 kHz].
+    music_mask = (freqs >= 20.0) & (freqs <= 16000.0)
+    pf_m = p_full[music_mask]
+    pi_m = p_iso[music_mask]
+    pn_m = p_no[music_mask]
+    frame_peak_bin = np.maximum(np.max(pf_m, axis=0, keepdims=True), _EPS)
+    active_bins = (pf_m > 1e-4 * frame_peak_bin) & (pf_m > 1e-10)
+    active_bin_counts = np.maximum(np.sum(active_bins, axis=0), 1)
+
+    bin_excess = active_bins & ((pi_m + pn_m) > 2.0 * pf_m)
+    bin_excess_frac = np.sum(bin_excess, axis=0) / active_bin_counts
+    bin_phase_score = _ramp(bin_excess_frac, 0.05, 0.35)
+    phase_excess = np.maximum(band_phase_score, bin_phase_score)
+
+    # Indicator 3: Mask-collapse residual ratio against local rolling median.
+    bin_ratio = (pn_m + _EPS) / (pf_m + _EPS)
+    bin_ratio_base = _rolling_median_bins(bin_ratio, win_frames)
+    collapsed_bins = active_bins & (bin_ratio < 0.25 * bin_ratio_base)
+    collapsed_frac = np.sum(collapsed_bins, axis=0) / active_bin_counts
+    mask_collapse = _ramp(collapsed_frac, 0.08, 0.45) * non_solo_weight
+
+    # Indicator 4: Spectral flatness spike & crest-factor drop in No relative to Full.
+    sfm_full = np.zeros(n_frames, dtype=np.float64)
+    sfm_no = np.zeros(n_frames, dtype=np.float64)
+    crest_full_db = np.zeros(n_frames, dtype=np.float64)
+    crest_no_db = np.zeros(n_frames, dtype=np.float64)
+
+    for t in range(n_frames):
+        if not active_mask[t]:
+            continue
+        m = active_bins[:, t]
+        if int(np.sum(m)) < 2:
+            continue
+        f_vals = np.maximum(pf_m[m, t], _EPS)
+        n_vals = np.maximum(pn_m[m, t], _EPS)
+        f_mean = float(np.mean(f_vals))
+        n_mean = float(np.mean(n_vals))
+        sfm_full[t] = float(math.exp(np.mean(np.log(f_vals)))) / (f_mean + _EPS)
+        sfm_no[t] = float(math.exp(np.mean(np.log(n_vals)))) / (n_mean + _EPS)
+        crest_full_db[t] = 10.0 * math.log10(float(np.max(f_vals)) / (f_mean + _EPS))
+        crest_no_db[t] = 10.0 * math.log10(float(np.max(n_vals)) / (n_mean + _EPS))
+
+    sfm_score = _ramp(sfm_no - sfm_full, 0.10, 0.45)
+    crest_score = _ramp(crest_full_db - crest_no_db, 2.5, 10.0)
+    flatness_crest = np.maximum(sfm_score, crest_score) * non_solo_weight
+
+    # Composite score: catches either phase cancellation OR multi-indicator spectral holes.
+    hole_score = 0.50 * deficit + 0.35 * mask_collapse + 0.15 * flatness_crest
+    composite = np.clip(np.maximum(phase_excess, hole_score), 0.0, 1.0)
+    composite = np.where(active_mask, composite, 0.0)
+
+    band_scores = np.maximum(
+        phase_per_band,
+        deficit_per_band * non_solo_weight[None, :],
+    )
+
+    raw_segs = _hysteresis_segments(composite, cfg.t_low, cfg.t_high)
+    indicators = {
+        "deficit": deficit,
+        "phase_excess": phase_excess,
+        "mask_collapse": mask_collapse,
+        "flatness_crest": flatness_crest,
+    }
+    windows = _shape_windows(raw_segs, composite, indicators, band_scores, n_samples, sr, cfg)
+
+    covered_samples = sum(w.end_sample - w.start_sample for w in windows)
+    coverage_pct = 100.0 * covered_samples / float(n_samples)
+    max_score = float(np.max(composite)) if n_frames else 0.0
+
+    return DetectionResult(
+        sample_rate=sr,
+        sample_count=n_samples,
+        duration_s=n_samples / float(sr),
+        active_frames=int(np.sum(active_mask)),
+        total_frames=n_frames,
+        coverage_pct=coverage_pct,
+        max_score=max_score,
+        windows=windows,
+        config=cfg.to_dict(),
+    )
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp_path.replace(path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def run_restoration(
+    song_dir: Path | str,
+    instruments: Sequence[str] | None = None,
+    mode: str = "detect-only",
+    report_path: Path | str | None = None,
+    detection_config: DetectionConfig | None = None,
+) -> dict[str, Any]:
+    """Run spectral-hole detection (detect-only mode) on canonical Song mixes."""
+    if mode != "detect-only":
+        raise ValueError(
+            f"Unsupported mode {mode!r}; only 'detect-only' is implemented in this revision"
+        )
+
+    root = Path(song_dir)
+    cfg = DetectionConfig() if detection_config is None else detection_config
+    full, per_instrument = load_canonical_instrument_mixes(root, instruments)
+
+    inst_reports: dict[str, Any] = {}
+    for inst, (iso, no_iso) in per_instrument.items():
+        det = detect_spectral_holes(full, iso, no_iso, sr=dsp.SAMPLE_RATE, config=cfg)
+        det_dict = det.to_dict()
+        inst_reports[inst] = {
+            "status": "detected",
+            "coverage_pct": det_dict["coverage_pct"],
+            "window_count": det_dict["window_count"],
+            "max_score": det_dict["max_score"],
+            "windows": det_dict["windows"],
+            "detection": det_dict,
+        }
+
+    report: dict[str, Any] = {
+        "song_dir": str(root),
+        "mode": mode,
+        "sample_rate": dsp.SAMPLE_RATE,
+        "sample_count": int(len(full)),
+        "duration_s": round(len(full) / float(dsp.SAMPLE_RATE), 4),
+        "instruments": list(per_instrument.keys()),
+        "results": inst_reports,
+    }
+
+    if report_path is not None:
+        _write_json_atomic(Path(report_path), report)
+
+    return report
+
+
+def _parse_instruments_arg(raw_values: list[str] | None) -> list[str] | None:
+    if not raw_values:
+        return None
+    tokens: list[str] = []
+    for item in raw_values:
+        for part in item.split(","):
+            stripped = part.strip()
+            if stripped:
+                tokens.append(stripped)
+    return tokens or None
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Maple experimental spectral-hole detector (zero-PyTorch detect-only CLI)"
+    )
+    ap.add_argument(
+        "song_dir",
+        type=Path,
+        help="Path to a Song directory containing canonical 48 kHz stereo FLAC Audio Mixes",
+    )
+    ap.add_argument(
+        "--mode",
+        choices=("detect-only",),
+        default="detect-only",
+        help="Execution mode (default: detect-only)",
+    )
+    ap.add_argument(
+        "--instruments",
+        nargs="+",
+        default=None,
+        help="Target instruments (subset of bass, guitar, vocals, drums; comma or space separated)",
+    )
+    ap.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        help="Optional path to save the deterministic JSON report atomically",
+    )
+    ap.add_argument("--n-fft", type=int, default=DetectionConfig.n_fft)
+    ap.add_argument("--hop", type=int, default=DetectionConfig.hop)
+    ap.add_argument(
+        "--active-threshold-dbfs",
+        type=float,
+        default=DetectionConfig.active_threshold_dbfs,
+    )
+    ap.add_argument(
+        "--rolling-window-s",
+        type=float,
+        default=DetectionConfig.rolling_window_s,
+    )
+    ap.add_argument("--t-high", type=float, default=DetectionConfig.t_high)
+    ap.add_argument("--t-low", type=float, default=DetectionConfig.t_low)
+    ap.add_argument("--min-gap-ms", type=float, default=DetectionConfig.min_gap_ms)
+    ap.add_argument(
+        "--min-duration-ms",
+        type=float,
+        default=DetectionConfig.min_duration_ms,
+    )
+    ap.add_argument("--pad-ms", type=float, default=DetectionConfig.pad_ms)
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    cfg = DetectionConfig(
+        n_fft=args.n_fft,
+        hop=args.hop,
+        active_threshold_dbfs=args.active_threshold_dbfs,
+        rolling_window_s=args.rolling_window_s,
+        t_high=args.t_high,
+        t_low=args.t_low,
+        min_gap_ms=args.min_gap_ms,
+        min_duration_ms=args.min_duration_ms,
+        pad_ms=args.pad_ms,
+    )
+    instruments = _parse_instruments_arg(args.instruments)
+    report = run_restoration(
+        song_dir=args.song_dir,
+        instruments=instruments,
+        mode=args.mode,
+        report_path=args.report,
+        detection_config=cfg,
+    )
+    print(json.dumps(report, indent=2, sort_keys=True), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
