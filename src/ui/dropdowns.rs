@@ -31,9 +31,10 @@ pub(super) fn position_floating_dropdown(
     align: DropdownAlign,
     scroll: Option<(&ScrolledWindow, i32, i32, i32)>,
 ) {
-    let Some(ov) = a.shell.as_ref().map(|_s| &_s.header.card_overlay) else {
+    let Some(views) = shell::current_views() else {
         return;
     };
+    let ov = &views.header.card_overlay;
     let ov_w = if ov.width() > 0 {
         ov.width()
     } else {
@@ -97,55 +98,47 @@ pub(super) fn toolbar_dropdown_widgets(
     a: &App,
     which: OverlayId,
 ) -> (Option<Button>, Option<gtk4::Box>) {
+    let views = shell::current_views();
+    let v = views.as_deref();
     match which {
         OverlayId::Metronome => (
-            a.shell.as_ref().map(|_s| _s.transport.metro.btn.clone()),
-            a.shell.as_ref().map(|_s| _s.transport.metro.drawer.clone()),
+            v.map(|s| s.transport.metro.btn.clone()),
+            v.map(|s| s.transport.metro.drawer.clone()),
         ),
         OverlayId::Tuner => (
-            a.shell.as_ref().map(|_s| _s.drawers.tuner.btn.clone()),
-            a.shell.as_ref().map(|_s| _s.drawers.tuner.drawer.clone()),
+            v.map(|s| s.tuner.btn.clone()),
+            v.map(|s| s.tuner.drawer.clone()),
         ),
         OverlayId::Sound => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.sound.vol_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.transport.sound.drawer.clone()),
+            v.map(|s| s.transport.sound.vol_btn.clone()),
+            v.map(|s| s.transport.sound.drawer.clone()),
         ),
         OverlayId::AudioMix => (
-            a.shell.as_ref().map(|_s| _s.transport.mix.btn.clone()),
-            a.shell.as_ref().map(|_s| _s.transport.mix.drawer.clone()),
+            v.map(|s| s.transport.mix.btn.clone()),
+            v.map(|s| s.transport.mix.drawer.clone()),
         ),
         OverlayId::BiasSound => (
-            a.shell.as_ref().map(|_s| _s.transport.bias.btn.clone()),
-            a.shell.as_ref().map(|_s| _s.transport.bias.drawer.clone()),
+            v.map(|s| s.transport.bias.btn.clone()),
+            v.map(|s| s.transport.bias.drawer.clone()),
         ),
         OverlayId::Edit => (
-            a.shell.as_ref().map(|_s| _s.transport.edit_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.drawers.edit.drawer.clone()),
+            v.map(|s| s.transport.edit_btn.clone()),
+            v.map(|s| s.edit.drawer.clone()),
         ),
         OverlayId::Looper => (
-            a.shell.as_ref().map(|_s| _s.transport.loop_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.drawers.looper.drawer.clone()),
+            v.map(|s| s.transport.loop_btn.clone()),
+            v.map(|s| s.looper.drawer.clone()),
         ),
         OverlayId::Practice => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.practice.rec_btn.clone())
-                .or_else(|| a.shell.as_ref().map(|_s| _s.drawers.practice.btn.clone())),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.practice.drawer.clone()),
+            v.map(|s| s.practice.rec_btn.clone())
+                .or_else(|| v.map(|s| s.practice.btn.clone())),
+            v.map(|s| s.practice.drawer.clone()),
         ),
         OverlayId::PracticeHub => (a.licks.hub_btn.clone(), a.licks.hub_drawer.clone()),
         OverlayId::Recall => (a.recall.pill_btn.clone(), a.recall.drawer.clone()),
         OverlayId::AppSettings => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.header.app_settings_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.header.app_settings_drawer.clone()),
+            v.map(|s| s.header.app_settings_btn.clone()),
+            v.map(|s| s.header.app_settings_drawer.clone()),
         ),
         OverlayId::InstrumentDetection => (
             a.inst_detect.pill_btn.clone(),
@@ -156,69 +149,51 @@ pub(super) fn toolbar_dropdown_widgets(
             a.inst_detect.cal_sheet.as_ref().map(|s| s.root.clone()),
         ),
         OverlayId::TabSettings => (
-            a.shell.as_ref().map(|_s| _s.tabs.settings_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.settings_box.clone()),
+            v.map(|s| s.tabs.settings_btn.clone()),
+            v.map(|s| s.tabs.settings_box.clone()),
         ),
         OverlayId::CompactOverflow => (
-            a.shell.as_ref().map(|_s| _s.header.overflow.btn.clone()),
-            a.shell.as_ref().map(|_s| _s.header.overflow.drawer.clone()),
+            v.map(|s| s.header.overflow.btn.clone()),
+            v.map(|s| s.header.overflow.drawer.clone()),
         ),
         OverlayId::PlaylistQueue => (
             a.routines.dock_center_btn.clone(),
             a.routines.queue_popover.clone(),
         ),
         OverlayId::RecScenePicker => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.scene_picker_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.scene_picker_box.clone()),
+            v.map(|s| s.recording.scene_picker_btn.clone()),
+            v.map(|s| s.recording.scene_picker_box.clone()),
         ),
         OverlayId::RecTabParts => (
-            a.shell.as_ref().map(|_s| _s.recording.tab_part_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.recording.tab_parts_box.clone()),
+            v.map(|s| s.recording.tab_part_btn.clone()),
+            v.map(|s| s.recording.tab_parts_box.clone()),
         ),
         OverlayId::Songs => (
-            a.shell.as_ref().map(|_s| _s.header.songs_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.drawers.songs.drawer.clone()),
+            v.map(|s| s.header.songs_btn.clone()),
+            v.map(|s| s.songs.drawer.clone()),
         ),
         OverlayId::BiasPresets => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.preset_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.presets_menu.clone()),
+            v.map(|s| s.transport.bias.preset_btn.clone()),
+            v.map(|s| s.transport.bias.presets_menu.clone()),
         ),
         OverlayId::BiasSinks => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.sink_toggle_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.sinks_menu.clone()),
+            v.map(|s| s.transport.bias.sink_toggle_btn.clone()),
+            v.map(|s| s.transport.bias.sinks_menu.clone()),
         ),
         OverlayId::TabParts => (
-            a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
+            v.map(|s| s.tabs.part_toggle_btn.clone()),
+            v.map(|s| s.tabs.parts_menu.clone()),
         ),
         OverlayId::TunerPresets => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.tuner.preset_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.tuner.presets_menu.clone()),
+            v.map(|s| s.tuner.preset_btn.clone()),
+            v.map(|s| s.tuner.presets_menu.clone()),
         ),
         OverlayId::SeparateAudioMixes | OverlayId::SessionSummary => (None, None),
     }
 }
 
 pub(super) fn floating_submenu_widgets(
-    a: &App,
+    _a: &App,
     which: OverlayId,
 ) -> (
     Option<Button>,
@@ -227,47 +202,31 @@ pub(super) fn floating_submenu_widgets(
     i32,
 ) {
     let max_h = which.spec().scroll_bounds.map(|(_, mx)| mx).unwrap_or(200);
+    let views = shell::current_views();
+    let v = views.as_deref();
     match which {
         OverlayId::BiasPresets => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.preset_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.presets_menu.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.presets_scroll.clone()),
+            v.map(|s| s.transport.bias.preset_btn.clone()),
+            v.map(|s| s.transport.bias.presets_menu.clone()),
+            v.map(|s| s.transport.bias.presets_scroll.clone()),
             max_h,
         ),
         OverlayId::BiasSinks => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.sink_toggle_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.sinks_menu.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.transport.bias.sinks_scroll.clone()),
+            v.map(|s| s.transport.bias.sink_toggle_btn.clone()),
+            v.map(|s| s.transport.bias.sinks_menu.clone()),
+            v.map(|s| s.transport.bias.sinks_scroll.clone()),
             max_h,
         ),
         OverlayId::TabParts => (
-            a.shell.as_ref().map(|_s| _s.tabs.part_toggle_btn.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.parts_menu.clone()),
-            a.shell.as_ref().map(|_s| _s.tabs.parts_scroll.clone()),
+            v.map(|s| s.tabs.part_toggle_btn.clone()),
+            v.map(|s| s.tabs.parts_menu.clone()),
+            v.map(|s| s.tabs.parts_scroll.clone()),
             max_h,
         ),
         OverlayId::TunerPresets => (
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.tuner.preset_btn.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.tuner.presets_menu.clone()),
-            a.shell
-                .as_ref()
-                .map(|_s| _s.drawers.tuner.presets_scroll.clone()),
+            v.map(|s| s.tuner.preset_btn.clone()),
+            v.map(|s| s.tuner.presets_menu.clone()),
+            v.map(|s| s.tuner.presets_scroll.clone()),
             max_h,
         ),
         _ => (None, None, None, max_h),
@@ -328,9 +287,9 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
         }
         OverlayId::TabSettings => refresh_tab_settings_btn(a),
         OverlayId::Songs => {
-            if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.songs_btn) {
+            if let Some(views) = shell::current_views() {
                 kit::set_state(
-                    btn,
+                    &views.header.songs_btn,
                     kit::UiState::Open,
                     a.dropdowns.is_open(OverlayId::Songs),
                 );
@@ -338,11 +297,9 @@ pub(super) fn refresh_toolbar_dropdown_button(a: &App, which: OverlayId) {
         }
         OverlayId::CompactOverflow => {
             let open = a.dropdowns.is_open(OverlayId::CompactOverflow);
-            if let Some(btn) = a.shell.as_ref().map(|_s| &_s.header.overflow.btn) {
-                kit::set_state(btn, kit::UiState::Active, open);
-            }
-            if let Some(ic) = a.shell.as_ref().map(|_s| &_s.header.overflow.icon) {
-                ic.set_active(open);
+            if let Some(views) = shell::current_views() {
+                kit::set_state(&views.header.overflow.btn, kit::UiState::Active, open);
+                views.header.overflow.icon.set_active(open);
             }
         }
         OverlayId::PlaylistQueue
@@ -396,8 +353,8 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
                     refresh_bias_btn(&a);
                     refresh_bias_route_widgets(&a);
                 }
-                if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
-                    cv.queue_draw();
+                if let Some(views) = shell::current_views() {
+                    views.tuner.canvas.queue_draw();
                 }
             }
             apply_overlay_visible(app, which, false);
@@ -447,7 +404,7 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
             let (host_opt, dw_opt) = {
                 let a = app.borrow();
                 (
-                    a.shell.as_ref().map(|s| s.header.sheet_host.clone()),
+                    shell::current_views().map(|s| s.header.sheet_host.clone()),
                     a.stem_dialog.clone(),
                 )
             };
@@ -528,8 +485,8 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 let mut a = app.borrow_mut();
                 let port = a.rec_input_port.clone();
                 a.tuner.open(port);
-                if let Some(cv) = a.shell.as_ref().map(|_s| &_s.drawers.tuner.canvas) {
-                    cv.queue_draw();
+                if let Some(views) = shell::current_views() {
+                    views.tuner.canvas.queue_draw();
                 }
             }
             rebuild_tuner_tuning_ui(app);
@@ -564,9 +521,9 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 let a = app.borrow();
                 refresh_compact_overflow_widgets(&a);
                 (
-                    a.shell.as_ref().map(|_s| _s.header.overflow.drawer.clone()),
-                    a.shell.as_ref().map(|_s| _s.header.overflow.stack.clone()),
-                    a.shell.as_ref().map(|_s| _s.header.overflow.btn.clone()),
+                    shell::current_views().map(|v| v.header.overflow.drawer.clone()),
+                    shell::current_views().map(|v| v.header.overflow.stack.clone()),
+                    shell::current_views().map(|v| v.header.overflow.btn.clone()),
                 )
             };
             if let Some(d) = drawer {
@@ -608,7 +565,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
                 refresh_songs_add_btn(&a);
                 reposition_songs_drawer(&a);
                 sync_songs_sheet_bounds(&a);
-                a.shell.as_ref().map(|_s| _s.drawers.songs.drawer.clone())
+                shell::current_views().map(|v| v.songs.drawer.clone())
             };
             if let Some(d) = drawer {
                 d.set_visible(true);
@@ -618,7 +575,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             let (host_opt, dw_opt) = {
                 let a = app.borrow();
                 (
-                    a.shell.as_ref().map(|_s| _s.header.sheet_host.clone()),
+                    shell::current_views().map(|v| v.header.sheet_host.clone()),
                     a.stem_dialog.clone(),
                 )
             };
@@ -693,11 +650,7 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
     }
 
     // 5. Sync scrim AFTER any host.dismiss() performed by closed modals.
-    let host_opt = app
-        .borrow()
-        .shell
-        .as_ref()
-        .map(|_s| _s.header.sheet_host.clone());
+    let host_opt = shell::current_views().map(|v| v.header.sheet_host.clone());
     if let Some(host) = host_opt {
         host.set_scrim(plan.scrim_visible, plan.scrim_dismisses);
     }
@@ -792,32 +745,24 @@ pub(super) fn execute_dropdown_plan(app: &Rc<RefCell<App>>, plan: DropdownPlan) 
 }
 
 pub(super) fn refresh_compact_overflow_widgets(a: &App) {
-    if let Some(lbl) = a.shell.as_ref().map(|_s| &_s.header.overflow.tr_lbl) {
-        lbl.set_text(&format_transpose_semitones(a.player().transpose()));
-    }
+    let Some(views) = shell::current_views() else {
+        return;
+    };
+    let ov = &views.header.overflow;
+    ov.tr_lbl
+        .set_text(&format_transpose_semitones(a.player().transpose()));
     let met_on = a.pb().metronome_enabled;
-    if let Some((btn, icon)) = a.shell.as_ref().map(|_s| &_s.header.overflow.met_toggle) {
-        kit::set_state(btn, kit::UiState::Active, met_on);
-        icon.queue_draw();
-    }
-    for (sound, btn, icon) in a
-        .shell
-        .as_ref()
-        .into_iter()
-        .flat_map(|_s| _s.header.overflow.met_sound_btns.iter())
-    {
+    kit::set_state(&ov.met_toggle.0, kit::UiState::Active, met_on);
+    ov.met_toggle.1.queue_draw();
+    for (sound, btn, icon) in &ov.met_sound_btns {
         kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
         icon.queue_draw();
     }
     let vol = a.metronome_volume.clamp(0, 100);
-    if let Some(sc) = a.shell.as_ref().map(|_s| &_s.header.overflow.met_scale)
-        && (sc.value() - vol as f64).abs() > 0.5
-    {
-        sc.set_value(vol as f64);
+    if (ov.met_scale.value() - vol as f64).abs() > 0.5 {
+        ov.met_scale.set_value(vol as f64);
     }
-    if let Some(pct) = a.shell.as_ref().map(|_s| &_s.header.overflow.met_pct) {
-        pct.set_text(&format!("{vol}%"));
-    }
+    ov.met_pct.set_text(&format!("{vol}%"));
 }
 
 pub(super) fn set_compact_overflow_open(app: &Rc<RefCell<App>>, open: bool) {
@@ -998,9 +943,10 @@ pub(super) fn position_floating_submenu(
     anchor: &Button,
     scroll: Option<(&ScrolledWindow, i32)>,
 ) {
-    let Some(ov) = a.shell.as_ref().map(|_s| &_s.header.card_overlay) else {
+    let Some(views) = shell::current_views() else {
         return;
     };
+    let ov = &views.header.card_overlay;
     let ov_w = if ov.width() > 0 {
         ov.width()
     } else {
@@ -1097,45 +1043,34 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: OverlayId) {
         return;
     };
     let spec = which.spec();
+    let views = shell::current_views();
     let scroll = match (which, spec.scroll_bounds) {
         (OverlayId::Edit, Some((min_h, max_h))) => {
             let show_set_bar = a.active_preset_set_for_timeline().is_some();
             let extra_h = edit_dropdown_extra_h(a.active_member_count(), show_set_bar);
-            a.shell
+            views
                 .as_ref()
-                .map(|_s| &_s.drawers.edit.scroll)
-                .map(|s| (s, extra_h, min_h, max_h))
+                .map(|v| (&v.edit.scroll, extra_h, min_h, max_h))
         }
         (OverlayId::Looper, Some((min_h, max_h))) => {
             if a.licks.in_lick_mode() {
                 None
             } else {
-                a.shell.as_ref().map(|_s| {
-                    (
-                        &_s.drawers.looper.scroll,
-                        LOOPER_DROPDOWN_EXTRA_H,
-                        min_h,
-                        max_h,
-                    )
-                })
+                views
+                    .as_ref()
+                    .map(|v| (&v.looper.scroll, LOOPER_DROPDOWN_EXTRA_H, min_h, max_h))
             }
         }
-        (OverlayId::Tuner, Some((min_h, max_h))) => a.shell.as_ref().map(|s| {
-            (
-                &s.drawers.tuner.tuning_scroll,
-                TUNER_DROPDOWN_EXTRA_H,
-                min_h,
-                max_h,
-            )
-        }),
+        (OverlayId::Tuner, Some((min_h, max_h))) => views
+            .as_ref()
+            .map(|v| (&v.tuner.tuning_scroll, TUNER_DROPDOWN_EXTRA_H, min_h, max_h)),
         _ => None,
     };
     if which == OverlayId::Recall {
-        let ov_w = a
-            .shell
+        let ov_w = views
             .as_ref()
-            .map(|_s| {
-                let ov = &_s.header.card_overlay;
+            .map(|v| {
+                let ov = &v.header.card_overlay;
                 if ov.width() > 0 { ov.width() } else { a.size.0 }
             })
             .unwrap_or(a.size.0);

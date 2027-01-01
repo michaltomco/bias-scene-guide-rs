@@ -213,8 +213,8 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
             a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
             a.timeline_wf.surf_cache.borrow_mut().take();
             a.timeline_wf.worker.set_prefetch(Vec::new());
-            if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
-                tl.queue_draw();
+            if let Some(views) = shell::current_views() {
+                views.transport.timeline.queue_draw();
             }
         }
         return;
@@ -235,8 +235,8 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
         {
             a.timeline_wf.worker.set_prefetch(jobs);
         }
-        if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
-            tl.queue_draw();
+        if let Some(views) = shell::current_views() {
+            views.transport.timeline.queue_draw();
         }
         return;
     }
@@ -246,8 +246,8 @@ pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
         a.timeline_wf.peaks = None;
         a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
         a.timeline_wf.surf_cache.borrow_mut().take();
-        if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
-            tl.queue_draw();
+        if let Some(views) = shell::current_views() {
+            views.transport.timeline.queue_draw();
         }
     }
     a.timeline_wf.worker.submit_priority(
@@ -269,8 +269,8 @@ pub(super) fn apply_timeline_waveform_result(a: &mut App, res: TimelineWaveformR
         a.timeline_wf.peaks = Some(res.peaks);
         a.timeline_wf.peaks_gen = a.timeline_wf.peaks_gen.wrapping_add(1);
         a.timeline_wf.surf_cache.borrow_mut().take();
-        if let Some(tl) = a.shell.as_ref().map(|_s| &_s.transport.timeline) {
-            tl.queue_draw();
+        if let Some(views) = shell::current_views() {
+            views.transport.timeline.queue_draw();
         }
     }
 }
@@ -354,11 +354,8 @@ pub(super) fn draw_timeline_waveform_overlay(
     let mx = (m.xx() * m.xx() + m.yx() * m.yx()).sqrt();
     let my = (m.xy() * m.xy() + m.yy() * m.yy()).sqrt();
     let target_scale = (ds_x * mx).max(ds_y * my);
-    let area_scale = a
-        .shell
-        .as_ref()
-        .map(|_s| _s.transport.timeline.scale_factor() as f64)
-        .unwrap_or(1.0);
+    let area_scale =
+        shell::with_views(|v| v.transport.timeline.scale_factor() as f64).unwrap_or(1.0);
     let scale = if target.type_() == SurfaceType::Recording {
         target_scale.max(area_scale)
     } else {
