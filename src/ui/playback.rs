@@ -249,14 +249,6 @@ fn run_playback_effects(app: &Rc<RefCell<App>>, deferred: DeferredUiActions) {
     }
 }
 
-pub(super) fn apply_dirty_ui(app: &Rc<RefCell<App>>, outcome: &RuntimeOutcome) {
-    let deferred = {
-        let mut a = app.borrow_mut();
-        apply_dirty_ui_borrowed(&mut a, outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
-}
-
 pub(super) fn dispatch_playback_borrowed(a: &mut App, intent: PlaybackIntent) -> RuntimeOutcome {
     a.core.playback.handle(intent)
 }

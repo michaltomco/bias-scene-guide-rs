@@ -473,13 +473,9 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         let bias_ready = a.bias_state != BiasWinState::Stopped
             && matches!(port_status, BiasPortStatus::Ready { .. });
         if !bias_ready {
-            let outcome = dispatch_playback_borrowed(
-                &mut a,
-                PlaybackIntent::StartPracticeCapture(
-                    crate::playback_coordinator::PracticeCaptureStart::BiasUnavailable,
-                ),
-            );
-            let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+            a.dispatch_playback(PlaybackIntent::StartPracticeCapture(
+                crate::playback_coordinator::PracticeCaptureStart::BiasUnavailable,
+            ));
             refresh_practice_ui(&a);
             return;
         }

@@ -1004,8 +1004,7 @@ pub(super) fn execute_activated_setup_plan(
                     .iter()
                     .map(|m| m.time)
                     .collect();
-                // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
-                let _ = a.core.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+                a.dispatch_playback(PlaybackIntent::UpdateSceneMarkers {
                     times: marker_times,
                 });
                 if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
@@ -1063,7 +1062,7 @@ pub(super) fn execute_activated_setup_plan(
     };
 
     if let Some(ref outcome) = playback_to_apply {
-        apply_dirty_ui(app, outcome);
+        apply_playback_outcome(app, outcome);
     }
     if let Some(info) = reload_song_opt {
         let activation =
@@ -1743,7 +1742,7 @@ fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActi
                 a.practice_error_msg = None;
             }
         }
-        apply_dirty_ui(app, outcome);
+        apply_playback_outcome(app, outcome);
     }
     if !is_song_switch {
         {
