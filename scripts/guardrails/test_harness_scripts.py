@@ -74,6 +74,112 @@ exit 0
         proc = run_cmd([CHECK_SCRIPT, "--print-rustc-wrapper"], env=base_env("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", PATH=str(self.empty_bin)))
         self.assertEqual(proc.stdout.strip(), "<unset>")
 
+    def test_fast_linux_linker_precedence_overrides_and_platform_scoping(self) -> None:
+        rustflags_vars = (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_RUSTFLAGS",
+        )
+        mold_bin = self.tmpdir / "mold-bin"
+        ld_lld_bin = self.tmpdir / "ld-lld-bin"
+        lld_bin = self.tmpdir / "lld-bin"
+        write_file(mold_bin / "mold", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(ld_lld_bin / "ld.lld", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(lld_bin / "lld", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+
+        # 1. Precedence: mold > ld.lld > lld > default (<unset>).
+        for label, path, expected in (
+            ("mold_preferred_over_lld", f"{mold_bin}:{ld_lld_bin}:{lld_bin}:{self.empty_bin}", "-C link-arg=-fuse-ld=mold"),
+            ("mold_only", f"{mold_bin}:{self.empty_bin}", "-C link-arg=-fuse-ld=mold"),
+            ("ld_lld_over_lld", f"{ld_lld_bin}:{lld_bin}:{self.empty_bin}", "-C link-arg=-fuse-ld=lld"),
+            ("lld_only", f"{lld_bin}:{self.empty_bin}", "-C link-arg=-fuse-ld=lld"),
+            ("default_unset", str(self.empty_bin), "<unset>"),
+        ):
+            with self.subTest(case=label):
+                proc = run_cmd(
+                    [CHECK_SCRIPT, "--print-linux-rustflags"],
+                    env=base_env(*rustflags_vars, PATH=path),
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), expected)
+
+        # 2. Explicit user overrides (non-empty and empty string) are never overwritten.
+        mold_path = f"{mold_bin}:{self.empty_bin}"
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-linux-rustflags"],
+            env=base_env(
+                *rustflags_vars,
+                CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=gold",
+                PATH=mold_path,
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "-C link-arg=-fuse-ld=gold")
+
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-linux-rustflags"],
+            env=base_env(
+                *rustflags_vars,
+                CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="",
+                PATH=mold_path,
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "")
+
+        for var in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"):
+            for value in ("-C opt-level=2", ""):
+                with self.subTest(override_var=var, value=value):
+                    proc = run_cmd(
+                        [CHECK_SCRIPT, "--print-linux-rustflags"],
+                        env=base_env(*rustflags_vars, **{var: value}, PATH=mold_path),
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(proc.stdout.strip(), "<unset>")
+
+        # 3. Non-Linux / non-x86_64 platforms never get Linux linker rustflags.
+        for ostype, hosttype in (
+            ("msys", "x86_64"),
+            ("cygwin", "x86_64"),
+            ("darwin23", "arm64"),
+            ("linux-gnu", "aarch64"),
+        ):
+            with self.subTest(ostype=ostype, hosttype=hosttype):
+                proc = run_cmd(
+                    [
+                        "bash",
+                        "-c",
+                        (
+                            f'OSTYPE={shlex.quote(ostype)}; '
+                            f'HOSTTYPE={shlex.quote(hosttype)}; '
+                            f'source {shlex.quote(str(CARGO_ENV_SCRIPT))}; '
+                            'maple_setup_cargo_env; '
+                            'maple_print_linux_rustflags'
+                        ),
+                    ],
+                    env=base_env(*rustflags_vars, PATH=mold_path),
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.strip(), "<unset>")
+
+        # 4. sccache auto-detection and per-worktree CARGO_TARGET_DIR isolation remain intact with mold.
+        combo_path = f"{self.stub_bin}:{mold_bin}:{self.empty_bin}"
+        combo_env = base_env(
+            *rustflags_vars,
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_DIR",
+            "CARGO_BUILD_TARGET_DIR",
+            PATH=combo_path,
+        )
+        self.assertEqual(run_cmd([CHECK_SCRIPT, "--print-rustc-wrapper"], env=combo_env).stdout.strip(), "sccache")
+        self.assertEqual(run_cmd([CHECK_SCRIPT, "--print-target-dir"], env=combo_env).stdout.strip(), "<unset>")
+        self.assertEqual(
+            run_cmd([CHECK_SCRIPT, "--print-linux-rustflags"], env=combo_env).stdout.strip(),
+            "-C link-arg=-fuse-ld=mold",
+        )
+
     def test_print_test_cmd_display_and_headless(self) -> None:
         proc = run_cmd([CHECK_SCRIPT, "--print-test-cmd"], env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", PATH=str(self.empty_bin)))
         self.assertEqual(proc.stdout.strip(), "cargo test --locked -q")

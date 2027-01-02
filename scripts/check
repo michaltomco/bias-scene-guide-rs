@@ -17,6 +17,11 @@ if [[ "${1:-}" == "--print-target-dir" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "--print-linux-rustflags" ]]; then
+  maple_print_linux_rustflags
+  exit 0
+fi
+
 resolve_test_cmd() {
   local mode="${1:-quiet}"
   if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
