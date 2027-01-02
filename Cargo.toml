@@ -1,9 +1,8 @@
-[package]
-name = "maple"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+members = ["crates/maple-core"]
 
-[dependencies]
+[workspace.dependencies]
+maple-core = { path = "crates/maple-core" }
 gtk4 = { version = "0.11", features = ["v4_10"] }
 pangocairo = "0.22"
 serde = { version = "1", features = ["derive"] }
@@ -12,11 +11,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
 claxon = "0.4"
 flacenc = { version = "0.5", default-features = false }
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
 cpal = "0.15"
 midir = "0.10"
 windows = { version = "0.58", features = [
@@ -40,6 +35,39 @@ windows = { version = "0.58", features = [
   "implement",
 ] }
 windows-core = "0.58"
+
+[package]
+name = "maple"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+maple-core.workspace = true
+gtk4.workspace = true
+pangocairo.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+maple-core = { workspace = true, features = ["test-support"] }
+zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+debug = false
 
 [profile.release]
 opt-level = 3

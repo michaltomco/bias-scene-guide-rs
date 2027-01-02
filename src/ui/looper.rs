@@ -20,7 +20,7 @@ pub(super) fn current_beat_grid(a: &App) -> metronome::BeatGrid {
     let beats = a.play_metro().current_beats();
     let grid = metronome::build_beat_grid_from_beats(&beats, dur);
     if grid.is_empty() {
-        let fb = metronome::build_beat_schedule(None, &[], 0, resolve_fallback_bpm(a), dur);
+        let fb = crate::tab_timing::fallback_schedule(resolve_fallback_bpm(a), dur);
         metronome::build_beat_grid_from_beats(&fb, dur)
     } else {
         grid
@@ -156,7 +156,7 @@ pub(super) fn refresh_count_in_badge(a: &App) {
             kit::set_state(
                 lbl,
                 kit::UiState::Warn,
-                st.mode == metronome::LoopCountInMode::PreRoll,
+                st.mode == crate::count_in::CountInMode::PreRoll,
             );
             if !lbl.is_visible() {
                 lbl.set_visible(true);
@@ -229,30 +229,19 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
         } else {
             (loop_start_s, None)
         };
-        let grid = current_beat_grid(&a);
-        let song_beats = a.play_metro().current_beats();
-        let plan = metronome::plan_loop_count_in_with_beats(
-            &grid,
-            &song_beats,
-            fresh_start_s,
-            a.pb().loop_silent_count_in,
-        );
-        let mode = plan.mode;
-        let start_pos = if mode == metronome::LoopCountInMode::PreRoll {
-            plan.pre_roll_start_s
-        } else {
+        let source = a.core.count_in_source();
+        let mode = a
+            .core
+            .playback
+            .execute_loop_count_in(&source, fresh_start_s, fresh_bounds);
+        if mode == crate::count_in::CountInMode::Silent {
             a.anim_active = false;
-            plan.loop_start_s
-        };
-        a.dispatch_playback(PlaybackIntent::UpdateCountInPosition {
-            pos_s: start_pos,
-            loop_range: fresh_bounds,
-        });
+        }
+        let start_pos = a.pb().position_s;
         snap_tab_clock(&mut a, Some(start_pos));
-        a.play_metro_mut().start_loop_count_in(plan);
         refresh_count_in_badge(&a);
         refresh_player_widgets(&a);
-        mode == metronome::LoopCountInMode::PreRoll
+        mode == crate::count_in::CountInMode::PreRoll
     };
     ensure_count_in_ui_timer(app);
     if is_preroll {
@@ -1157,13 +1146,7 @@ mod tests {
     #[test]
     fn test_compute_nudged_loop_preserves_coords_on_tabs_grid() {
         // Mixed-meter grid shifted by +1.0s offset (e.g. after a Sync Anchor or offset update)
-        let grid = mk_test_tabs_grid(
-            &[
-                (1, 4, 4, 1.0, 3.0),  // 4 beats @ 0.5s
-                (2, 5, 8, 3.0, 4.25), // 5 beats @ 0.25s
-            ],
-            5.0,
-        );
+        let grid = crate::tab_timing::test_timing(1.0, &[(1, 4, 4), (2, 5, 8)]).beat_grid(5.0);
         // Saved loop has stale unshifted start_s/end_s, but valid bar/beat coords for Bar 1 beat 1 – Bar 2 beat 2
         let cur = SavedLoop {
             id: "l1".to_string(),
@@ -1239,7 +1222,7 @@ mod tests {
         );
 
         // Fallback drum-onset/default grid continues to work without coords
-        let fallback_beats = metronome::build_beat_schedule(None, &[], 0, 120.0, 4.0);
+        let fallback_beats = crate::tab_timing::fallback_schedule(120.0, 4.0);
         let fallback_grid = metronome::build_beat_grid_from_beats(&fallback_beats, 4.0);
         let fb_loop = SavedLoop {
             id: "fb1".to_string(),

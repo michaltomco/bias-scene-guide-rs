@@ -62,14 +62,67 @@ USAGE
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("target root does not exist", proc.stderr)
 
+    def test_run_all_checks_does_not_serve_stale_cache_across_calls(self) -> None:
+        repo_a = self.make_repo("cache-iso-a")
+        self.assert_checks_pass(repo_a)
+
+        # Mutate an existing file in place to introduce a violation.
+        target_a = repo_a / "crates/maple-core/src/practice_groove.rs"
+        original_a = target_a.read_text(encoding="utf-8")
+        write_file(target_a, original_a + "\nuse gtk4::Widget;\n")
+        self.assert_checks_fail(repo_a, "crates/maple-core/src/practice_groove.rs", "gtk4::")
+
+        # Restore the file and confirm a fresh call in the same process sees the fix.
+        write_file(target_a, original_a)
+        self.assert_checks_pass(repo_a)
+
+        # Run against a distinct temp repo in the same process.
+        repo_b = self.make_repo("cache-iso-b")
+        self.assert_checks_pass(repo_b)
+        write_file(repo_b / "src/inner_allow.rs", "#![allow(clippy::too_many_arguments)]\n")
+        self.assert_checks_fail(repo_b, "src/inner_allow.rs", "inner Clippy allow")
+
+        # Re-check repo_a to confirm repo_b's results did not bleed over.
+        self.assert_checks_pass(repo_a)
+
     def test_doc_pointers_valid_and_dead(self) -> None:
         ok_repo = self.make_repo("doc-ok")
+        write_file(ok_repo / "scripts/check", "#!/usr/bin/env bash\nexit 0\n")
+        (ok_repo / "scripts/guardrails").mkdir(parents=True, exist_ok=True)
+        (ok_repo / "src/ui").mkdir(parents=True, exist_ok=True)
+        write_file(
+            ok_repo / "CODING_STANDARDS.md",
+            "Use `crates/maple-core/src/prefs.rs`, `scripts/guardrails/`, and `src/ui/`.\n"
+            "Ignore `src/*.rs`, `scripts/<tool>`, `crates/...`, and `src/foo bar`.\n",
+        )
+        write_file(
+            ok_repo / "docs/agents/guide.md",
+            "See `./scripts/check` and `docs/agents/guide.md#section`.\n",
+        )
         self.assert_checks_pass(ok_repo)
 
         bad_repo = self.make_repo("doc-bad")
         agents = bad_repo / "AGENTS.md"
         write_file(agents, agents.read_text(encoding="utf-8") + "\nSee `docs/ui-map.md` for layout.\n")
         self.assert_checks_fail(bad_repo, "docs/ui-map.md")
+
+        bad_code_repo = self.make_repo("doc-bad-code")
+        agents = bad_code_repo / "AGENTS.md"
+        write_file(agents, agents.read_text(encoding="utf-8") + "\nEdit `src/theme.rs`.\n")
+        write_file(
+            bad_code_repo / "CODING_STANDARDS.md",
+            "Check `src/audio_io.rs` for seams.\n",
+        )
+        write_file(
+            bad_code_repo / "docs/agents/ui-design-system.md",
+            "Tokens live in `src/toolbar_dropdowns.rs`.\n",
+        )
+        self.assert_checks_fail(
+            bad_code_repo,
+            "AGENTS.md: missing doc pointer 'src/theme.rs'",
+            "CODING_STANDARDS.md: missing doc pointer 'src/audio_io.rs'",
+            "docs/agents/ui-design-system.md: missing doc pointer 'src/toolbar_dropdowns.rs'",
+        )
 
     def test_stems_python_syntax_and_zero_torch(self) -> None:
         ok_repo = self.make_repo("stems-ok")

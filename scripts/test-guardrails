@@ -9,6 +9,10 @@ if [[ $# -eq 0 || "${1:-}" == -* ]]; then
   exec python3 -B -m unittest discover -s "$SCRIPT_DIR/guardrails" -p 'test_*.py' -v "$@"
 fi
 
+if [[ $# -eq 1 && "${1:-}" != -* && "${1:-}" != guardrails.* && "${1:-}" != *.* && ! -f "$SCRIPT_DIR/guardrails/${1}.py" ]]; then
+  exec python3 -B -m unittest discover -s "$SCRIPT_DIR/guardrails" -p 'test_*.py' -v -k "$1"
+fi
+
 targets=()
 skip_next=0
 for arg in "$@"; do

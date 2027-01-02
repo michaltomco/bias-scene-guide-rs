@@ -17,6 +17,7 @@ jobs:
             libgtk-4-dev \
             libpango1.0-dev \
             libcairo2-dev \
+            mold \
             pkg-config \
             python3-numpy \
             python3-scipy \
@@ -82,8 +83,8 @@ jobs:
           PKG_CONFIG_PATH: /ucrt64/lib/pkgconfig
         run: |
           export PATH="$(cygpath -u "$CARGO_HOME")/bin:$PATH"
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
       - name: Package Windows runtime
         shell: pwsh
         run: ./scripts/windows/build.ps1 -OutDir dist/maple-win64 -MsysRoot "${{ steps.msys2.outputs.msys2-location }}" -Subsys ucrt64

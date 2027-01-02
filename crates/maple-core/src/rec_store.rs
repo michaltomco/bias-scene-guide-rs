@@ -1,0 +1,1724 @@
+use crate::audio_codec::{decode_wav_stereo_f32, probe_wav_duration_s};
+use crate::rec_controller::{detect_entry_and_bpm, save_mono_f32_and_wav};
+use crate::song_catalog::MAX_SCENES;
+use crate::tab_timing::{DEFAULT_TEMPO, TabTimingMap, normalize_tempo};
+use crate::util::{atomic_write_json, playalong_dir_path};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TakeRecord {
+    pub id: String,
+    pub num: i32,
+    pub f32_path: String,
+    pub wav_path: String,
+    pub complete: bool,
+    pub backing_offset_s: f64,
+    pub created_at: String,
+    pub duration: f64,
+    pub peak_dbfs: f64,
+    pub act_rms_dbfs: f64,
+    pub clips: usize,
+}
+
+fn title_case_words(s: &str) -> String {
+    s.replace(['_', '-'], " ")
+        .split_whitespace()
+        .map(|w| {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(f) => f.to_ascii_uppercase().to_string() + ch.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_wav_num_and_name(stem: &str, fallback_idx: i32) -> (i32, String) {
+    let bytes = stem.as_bytes();
+    let mut digits = 0usize;
+    while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+        digits += 1;
+    }
+    if digits > 0 && digits < bytes.len() {
+        let sep = bytes[digits];
+        if (sep == b'_' || sep == b'-' || sep == b' ')
+            && let Ok(num) = stem[..digits].parse::<i32>()
+        {
+            let rest = stem[digits + 1..].trim_start_matches(['_', '-', ' ']);
+            if !rest.is_empty() {
+                return (num, title_case_words(rest));
+            }
+        }
+    }
+    (fallback_idx, title_case_words(stem))
+}
+
+fn now_hms() -> String {
+    crate::util::local_timestamp_hms()
+}
+
+fn recording_loop_end(timing: &TabTimingMap, start_s: f64, raw_end_s: f64, max_dur_s: f64) -> f64 {
+    let snapped = timing.snap_bar_end(raw_end_s);
+    let clamped = if max_dur_s > 0.0 {
+        snapped.min(max_dur_s)
+    } else {
+        snapped
+    };
+    clamped.max(start_s + 1.0)
+}
+
+// ============================================================================
+// Unified RecordingSession core
+// ============================================================================
+
+fn r3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+fn r1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn loop_key_for_num(num: i32) -> String {
+    format!("scene_{:02}", num)
+}
+
+fn clear_main_fields(entry: &mut serde_json::Map<String, Value>) {
+    entry.insert("main_take".to_string(), Value::Null);
+    entry.insert("main_f32".to_string(), Value::Null);
+    entry.insert("main_wav".to_string(), Value::Null);
+    entry.insert("main_backing_offset_s".to_string(), Value::Null);
+}
+
+fn parse_loop_num(key: &str) -> Option<i32> {
+    key.strip_prefix("scene_")
+        .and_then(|s| s.parse::<i32>().ok())
+}
+
+fn is_valid_loop_key(loop_key: &str) -> bool {
+    !loop_key.is_empty()
+        && loop_key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordingLoop {
+    pub key: String,
+    pub num: i32,
+    pub target_scene: i32,
+    pub name: String,
+    pub backing_wav: Option<PathBuf>,
+    pub song_start_s: Option<f64>,
+    pub duration_s: f64,
+    pub recording_start_s: f64,
+    pub bpm: f64,
+    pub default_recording_start_s: f64,
+    pub default_bpm: f64,
+    pub count_in_beats: usize,
+    pub persisted: bool,
+}
+
+impl RecordingLoop {
+    pub fn end_s(&self) -> Option<f64> {
+        self.song_start_s.map(|ss| ss + self.duration_s)
+    }
+
+    pub fn riff_duration_s(&self) -> f64 {
+        (self.duration_s - self.recording_start_s).max(0.5)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RecordingSeedInput {
+    pub slug: String,
+    pub duration_s: f64,
+    pub markers: Vec<crate::song_catalog::Marker>,
+    pub tab_timing: TabTimingMap,
+    pub loop_range: Option<(f64, f64)>,
+    pub max_scenes: Option<i32>,
+    pub explicit_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LoopTakesSummary {
+    pub num: i32,
+    pub target_scene: i32,
+    pub name: String,
+    pub backing_wav: String,
+    pub backing_duration: f64,
+    pub recording_start_s: f64,
+    pub bpm: f64,
+    pub takes: Vec<TakeRecord>,
+    pub skipped: bool,
+    pub main_take: Option<String>,
+    pub main_f32: Option<String>,
+    pub main_wav: Option<String>,
+    pub main_backing_offset_s: Option<f64>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupedLoopMainTake {
+    pub loop_key: String,
+    pub main_take: String,
+    pub main_f32: String,
+    pub main_wav: String,
+    pub main_backing_offset_s: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetSceneLoopGroup {
+    pub target_scene: i32,
+    pub loop_keys: Vec<String>,
+    pub main_takes: Vec<GroupedLoopMainTake>,
+    pub skipped: bool,
+}
+
+pub fn next_available_loop_num(loops: &[RecordingLoop], max_loops: i32) -> Option<i32> {
+    let limit = max_loops.clamp(1, MAX_SCENES);
+    (1..=limit).find(|n| !loops.iter().any(|l| l.num == *n))
+}
+
+pub fn loop_is_grouped(loops: &[RecordingLoop], idx: usize) -> bool {
+    let Some(target) = loops.get(idx).map(|l| l.target_scene) else {
+        return false;
+    };
+    loops.iter().filter(|l| l.target_scene == target).count() > 1
+}
+
+pub fn loop_badges(loops: &[RecordingLoop]) -> Vec<String> {
+    let mut members_by_target: BTreeMap<i32, Vec<(i32, usize)>> = BTreeMap::new();
+    for (i, l) in loops.iter().enumerate() {
+        members_by_target
+            .entry(l.target_scene)
+            .or_default()
+            .push((l.num, i));
+    }
+    let mut badges = vec![String::new(); loops.len()];
+    for (target, mut members) in members_by_target {
+        if members.len() <= 1 {
+            if let Some(&(_, i)) = members.first() {
+                badges[i] = format!("S{}", target);
+            }
+        } else {
+            members.sort_by_key(|&(num, i)| (num, i));
+            for (pos, &(_, i)) in members.iter().enumerate() {
+                let letter = (b'a' + (pos.min(25) as u8)) as char;
+                badges[i] = format!("{}{}", target, letter);
+            }
+        }
+    }
+    badges
+}
+
+fn discover_legacy_wavs(song_dir: &Path) -> BTreeMap<String, (i32, String, PathBuf)> {
+    let mut wav_by_key = BTreeMap::new();
+    if song_dir.is_dir() {
+        let mut wavs: Vec<PathBuf> = fs::read_dir(song_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("wav"))
+                        .unwrap_or(false)
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with('.'))
+                        .unwrap_or(false)
+            })
+            .collect();
+        wavs.sort();
+        for (i, wav) in wavs.into_iter().enumerate() {
+            let stem = wav.file_stem().and_then(|s| s.to_str()).unwrap_or("scene");
+            let (num, name) = parse_wav_num_and_name(stem, (i + 1) as i32);
+            let key = loop_key_for_num(num);
+            wav_by_key.insert(key, (num, name, wav));
+        }
+    }
+    wav_by_key
+}
+
+fn seed_loops_from_input(seed: &RecordingSeedInput) -> Vec<RecordingLoop> {
+    let seed_cap = seed.max_scenes.unwrap_or(MAX_SCENES).clamp(1, MAX_SCENES);
+    let mut seeded = Vec::new();
+    let mut seen_scenes = [false; (MAX_SCENES as usize) + 1];
+    for mk in &seed.markers {
+        if (1..=seed_cap).contains(&mk.scene) && !seen_scenes[mk.scene as usize] {
+            seen_scenes[mk.scene as usize] = true;
+            let t = mk.time.max(0.0);
+            let start = (t - 2.0).max(0.0);
+            let end = recording_loop_end(&seed.tab_timing, start, t + 18.0, seed.duration_s);
+            let entry = (t - start).clamp(0.0, (end - start - 0.5).max(0.0));
+            let bpm = r1(seed.tab_timing.tempo_at(t));
+            seeded.push(RecordingLoop {
+                key: loop_key_for_num(mk.scene),
+                num: mk.scene,
+                target_scene: mk.scene,
+                name: if mk.label.is_empty() {
+                    format!("Scene {}", mk.scene)
+                } else {
+                    mk.label.clone()
+                },
+                backing_wav: None,
+                song_start_s: Some(r3(start)),
+                duration_s: r3((end - start).max(2.0)),
+                recording_start_s: r3(entry),
+                bpm,
+                default_recording_start_s: r3(entry),
+                default_bpm: bpm,
+                count_in_beats: 4,
+                persisted: false,
+            });
+        }
+    }
+    seeded.sort_by_key(|l| l.num);
+
+    if seeded.is_empty() {
+        let (start, raw_end) = match seed.loop_range {
+            Some((a, b)) if b > a + 0.5 => (a.max(0.0), b),
+            _ => {
+                let d = if seed.duration_s > 0.0 {
+                    seed.duration_s.min(20.0)
+                } else {
+                    20.0
+                };
+                (0.0, d.max(2.0))
+            }
+        };
+        let end = recording_loop_end(&seed.tab_timing, start, raw_end, seed.duration_s);
+        let bpm = r1(seed.tab_timing.tempo_at(start));
+        let entry = (2.0f64).min((end - start) * 0.25);
+        seeded.push(RecordingLoop {
+            key: loop_key_for_num(1),
+            num: 1,
+            target_scene: 1,
+            name: "Scene 1".to_string(),
+            backing_wav: None,
+            song_start_s: Some(r3(start)),
+            duration_s: r3((end - start).max(2.0)),
+            recording_start_s: r3(entry),
+            bpm,
+            default_recording_start_s: r3(entry),
+            default_bpm: bpm,
+            count_in_beats: 4,
+            persisted: false,
+        });
+    }
+    seeded
+}
+
+fn read_json_object_optional(path: &Path) -> Result<Option<Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {}", path.display(), e)),
+    };
+    let val: Value =
+        serde_json::from_str(&text).map_err(|e| format!("parse {}: {}", path.display(), e))?;
+    if !val.is_object() {
+        return Err(format!("invalid {}: expected JSON object", path.display()));
+    }
+    Ok(Some(val))
+}
+
+struct RecordingSessionInner {
+    slug: String,
+    song_dir: PathBuf,
+    metro_path: PathBuf,
+    takes_root: PathBuf,
+    manifest_path: PathBuf,
+    loops: Vec<RecordingLoop>,
+    metro_data: Value,
+    manifest_data: Value,
+    manifest_dirty: bool,
+    in_flight_takes: BTreeMap<String, Vec<i32>>,
+}
+
+struct TakeReservationGuard {
+    inner: Arc<Mutex<RecordingSessionInner>>,
+    loop_key: String,
+    num: i32,
+    released: bool,
+}
+
+impl TakeReservationGuard {
+    fn release_locked(&mut self, inner: &mut RecordingSessionInner) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Some(nums) = inner.in_flight_takes.get_mut(&self.loop_key) {
+            if let Some(pos) = nums.iter().position(|&n| n == self.num) {
+                nums.swap_remove(pos);
+            }
+            if nums.is_empty() {
+                inner.in_flight_takes.remove(&self.loop_key);
+            }
+        }
+    }
+}
+
+impl Drop for TakeReservationGuard {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        let inner_arc = self.inner.clone();
+        if let Ok(mut inner) = inner_arc.lock() {
+            self.release_locked(&mut inner);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RecordingSession {
+    inner: Arc<Mutex<RecordingSessionInner>>,
+}
+
+impl RecordingSession {
+    pub fn open(seed: RecordingSeedInput) -> Result<Self, String> {
+        let song_dir = seed
+            .explicit_dir
+            .clone()
+            .unwrap_or_else(|| playalong_dir_path().join(&seed.slug));
+        let metro_path = song_dir.join("metronome.json");
+        let takes_root = song_dir.join("takes");
+        let manifest_path = takes_root.join("manifest.json");
+
+        let metro_data = read_json_object_optional(&metro_path)?.unwrap_or_else(|| json!({}));
+        let manifest_opt = read_json_object_optional(&manifest_path)?;
+        let manifest_existed = manifest_opt.is_some();
+        let mut manifest_data = manifest_opt.unwrap_or_else(|| json!({}));
+
+        if let Some(obj) = metro_data.as_object() {
+            for (k, v) in obj {
+                if k.starts_with("scene_") && !v.is_object() {
+                    return Err(format!(
+                        "invalid {}: expected JSON object for {}",
+                        metro_path.display(),
+                        k
+                    ));
+                }
+            }
+        }
+        if let Some(scenes) = manifest_data.get("scenes")
+            && !scenes.is_object()
+        {
+            return Err(format!(
+                "invalid {}: expected JSON object for scenes",
+                manifest_path.display()
+            ));
+        }
+
+        let wav_by_key = discover_legacy_wavs(&song_dir);
+        let metro_obj = metro_data.as_object().unwrap();
+
+        let mut keys: Vec<String> = metro_obj
+            .keys()
+            .filter(|k| k.starts_with("scene_"))
+            .cloned()
+            .collect();
+        for k in wav_by_key.keys() {
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        }
+        keys.sort();
+
+        let loops = if !keys.is_empty() {
+            let mut loaded = Vec::new();
+            for key in keys {
+                let num_from_key = parse_loop_num(&key).unwrap_or((loaded.len() + 1) as i32);
+                let wav_entry = wav_by_key.get(&key);
+                let mc = metro_obj.get(&key).filter(|v| v.is_object());
+                let num = wav_entry.map(|w| w.0).unwrap_or(num_from_key);
+                let name = mc
+                    .and_then(|v| v.get("name"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| wav_entry.map(|w| w.1.clone()))
+                    .unwrap_or_else(|| format!("Scene {}", num));
+                let backing_wav = wav_entry.map(|w| w.2.clone());
+                let wav_dur = backing_wav
+                    .as_ref()
+                    .and_then(|p| probe_wav_duration_s(p).ok());
+
+                let (
+                    recording_start_s,
+                    bpm,
+                    default_recording_start_s,
+                    default_bpm,
+                    count_in_beats,
+                    song_start_s,
+                    duration_s,
+                ) = if let Some(m) = mc {
+                    let e = m.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let b = m
+                        .get("bpm")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(DEFAULT_TEMPO);
+                    let de = m
+                        .get("default_entry_s")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(e);
+                    let db = m.get("default_bpm").and_then(|v| v.as_f64()).unwrap_or(b);
+                    let ci = m
+                        .get("count_in_beats")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(4) as usize;
+                    let ss = m.get("song_start_s").and_then(|v| v.as_f64());
+                    let dur = m
+                        .get("duration_s")
+                        .and_then(|v| v.as_f64())
+                        .or(wav_dur)
+                        .unwrap_or(20.0);
+                    (e, b, de, db, ci.clamp(1, 16), ss, dur.max(1.0))
+                } else {
+                    let (e, b) = backing_wav
+                        .as_ref()
+                        .and_then(|p| decode_wav_stereo_f32(p).ok())
+                        .map(|arr| detect_entry_and_bpm(&arr))
+                        .unwrap_or((2.0, DEFAULT_TEMPO));
+                    (e, b, e, b, 4, None, wav_dur.unwrap_or(20.0).max(1.0))
+                };
+
+                let target_scene = mc
+                    .and_then(|v| v.get("target_scene"))
+                    .and_then(|v| v.as_i64())
+                    .map(|n| n as i32)
+                    .filter(|&n| (1..=MAX_SCENES).contains(&n))
+                    .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
+
+                loaded.push(RecordingLoop {
+                    key,
+                    num,
+                    target_scene,
+                    name,
+                    backing_wav,
+                    song_start_s: song_start_s.map(r3),
+                    duration_s: r3(duration_s),
+                    recording_start_s: r3(recording_start_s),
+                    bpm: r1(normalize_tempo(bpm)),
+                    default_recording_start_s: r3(default_recording_start_s),
+                    default_bpm: r1(normalize_tempo(default_bpm)),
+                    count_in_beats,
+                    persisted: mc.is_some(),
+                });
+            }
+            loaded
+        } else {
+            seed_loops_from_input(&seed)
+        };
+
+        let before_sync = manifest_data.clone();
+        {
+            let obj = manifest_data.as_object_mut().unwrap();
+            obj.insert("song_dir".to_string(), json!(song_dir.to_string_lossy()));
+            if !obj.get("scenes").map(|v| v.is_object()).unwrap_or(false) {
+                obj.insert("scenes".to_string(), json!({}));
+            }
+            let sc_map = obj.get_mut("scenes").unwrap().as_object_mut().unwrap();
+            for lp in &loops {
+                Self::sync_loop_in_manifest_map(sc_map, lp);
+            }
+            Self::rebuild_groups_in_manifest(&mut manifest_data);
+        }
+        let manifest_dirty = manifest_existed && manifest_data != before_sync;
+
+        Ok(Self {
+            inner: Arc::new(Mutex::new(RecordingSessionInner {
+                slug: seed.slug,
+                song_dir,
+                metro_path,
+                takes_root,
+                manifest_path,
+                loops,
+                metro_data,
+                manifest_data,
+                manifest_dirty,
+                in_flight_takes: BTreeMap::new(),
+            })),
+        })
+    }
+
+    fn sync_loop_in_manifest_map(sc_map: &mut serde_json::Map<String, Value>, lp: &RecordingLoop) {
+        let entry = sc_map.entry(lp.key.clone()).or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        let eo = entry.as_object_mut().unwrap();
+        eo.insert("num".to_string(), json!(lp.num));
+        eo.insert(
+            "target_scene".to_string(),
+            json!(lp.target_scene.clamp(1, MAX_SCENES)),
+        );
+        eo.insert("name".to_string(), json!(lp.name));
+        if let Some(ref w) = lp.backing_wav {
+            eo.insert("backing_wav".to_string(), json!(w.to_string_lossy()));
+        } else if !eo.contains_key("backing_wav") {
+            eo.insert("backing_wav".to_string(), json!(""));
+        }
+        eo.insert("backing_duration".to_string(), json!(lp.duration_s));
+        eo.insert("entry_s".to_string(), json!(lp.recording_start_s));
+        eo.insert("bpm".to_string(), json!(lp.bpm));
+        let takes: Vec<Value> = eo
+            .get("takes")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|t| {
+                        t.get("f32")
+                            .and_then(|p| p.as_str())
+                            .map(|p| Path::new(p).is_file())
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let valid_ids: Vec<String> = takes
+            .iter()
+            .filter_map(|t| t.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+            .collect();
+        let is_skipped = takes.is_empty();
+        eo.insert("takes".to_string(), Value::Array(takes));
+        eo.insert("skipped".to_string(), json!(is_skipped));
+        let cur_main = eo.get("main_take").and_then(|v| v.as_str()).unwrap_or("");
+        if !valid_ids.iter().any(|id| id == cur_main) {
+            clear_main_fields(eo);
+        }
+    }
+
+    fn rebuild_groups_in_manifest(data: &mut Value) {
+        let mut grouped: BTreeMap<i32, TargetSceneLoopGroup> = BTreeMap::new();
+        if let Some(sc_map) = data.get("scenes").and_then(|v| v.as_object()) {
+            let mut entries: Vec<(i32, &String, &serde_json::Map<String, Value>)> = sc_map
+                .iter()
+                .filter_map(|(k, v)| {
+                    let eo = v.as_object()?;
+                    let num = eo.get("num").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                    Some((num, k, eo))
+                })
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            for (num, key, eo) in entries {
+                let target_sc = eo
+                    .get("target_scene")
+                    .and_then(|x| x.as_i64())
+                    .map(|n| n as i32)
+                    .filter(|&n| (1..=MAX_SCENES).contains(&n))
+                    .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
+                let g = grouped
+                    .entry(target_sc)
+                    .or_insert_with(|| TargetSceneLoopGroup {
+                        target_scene: target_sc,
+                        loop_keys: Vec::new(),
+                        main_takes: Vec::new(),
+                        skipped: true,
+                    });
+                g.loop_keys.push(key.clone());
+                if let Some(main_take) = eo.get("main_take").and_then(|x| x.as_str()) {
+                    let main_f32 = eo
+                        .get("main_f32")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let main_wav = eo
+                        .get("main_wav")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let offset = eo
+                        .get("main_backing_offset_s")
+                        .and_then(|x| x.as_f64())
+                        .or_else(|| eo.get("entry_s").and_then(|x| x.as_f64()))
+                        .unwrap_or(0.0);
+                    g.main_takes.push(GroupedLoopMainTake {
+                        loop_key: key.clone(),
+                        main_take: main_take.to_string(),
+                        main_f32,
+                        main_wav,
+                        main_backing_offset_s: offset,
+                    });
+                }
+            }
+        }
+        let mut out_map = serde_json::Map::new();
+        for (target_sc, mut g) in grouped {
+            g.skipped = g.main_takes.is_empty();
+            let main_takes_json: Vec<Value> = g
+                .main_takes
+                .iter()
+                .map(|mt| {
+                    json!({
+                        "slot": mt.loop_key,
+                        "main_take": mt.main_take,
+                        "main_f32": mt.main_f32,
+                        "main_wav": mt.main_wav,
+                        "main_backing_offset_s": mt.main_backing_offset_s,
+                    })
+                })
+                .collect();
+            out_map.insert(
+                target_sc.to_string(),
+                json!({
+                    "target_scene": target_sc,
+                    "slots": g.loop_keys,
+                    "main_takes": main_takes_json,
+                    "skipped": g.skipped,
+                }),
+            );
+        }
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("target_scenes".to_string(), Value::Object(out_map));
+        }
+    }
+
+    pub fn slug(&self) -> String {
+        self.inner.lock().unwrap().slug.clone()
+    }
+
+    #[allow(dead_code)]
+    pub fn song_dir(&self) -> PathBuf {
+        self.inner.lock().unwrap().song_dir.clone()
+    }
+
+    pub fn loops(&self) -> Vec<RecordingLoop> {
+        self.inner.lock().unwrap().loops.clone()
+    }
+
+    #[allow(dead_code)]
+    pub fn get_loop(&self, loop_key: &str) -> Option<RecordingLoop> {
+        self.inner
+            .lock()
+            .unwrap()
+            .loops
+            .iter()
+            .find(|l| l.key == loop_key)
+            .cloned()
+    }
+
+    pub fn loop_at(&self, idx: usize) -> Option<RecordingLoop> {
+        self.inner.lock().unwrap().loops.get(idx).cloned()
+    }
+
+    fn write_loop_to_metronome_json(raw: &mut Value, lp: &RecordingLoop) {
+        let entry = raw
+            .as_object_mut()
+            .unwrap()
+            .entry(lp.key.clone())
+            .or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        let obj = entry.as_object_mut().unwrap();
+        obj.insert("name".to_string(), json!(lp.name));
+        obj.insert(
+            "target_scene".to_string(),
+            json!(lp.target_scene.clamp(1, MAX_SCENES)),
+        );
+        obj.insert("entry_s".to_string(), json!(r3(lp.recording_start_s)));
+        obj.insert("bpm".to_string(), json!(r1(lp.bpm)));
+        obj.insert(
+            "default_entry_s".to_string(),
+            json!(r3(lp.default_recording_start_s)),
+        );
+        obj.insert("default_bpm".to_string(), json!(r1(lp.default_bpm)));
+        obj.insert("count_in_beats".to_string(), json!(lp.count_in_beats));
+        if let Some(ss) = lp.song_start_s {
+            obj.insert("song_start_s".to_string(), json!(r3(ss)));
+        }
+        obj.insert("duration_s".to_string(), json!(r3(lp.duration_s)));
+    }
+
+    fn commit_loops_locked(
+        inner: &mut RecordingSessionInner,
+        prev_loops: Vec<RecordingLoop>,
+        dirty_keys: &[String],
+    ) -> Result<(), String> {
+        let bootstrap_all = prev_loops.iter().any(|l| !l.persisted) || !inner.metro_path.exists();
+        let keys_to_write: Vec<String> = if bootstrap_all {
+            inner.loops.iter().map(|l| l.key.clone()).collect()
+        } else {
+            dirty_keys.to_vec()
+        };
+
+        let mut next_metro = inner.metro_data.clone();
+        if !next_metro.is_object() {
+            next_metro = json!({});
+        }
+        for lp in &inner.loops {
+            if keys_to_write.iter().any(|k| k == &lp.key) {
+                Self::write_loop_to_metronome_json(&mut next_metro, lp);
+            }
+        }
+
+        // Primary write first: metronome.json
+        if let Err(e) = fs::create_dir_all(&inner.song_dir)
+            .map_err(|e| format!("mkdir {}: {}", inner.song_dir.display(), e))
+            .and_then(|()| {
+                atomic_write_json(&inner.metro_path, &next_metro)
+                    .map_err(|e| format!("write {}: {}", inner.metro_path.display(), e))
+            })
+        {
+            inner.loops = prev_loops;
+            return Err(e);
+        }
+
+        // Primary committed: update in-memory metronome state, persisted flags, and manifest view
+        inner.metro_data = next_metro;
+        let written_loops: Vec<RecordingLoop> = inner
+            .loops
+            .iter_mut()
+            .filter(|lp| keys_to_write.iter().any(|k| k == &lp.key))
+            .map(|lp| {
+                lp.persisted = true;
+                lp.clone()
+            })
+            .collect();
+
+        {
+            let sc_map = inner
+                .manifest_data
+                .as_object_mut()
+                .unwrap()
+                .entry("scenes")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            for lp in &written_loops {
+                Self::sync_loop_in_manifest_map(sc_map, lp);
+            }
+            Self::rebuild_groups_in_manifest(&mut inner.manifest_data);
+        }
+
+        // Secondary mirror write: only if takes/manifest.json already exists on disk
+        if inner.manifest_path.exists() {
+            if let Err(e) = atomic_write_json(&inner.manifest_path, &inner.manifest_data)
+                .map_err(|e| format!("write {}: {}", inner.manifest_path.display(), e))
+            {
+                inner.manifest_dirty = true;
+                return Err(e);
+            }
+            inner.manifest_dirty = false;
+        }
+        Ok(())
+    }
+
+    fn mutate_loop_by_key(
+        &self,
+        loop_key: &str,
+        mutate: impl FnOnce(&mut RecordingLoop) -> bool,
+    ) -> Result<(bool, RecordingLoop), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(idx) = inner.loops.iter().position(|l| l.key == loop_key) else {
+            return Err(format!("unknown Recording Loop: {}", loop_key));
+        };
+        let prev_loops = inner.loops.clone();
+        let should_commit = mutate(&mut inner.loops[idx]);
+        if should_commit {
+            Self::commit_loops_locked(&mut inner, prev_loops, &[loop_key.to_string()])?;
+        }
+        Ok((should_commit, inner.loops[idx].clone()))
+    }
+
+    pub fn update_window(
+        &self,
+        loop_key: &str,
+        new_start_s: f64,
+        new_end_s: f64,
+        max_song_dur_s: f64,
+    ) -> Result<bool, String> {
+        if !new_start_s.is_finite() || !new_end_s.is_finite() || !max_song_dur_s.is_finite() {
+            return Err("Recording Loop window bounds must be finite".to_string());
+        }
+        let (changed, _) = self.mutate_loop_by_key(loop_key, |lp| {
+            let s = new_start_s.max(0.0);
+            let e = if max_song_dur_s > 0.0 {
+                new_end_s.min(max_song_dur_s).max(s + 1.0)
+            } else {
+                new_end_s.max(s + 1.0)
+            };
+            let d = (e - s).max(1.0);
+            let same = lp
+                .song_start_s
+                .map(|x| (x - s).abs() < 0.005)
+                .unwrap_or(false)
+                && (lp.duration_s - d).abs() < 0.005;
+            if same {
+                return false;
+            }
+            lp.song_start_s = Some(r3(s));
+            lp.duration_s = r3(d);
+            lp.recording_start_s = r3(lp.recording_start_s.clamp(0.0, (d - 0.5).max(0.0)));
+            true
+        })?;
+        Ok(changed)
+    }
+
+    pub fn set_recording_start(
+        &self,
+        loop_key: &str,
+        recording_start_s: f64,
+    ) -> Result<RecordingLoop, String> {
+        if !recording_start_s.is_finite() {
+            return Err("Recording Start must be finite".to_string());
+        }
+        let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
+            let max_entry = (lp.duration_s - 0.5).max(0.0);
+            lp.recording_start_s = r3(recording_start_s.clamp(0.0, max_entry));
+            true
+        })?;
+        Ok(lp)
+    }
+
+    pub fn set_bpm(&self, loop_key: &str, bpm: f64) -> Result<RecordingLoop, String> {
+        if !bpm.is_finite() {
+            return Err("BPM must be finite".to_string());
+        }
+        let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
+            lp.bpm = r1(normalize_tempo(bpm));
+            true
+        })?;
+        Ok(lp)
+    }
+
+    pub fn reset_defaults(&self, loop_key: &str) -> Result<RecordingLoop, String> {
+        let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
+            lp.recording_start_s = r3(lp
+                .default_recording_start_s
+                .clamp(0.0, (lp.duration_s - 0.5).max(0.0)));
+            lp.bpm = r1(lp.default_bpm);
+            true
+        })?;
+        Ok(lp)
+    }
+
+    pub fn add_loop(
+        &self,
+        start_s: f64,
+        song_dur_s: f64,
+        tab_timing: &TabTimingMap,
+    ) -> Result<RecordingLoop, String> {
+        if !start_s.is_finite() || !song_dur_s.is_finite() {
+            return Err("Recording Loop bounds must be finite".to_string());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.loops.len() >= (MAX_SCENES as usize) {
+            return Err("maximum of 16 Recording Loops reached".to_string());
+        }
+        let Some(next_num) = next_available_loop_num(&inner.loops, MAX_SCENES) else {
+            return Err("maximum of 16 Recording Loops reached".to_string());
+        };
+        let start = start_s.max(0.0);
+        let dur = if song_dur_s > 0.0 {
+            song_dur_s
+        } else {
+            start + 20.0
+        };
+        let end = recording_loop_end(tab_timing, start, start + 20.0, dur);
+        let bpm = r1(tab_timing.tempo_at(start));
+        let entry = r3((2.0f64).min((end - start) * 0.25));
+        let key = loop_key_for_num(next_num);
+        let new_loop = RecordingLoop {
+            key: key.clone(),
+            num: next_num,
+            target_scene: next_num,
+            name: format!("Scene {}", next_num),
+            backing_wav: None,
+            song_start_s: Some(r3(start)),
+            duration_s: r3((end - start).max(2.0)),
+            recording_start_s: entry,
+            bpm,
+            default_recording_start_s: entry,
+            default_bpm: bpm,
+            count_in_beats: 4,
+            persisted: false,
+        };
+        let prev_loops = inner.loops.clone();
+        inner.loops.push(new_loop);
+        inner.loops.sort_by_key(|l| l.num);
+        Self::commit_loops_locked(&mut inner, prev_loops, std::slice::from_ref(&key))?;
+        Ok(inner
+            .loops
+            .iter()
+            .find(|l| l.key == key)
+            .cloned()
+            .expect("added loop must exist"))
+    }
+
+    pub fn group_loops(&self, dragged_idx: usize, target_idx: usize) -> Result<bool, String> {
+        let mut inner = self.inner.lock().unwrap();
+        if dragged_idx >= inner.loops.len()
+            || target_idx >= inner.loops.len()
+            || dragged_idx == target_idx
+        {
+            return Ok(false);
+        }
+        let new_target = inner.loops[target_idx].target_scene.clamp(1, MAX_SCENES);
+        if inner.loops[dragged_idx].target_scene == new_target {
+            return Ok(false);
+        }
+        let prev_loops = inner.loops.clone();
+        inner.loops[dragged_idx].target_scene = new_target;
+        let key = inner.loops[dragged_idx].key.clone();
+        Self::commit_loops_locked(&mut inner, prev_loops, &[key])?;
+        Ok(true)
+    }
+
+    pub fn ungroup_loop(&self, idx: usize, max_scenes: i32) -> Result<bool, String> {
+        let mut inner = self.inner.lock().unwrap();
+        if idx >= inner.loops.len() || !loop_is_grouped(&inner.loops, idx) {
+            return Ok(false);
+        }
+        let cap = max_scenes.clamp(1, MAX_SCENES);
+        let used_by_others = |sc: i32| {
+            inner
+                .loops
+                .iter()
+                .enumerate()
+                .any(|(i, l)| i != idx && l.target_scene == sc)
+        };
+        let pref = inner.loops[idx].num;
+        let new_target = if (1..=cap).contains(&pref) && !used_by_others(pref) {
+            pref
+        } else if let Some(free_in_cap) = (1..=cap).find(|&sc| !used_by_others(sc)) {
+            free_in_cap
+        } else if let Some(free_any) = (1..=MAX_SCENES).find(|&sc| !used_by_others(sc)) {
+            free_any
+        } else {
+            return Ok(false);
+        };
+        let prev_loops = inner.loops.clone();
+        inner.loops[idx].target_scene = new_target;
+        let key = inner.loops[idx].key.clone();
+        Self::commit_loops_locked(&mut inner, prev_loops, &[key])?;
+        Ok(true)
+    }
+
+    pub fn ensure_persisted(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let needs_metro = inner.loops.iter().any(|l| !l.persisted) || !inner.metro_path.exists();
+        if needs_metro {
+            let prev_loops = inner.loops.clone();
+            let all_keys: Vec<String> = inner.loops.iter().map(|l| l.key.clone()).collect();
+            Self::commit_loops_locked(&mut inner, prev_loops, &all_keys)?;
+            return Ok(());
+        }
+        if inner.manifest_dirty && inner.manifest_path.exists() {
+            atomic_write_json(&inner.manifest_path, &inner.manifest_data)
+                .map_err(|e| format!("write {}: {}", inner.manifest_path.display(), e))?;
+            inner.manifest_dirty = false;
+        }
+        Ok(())
+    }
+
+    fn save_manifest_locked(inner: &mut RecordingSessionInner) -> Result<(), String> {
+        fs::create_dir_all(&inner.takes_root)
+            .map_err(|e| format!("mkdir {}: {}", inner.takes_root.display(), e))?;
+        atomic_write_json(&inner.manifest_path, &inner.manifest_data)
+            .map_err(|e| format!("write {}: {}", inner.manifest_path.display(), e))?;
+        inner.manifest_dirty = false;
+        Ok(())
+    }
+
+    fn refresh_entry_skipped_and_groups(data: &mut Value, loop_key: &str) {
+        if let Some(eo) = data
+            .get_mut("scenes")
+            .and_then(|s| s.get_mut(loop_key))
+            .and_then(|v| v.as_object_mut())
+        {
+            let empty = eo
+                .get("takes")
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            eo.insert("skipped".to_string(), json!(empty));
+        }
+        Self::rebuild_groups_in_manifest(data);
+    }
+
+    fn remove_file_logged(path: &Path) {
+        if let Err(e) = fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Failed to remove {}: {}", path.display(), e);
+        }
+    }
+
+    fn stage_file_copy_to(src: &Path, tmp: &Path) -> Result<PathBuf, String> {
+        if let Err(e) = fs::copy(src, tmp) {
+            Self::remove_file_logged(tmp);
+            return Err(format!(
+                "copy {} -> {}: {}",
+                src.display(),
+                tmp.display(),
+                e
+            ));
+        }
+        Ok(tmp.to_path_buf())
+    }
+
+    fn stage_file_copy(src: &Path, dst: &Path) -> Result<PathBuf, String> {
+        let tmp = dst.with_file_name(format!(
+            "{}.tmp",
+            dst.file_name().unwrap().to_string_lossy()
+        ));
+        Self::stage_file_copy_to(src, &tmp)
+    }
+
+    #[allow(dead_code)]
+    pub fn target_scene_groups(&self) -> BTreeMap<i32, TargetSceneLoopGroup> {
+        let inner = self.inner.lock().unwrap();
+        let mut out = BTreeMap::new();
+        let Some(ts_map) = inner
+            .manifest_data
+            .get("target_scenes")
+            .and_then(|v| v.as_object())
+        else {
+            return out;
+        };
+        for (k, v) in ts_map {
+            let Some(go) = v.as_object() else {
+                continue;
+            };
+            let target_scene = go
+                .get("target_scene")
+                .and_then(|x| x.as_i64())
+                .map(|n| n as i32)
+                .or_else(|| k.parse::<i32>().ok())
+                .unwrap_or(0);
+            let loop_keys = go
+                .get("slots")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| s.as_str().map(|x| x.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let main_takes = go
+                .get("main_takes")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|mt| {
+                            let o = mt.as_object()?;
+                            Some(GroupedLoopMainTake {
+                                loop_key: o.get("slot")?.as_str()?.to_string(),
+                                main_take: o.get("main_take")?.as_str()?.to_string(),
+                                main_f32: o
+                                    .get("main_f32")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                main_wav: o
+                                    .get("main_wav")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                main_backing_offset_s: o
+                                    .get("main_backing_offset_s")
+                                    .and_then(|x| x.as_f64())
+                                    .unwrap_or(0.0),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let skipped = go.get("skipped").and_then(|x| x.as_bool()).unwrap_or(true);
+            out.insert(
+                target_scene,
+                TargetSceneLoopGroup {
+                    target_scene,
+                    loop_keys,
+                    main_takes,
+                    skipped,
+                },
+            );
+        }
+        out
+    }
+
+    pub fn loop_takes(&self, loop_key: &str) -> LoopTakesSummary {
+        let inner = self.inner.lock().unwrap();
+        let Some(eo) = inner
+            .manifest_data
+            .get("scenes")
+            .and_then(|s| s.get(loop_key))
+            .and_then(|v| v.as_object())
+        else {
+            return LoopTakesSummary::default();
+        };
+        let takes: Vec<TakeRecord> = eo
+            .get("takes")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| {
+                        let o = t.as_object()?;
+                        Some(TakeRecord {
+                            id: o.get("id")?.as_str()?.to_string(),
+                            num: o.get("num").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                            f32_path: o
+                                .get("f32")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            wav_path: o
+                                .get("wav")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            complete: o.get("complete").and_then(|v| v.as_bool()).unwrap_or(true),
+                            backing_offset_s: o
+                                .get("backing_offset_s")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0),
+                            created_at: o
+                                .get("created_at")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            duration: o.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                            peak_dbfs: o.get("peak_dbfs").and_then(|v| v.as_f64()).unwrap_or(-99.0),
+                            act_rms_dbfs: o
+                                .get("act_rms_dbfs")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(-99.0),
+                            clips: o.get("clips").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let num = eo.get("num").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let target_scene = eo
+            .get("target_scene")
+            .and_then(|v| v.as_i64())
+            .map(|n| n as i32)
+            .filter(|&n| (1..=MAX_SCENES).contains(&n))
+            .unwrap_or_else(|| num.clamp(1, MAX_SCENES));
+        let skipped = eo
+            .get("skipped")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(takes.is_empty());
+        LoopTakesSummary {
+            num,
+            target_scene,
+            name: eo
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            backing_wav: eo
+                .get("backing_wav")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            backing_duration: eo
+                .get("backing_duration")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            recording_start_s: eo.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            bpm: eo
+                .get("bpm")
+                .and_then(|v| v.as_f64())
+                .map(normalize_tempo)
+                .unwrap_or(DEFAULT_TEMPO),
+            takes,
+            skipped,
+            main_take: eo
+                .get("main_take")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            main_f32: eo
+                .get("main_f32")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            main_wav: eo
+                .get("main_wav")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            main_backing_offset_s: eo.get("main_backing_offset_s").and_then(|v| v.as_f64()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)] // atomic commit helper taking staged paths and rollback snapshot
+    fn commit_main_staged_locked(
+        inner: &mut RecordingSessionInner,
+        loop_key: &str,
+        take_id: &str,
+        main_f32: &Path,
+        main_wav: &Path,
+        tmp_f32: &Path,
+        tmp_wav: Option<&Path>,
+        offset: Option<f64>,
+        prev_manifest: Value,
+    ) -> Result<(), String> {
+        {
+            let eo = inner
+                .manifest_data
+                .as_object_mut()
+                .unwrap()
+                .entry("scenes")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap()
+                .entry(loop_key.to_string())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            let entry_fb = eo.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            eo.insert("main_take".to_string(), json!(take_id));
+            eo.insert("main_f32".to_string(), json!(main_f32.to_string_lossy()));
+            eo.insert("main_wav".to_string(), json!(main_wav.to_string_lossy()));
+            eo.insert(
+                "main_backing_offset_s".to_string(),
+                json!(offset.unwrap_or(entry_fb)),
+            );
+            Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
+        }
+        if let Err(e) = Self::save_manifest_locked(inner) {
+            inner.manifest_data = prev_manifest;
+            Self::remove_file_logged(tmp_f32);
+            if let Some(tw) = tmp_wav {
+                Self::remove_file_logged(tw);
+            }
+            return Err(e);
+        }
+        let mut rename_err: Option<String> = None;
+        if let Err(e) = crate::util::atomic_replace_file(tmp_f32, main_f32) {
+            Self::remove_file_logged(tmp_f32);
+            if let Some(tw) = tmp_wav {
+                Self::remove_file_logged(tw);
+            }
+            rename_err = Some(format!("rename {}: {}", main_f32.display(), e));
+        } else if let Some(tw) = tmp_wav
+            && let Err(e) = crate::util::atomic_replace_file(tw, main_wav)
+        {
+            Self::remove_file_logged(tw);
+            rename_err = Some(format!("rename {}: {}", main_wav.display(), e));
+        }
+        if let Some(e) = rename_err {
+            inner.manifest_data = prev_manifest;
+            if let Err(rb_err) = Self::save_manifest_locked(inner) {
+                eprintln!(
+                    "Failed to roll back manifest after main rename failure: {}",
+                    rb_err
+                );
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn add_take(
+        &self,
+        loop_key: &str,
+        mono: &[f32],
+        backing_offset_s: f64,
+    ) -> Result<TakeRecord, String> {
+        if !is_valid_loop_key(loop_key) {
+            return Err(format!("invalid Recording Loop key: {}", loop_key));
+        }
+
+        // Lock #1: validate loop_key, reserve next take number, compute paths (no disk I/O).
+        let (
+            next_num,
+            take_id,
+            scene_dir,
+            f32_path,
+            wav_path,
+            main_f32,
+            main_wav,
+            tmp_f32,
+            tmp_wav,
+        ) = {
+            let mut inner = self.inner.lock().unwrap();
+            if !inner.loops.iter().any(|l| l.key == loop_key) {
+                return Err(format!("unknown Recording Loop: {}", loop_key));
+            }
+            let mut max_n = 0i32;
+            if let Some(arr) = inner
+                .manifest_data
+                .get("scenes")
+                .and_then(|s| s.get(loop_key))
+                .and_then(|v| v.get("takes"))
+                .and_then(|v| v.as_array())
+            {
+                for t in arr {
+                    if let Some(id) = t.get("id").and_then(|v| v.as_str())
+                        && let Some(n) =
+                            id.strip_prefix("take_").and_then(|s| s.parse::<i32>().ok())
+                    {
+                        max_n = max_n.max(n);
+                    }
+                }
+            }
+            if let Some(in_flight) = inner.in_flight_takes.get(loop_key) {
+                for &n in in_flight {
+                    max_n = max_n.max(n);
+                }
+            }
+            let next_num = max_n + 1;
+            inner
+                .in_flight_takes
+                .entry(loop_key.to_string())
+                .or_default()
+                .push(next_num);
+            let take_id = format!("take_{:03}", next_num);
+            let scene_dir = inner.takes_root.join(loop_key);
+            let f32_path = scene_dir.join(format!("{}.f32", take_id));
+            let wav_path = scene_dir.join(format!("{}.wav", take_id));
+            let main_f32 = scene_dir.join("main.f32");
+            let main_wav = scene_dir.join("main.wav");
+            let tmp_f32 = scene_dir.join(format!("main.{}.f32.tmp", take_id));
+            let tmp_wav = scene_dir.join(format!("main.{}.wav.tmp", take_id));
+            (
+                next_num, take_id, scene_dir, f32_path, wav_path, main_f32, main_wav, tmp_f32,
+                tmp_wav,
+            )
+        };
+        let mut reservation = TakeReservationGuard {
+            inner: self.inner.clone(),
+            loop_key: loop_key.to_string(),
+            num: next_num,
+            released: false,
+        };
+
+        // Unlocked disk I/O so UI readers never block on audio writes / staging copies.
+        fs::create_dir_all(&scene_dir)
+            .map_err(|e| format!("mkdir {}: {}", scene_dir.display(), e))?;
+        let stats = match save_mono_f32_and_wav(&f32_path, &wav_path, mono) {
+            Ok(s) => s,
+            Err(e) => {
+                Self::remove_file_logged(&f32_path);
+                Self::remove_file_logged(&wav_path);
+                return Err(e);
+            }
+        };
+        if let Err(e) = Self::stage_file_copy_to(&f32_path, &tmp_f32) {
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(e);
+        }
+        if let Err(e) = Self::stage_file_copy_to(&wav_path, &tmp_wav) {
+            Self::remove_file_logged(&tmp_f32);
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(e);
+        }
+        let offset_r3 = r3(backing_offset_s);
+        let created_at = now_hms();
+
+        let rec = TakeRecord {
+            id: take_id.clone(),
+            num: next_num,
+            f32_path: f32_path.to_string_lossy().to_string(),
+            wav_path: wav_path.to_string_lossy().to_string(),
+            complete: true,
+            backing_offset_s: offset_r3,
+            created_at: created_at.clone(),
+            duration: stats.duration,
+            peak_dbfs: stats.peak_dbfs,
+            act_rms_dbfs: stats.act_rms_dbfs,
+            clips: stats.clips,
+        };
+
+        let val = json!({
+            "id": rec.id,
+            "num": rec.num,
+            "f32": rec.f32_path,
+            "wav": rec.wav_path,
+            "complete": rec.complete,
+            "backing_offset_s": rec.backing_offset_s,
+            "created_at": rec.created_at,
+            "duration": rec.duration,
+            "peak_dbfs": rec.peak_dbfs,
+            "act_rms_dbfs": rec.act_rms_dbfs,
+            "clips": rec.clips,
+        });
+
+        // Lock #2: validate loop still exists, commit manifest + main rename atomically.
+        let mut inner = self.inner.lock().unwrap();
+        if !inner.loops.iter().any(|l| l.key == loop_key) {
+            reservation.release_locked(&mut inner);
+            drop(inner);
+            Self::remove_file_logged(&tmp_f32);
+            Self::remove_file_logged(&tmp_wav);
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(format!("unknown Recording Loop: {}", loop_key));
+        }
+        let prev_manifest = inner.manifest_data.clone();
+        {
+            let sc_map = inner
+                .manifest_data
+                .as_object_mut()
+                .unwrap()
+                .entry("scenes")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            let entry = sc_map
+                .entry(loop_key.to_string())
+                .or_insert_with(|| json!({}));
+            let takes = entry
+                .as_object_mut()
+                .unwrap()
+                .entry("takes")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap();
+            takes.push(val);
+        }
+        let commit_res = Self::commit_main_staged_locked(
+            &mut inner,
+            loop_key,
+            &take_id,
+            &main_f32,
+            &main_wav,
+            &tmp_f32,
+            Some(&tmp_wav),
+            Some(offset_r3),
+            prev_manifest,
+        );
+        reservation.release_locked(&mut inner);
+        drop(inner);
+        if let Err(e) = commit_res {
+            Self::remove_file_logged(&f32_path);
+            Self::remove_file_logged(&wav_path);
+            return Err(e);
+        }
+        Ok(rec)
+    }
+
+    fn set_main_locked(
+        inner: &mut RecordingSessionInner,
+        loop_key: &str,
+        take_id: &str,
+    ) -> Result<(), String> {
+        let (f32_src, wav_src, offset) = {
+            let Some(arr) = inner
+                .manifest_data
+                .get("scenes")
+                .and_then(|s| s.get(loop_key))
+                .and_then(|v| v.get("takes"))
+                .and_then(|v| v.as_array())
+            else {
+                return Err(format!("unknown Recording Loop: {}", loop_key));
+            };
+            let Some(m) = arr
+                .iter()
+                .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(take_id))
+            else {
+                return Err(format!("take {} not found in {}", take_id, loop_key));
+            };
+            (
+                m.get("f32")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                m.get("wav")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                m.get("backing_offset_s").and_then(|v| v.as_f64()),
+            )
+        };
+        if f32_src.is_empty() || !Path::new(&f32_src).is_file() {
+            return Err(format!("Take file missing: {}", f32_src));
+        }
+        let scene_dir = inner.takes_root.join(loop_key);
+        fs::create_dir_all(&scene_dir)
+            .map_err(|e| format!("mkdir {}: {}", scene_dir.display(), e))?;
+        let main_f32 = scene_dir.join("main.f32");
+        let main_wav = scene_dir.join("main.wav");
+        let tmp_f32 = Self::stage_file_copy(Path::new(&f32_src), &main_f32)?;
+        let tmp_wav = if !wav_src.is_empty() && Path::new(&wav_src).is_file() {
+            match Self::stage_file_copy(Path::new(&wav_src), &main_wav) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    Self::remove_file_logged(&tmp_f32);
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
+        let prev_manifest = inner.manifest_data.clone();
+        Self::commit_main_staged_locked(
+            inner,
+            loop_key,
+            take_id,
+            &main_f32,
+            &main_wav,
+            &tmp_f32,
+            tmp_wav.as_deref(),
+            offset,
+            prev_manifest,
+        )
+    }
+
+    pub fn set_main_take(&self, loop_key: &str, take_id: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::set_main_locked(&mut inner, loop_key, take_id)
+    }
+
+    pub fn delete_take(&self, loop_key: &str, take_id: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let prev_manifest = inner.manifest_data.clone();
+        let (f32_p, wav_p, was_main, fallback_id, found) = {
+            let Some(eo) = inner
+                .manifest_data
+                .as_object_mut()
+                .unwrap()
+                .get_mut("scenes")
+                .and_then(|s| s.get_mut(loop_key))
+                .and_then(|v| v.as_object_mut())
+            else {
+                return Ok(());
+            };
+            let mut f32_p = String::new();
+            let mut wav_p = String::new();
+            let mut found = false;
+            let mut remaining = Vec::new();
+            if let Some(arr) = eo.get("takes").and_then(|v| v.as_array()) {
+                for t in arr {
+                    if t.get("id").and_then(|v| v.as_str()) == Some(take_id) {
+                        found = true;
+                        f32_p = t
+                            .get("f32")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        wav_p = t
+                            .get("wav")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                    } else {
+                        remaining.push(t.clone());
+                    }
+                }
+            }
+            let was_main = eo.get("main_take").and_then(|v| v.as_str()) == Some(take_id);
+            let fb = remaining
+                .last()
+                .and_then(|t| t.get("id").and_then(|v| v.as_str()))
+                .map(|s| s.to_string());
+            eo.insert("takes".to_string(), Value::Array(remaining));
+            (f32_p, wav_p, was_main, fb, found)
+        };
+        if !found {
+            inner.manifest_data = prev_manifest;
+            return Ok(());
+        }
+
+        if was_main {
+            if let Some(fb_id) = fallback_id {
+                if let Err(e) = Self::set_main_locked(&mut inner, loop_key, &fb_id) {
+                    inner.manifest_data = prev_manifest;
+                    return Err(e);
+                }
+            } else {
+                if let Some(eo) = inner
+                    .manifest_data
+                    .as_object_mut()
+                    .unwrap()
+                    .get_mut("scenes")
+                    .and_then(|s| s.get_mut(loop_key))
+                    .and_then(|v| v.as_object_mut())
+                {
+                    clear_main_fields(eo);
+                }
+                Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
+                if let Err(e) = Self::save_manifest_locked(&mut inner) {
+                    inner.manifest_data = prev_manifest;
+                    return Err(e);
+                }
+                let scene_dir = inner.takes_root.join(loop_key);
+                Self::remove_file_logged(&scene_dir.join("main.f32"));
+                Self::remove_file_logged(&scene_dir.join("main.wav"));
+            }
+        } else {
+            Self::refresh_entry_skipped_and_groups(&mut inner.manifest_data, loop_key);
+            if let Err(e) = Self::save_manifest_locked(&mut inner) {
+                inner.manifest_data = prev_manifest;
+                return Err(e);
+            }
+        }
+
+        if !f32_p.is_empty() {
+            Self::remove_file_logged(Path::new(&f32_p));
+        }
+        if !wav_p.is_empty() {
+            Self::remove_file_logged(Path::new(&wav_p));
+        }
+        Ok(())
+    }
+
+    pub fn fallback_bpm(&self) -> Option<f64> {
+        let inner = self.inner.lock().unwrap();
+        inner.loops.iter().min_by_key(|l| l.num).map(|l| l.bpm)
+    }
+}
+
+/// Play-mode fallback BPM lookup.
+/// Returns the lowest-numbered valid loop's BPM from `session` only when its
+/// Song slug matches `slug`; otherwise reads the lowest-numbered valid loop
+/// from `<song_dir>/metronome.json`.
+#[cfg(test)]
+pub fn resolve_fallback_bpm(
+    session: Option<&RecordingSession>,
+    slug: &str,
+    song_dir: &Path,
+) -> Option<f64> {
+    if let Some(sess) = session
+        && sess.slug() == slug
+    {
+        return sess.fallback_bpm();
+    }
+    let metro_path = song_dir.join("metronome.json");
+    let val = match read_json_object_optional(&metro_path) {
+        Ok(Some(v)) => v,
+        Ok(None) => return None,
+        Err(e) => {
+            eprintln!("Ignoring invalid metronome.json for fallback BPM: {}", e);
+            return None;
+        }
+    };
+    let obj = val.as_object()?;
+    let mut entries: Vec<(i32, &str, &Value)> = obj
+        .iter()
+        .filter_map(|(k, v)| Some((parse_loop_num(k)?, k.as_str(), v)))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    for (_, _, v) in entries {
+        if let Some(bpm) = v.get("bpm").and_then(|x| x.as_f64())
+            && normalize_tempo(bpm) == bpm
+        {
+            return Some(bpm);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "rec_store_tests.rs"]
+mod tests;

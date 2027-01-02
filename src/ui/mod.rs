@@ -29,7 +29,7 @@ mod tuner_view;
 
 use build_player::*;
 use channel::{MainThreadChannel, MainThreadDrain};
-#[allow(unused_imports)] // Loaded via theme::build_app_css in run.rs.
+#[allow(unused_imports)] // Loaded via ui::css::build_app_css in run.rs.
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;
@@ -852,10 +852,6 @@ impl App {
         &self.core.playback.engines().metronome
     }
 
-    pub(super) fn play_metro_mut(&mut self) -> &mut PlayMetronome {
-        &mut self.core.playback.engines_mut().metronome
-    }
-
     pub(super) fn practice_engine(&self) -> Option<&crate::practice_rec::PracticeRecEngine> {
         self.core.playback.engines().practice.as_ref()
     }
@@ -1466,7 +1462,7 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
         a.display_pos()
     };
     let in_preroll =
-        a.play_metro().active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+        a.play_metro().active_count_in_mode() == Some(crate::count_in::CountInMode::PreRoll);
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
@@ -1522,8 +1518,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 snap.extrapolated_pos(),
                 base_speed,
             );
-            let in_preroll =
-                a.play_metro().active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+            let in_preroll = a.play_metro().active_count_in_mode()
+                == Some(crate::count_in::CountInMode::PreRoll);
             let dur = if snap.duration > 0.0 {
                 snap.duration
             } else if a.pb().duration_s > 0.0 {
@@ -2162,55 +2158,6 @@ pub(super) fn build_shell(
 }
 
 #[cfg(test)]
-fn mk_test_tabs_grid(bar_defs: &[(i32, i32, i32, f64, f64)], dur: f64) -> metronome::BeatGrid {
-    use crate::gp_parser::{PlaybackSlot, TabScore};
-    let mut measures = Vec::new();
-    let mut slots = Vec::new();
-    for (idx, &(bar_number, num, den, s, e)) in bar_defs.iter().enumerate() {
-        measures.push(crate::gp_parser::TabMeasure {
-            index: idx,
-            bar_number,
-            time_num: num,
-            time_den: den,
-            tempo_bpm: 120.0,
-            tempo_changes: vec![],
-            repeat_start: false,
-            repeat_end: 0,
-            alt_endings: vec![],
-            section: String::new(),
-            beats: vec![],
-        });
-        slots.push(PlaybackSlot {
-            slot_idx: idx,
-            measure_idx: idx,
-            bar_number,
-            pass_num: 1,
-            beat_quarters: num as f64 * (4.0 / den as f64),
-            nominal_duration: e - s,
-            start_time: s,
-            end_time: e,
-        });
-    }
-    let score = TabScore {
-        title: "Mixed".to_string(),
-        artist: "Test".to_string(),
-        bar_count: measures.len(),
-        source_path: String::new(),
-        parts: vec![crate::gp_parser::TabPart {
-            index: 0,
-            name: "Bass".to_string(),
-            is_percussion: false,
-            is_fretted: true,
-            string_count: 4,
-            tuning_midi: vec![43, 38, 33, 28],
-            tuning_labels: vec!["G".into(), "D".into(), "A".into(), "E".into()],
-            measures,
-        }],
-    };
-    metronome::build_beat_grid_from_tabs(&score, &slots, 0, dur)
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::song_catalog::LoopCoord;
@@ -2269,15 +2216,9 @@ mod tests {
 
         // With a shifted Tabs BeatGrid, coord-bearing Loops follow the current grid while
         // timestamp-only Loops keep their saved timestamps.
-        let shifted_grid = mk_test_tabs_grid(
-            &[
-                (1, 4, 4, 1.5, 3.5),
-                (2, 4, 4, 3.5, 5.5),
-                (3, 4, 4, 5.5, 7.5),
-                (4, 4, 4, 7.5, 9.5),
-            ],
-            25.0,
-        );
+        let shifted_grid =
+            crate::tab_timing::test_timing(1.5, &[(1, 4, 4), (2, 4, 4), (3, 4, 4), (4, 4, 4)])
+                .beat_grid(25.0);
         let on_shifted =
             resolve_timeline_loop_brackets(true, &loops, Some("l1"), Some(&shifted_grid));
         assert_eq!(on_shifted.active, Some((1.5, 9.5)));

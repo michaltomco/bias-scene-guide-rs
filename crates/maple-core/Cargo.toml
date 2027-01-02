@@ -1,0 +1,24 @@
+[package]
+name = "maple-core"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+test-support = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+claxon.workspace = true
+flacenc.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cpal.workspace = true
+midir.workspace = true
+windows.workspace = true
+windows-core.workspace = true

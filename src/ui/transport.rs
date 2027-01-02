@@ -389,23 +389,13 @@ pub(super) fn refresh_play_metronome_beats(a: &App) {
             .unwrap_or(180.0)
     };
     let fb_bpm = resolve_fallback_bpm(a);
-    let has_tabs =
-        a.core.tabs_session.has_real_score() && !a.core.tabs_session.timed_slots().is_empty();
-    let base_beats = metronome::build_beat_schedule(
-        if has_tabs {
-            a.core.tabs_session.score()
-        } else {
-            None
-        },
-        if has_tabs {
-            a.core.tabs_session.timed_slots()
-        } else {
-            &[]
-        },
-        a.core.tabs_session.part_idx(),
-        fb_bpm,
-        dur,
-    );
+    let timing = a.core.tabs_session.timing();
+    let has_tabs = a.core.tabs_session.has_real_score() && !timing.slots().is_empty();
+    let base_beats = if has_tabs {
+        timing.beat_schedule(fb_bpm, dur)
+    } else {
+        crate::tab_timing::fallback_schedule(fb_bpm, dur)
+    };
     let slug = a
         .core
         .setup_session
@@ -659,12 +649,17 @@ mod tests {
         let mut rt = new_app_playback_runtime(
             MpvPlayer::new(),
             play_metro,
-            None,
+            &crate::prefs::UserPrefs {
+                loop_count_in: true,
+                loop_silent_count_in: true,
+                ..Default::default()
+            },
             rec_controller,
             lick_preview,
             recall_audition,
             settings,
         );
+        assert!(rt.state().loop_count_in && rt.state().loop_silent_count_in);
 
         let _ = rt.handle(PlaybackIntent::SwitchSong {
             song: crate::playback_coordinator::SongSnapshot {

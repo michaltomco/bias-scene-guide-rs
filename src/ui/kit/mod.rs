@@ -191,7 +191,8 @@ mod snapshots {
     use super::*;
     use crate::icons::UiIcon;
     use crate::prefs::HoverHelpDelay;
-    use crate::theme::{ThemePalette, build_app_css, load_named_omarchy_theme};
+    use crate::theme::{ThemePalette, load_named_omarchy_theme};
+    use crate::ui::css::build_app_css;
     use gtk4::gdk;
     use gtk4::glib;
     use gtk4::graphene;

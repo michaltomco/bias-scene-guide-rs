@@ -3,6 +3,36 @@ set -euo pipefail
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 cd "$SCRIPT_DIR/.."
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  printf '%s\n' \
+    'Usage: ./scripts/check [MODE] [ARGS...]' \
+    '' \
+    'Modes (default: full workspace check):' \
+    '  (none)                 Run shellcheck, actionlint, ruff, guardrails, clippy,' \
+    '                         guardrail tests, Rust tests, and stems tests' \
+    '  --fix-fmt              Same as default, running cargo fmt before checking' \
+    '  --check [-p <pkg>]     Run cargo check --locked --all-targets' \
+    '  --fast [-p <pkg>]      Run fmt --check, check-guardrails, and clippy -D warnings' \
+    '  --test [-p <pkg>] ...  Run Rust tests (auto-detects cargo-nextest when on PATH)' \
+    '  --stems-test [filter]  Run stems/ Python tests (prefers bias-stems venv)' \
+    '  --shellcheck           Lint shell scripts' \
+    '  --actionlint           Lint GitHub Actions workflows' \
+    '  --ruff                 Lint guardrail and stems Python scripts' \
+    '  --print-rustc-wrapper  Print resolved RUSTC_WRAPPER' \
+    '  --print-target-dir     Print resolved CARGO_TARGET_DIR' \
+    '  --print-linux-rustflags Print resolved Linux linker rustflags' \
+    '  --print-test-cmd       Print resolved quiet test command' \
+    '  -h, --help             Show this help message' \
+    '' \
+    'Notes:' \
+    '  - --check, --fast, --test, and full check default to --workspace when no' \
+    '    -p/--package selector is passed.' \
+    '  - Targeting only -p maple-core skips display checks and xvfb-run wrapping' \
+    '    so core tests run headless; full-workspace and -p maple keep xvfb-run.' \
+    '  - Set MAPLE_USE_CARGO_TEST=1 to force cargo test instead of cargo-nextest.'
+  exit 0
+fi
+
 # shellcheck source=scripts/cargo-env.sh
 source "$SCRIPT_DIR/cargo-env.sh"
 maple_setup_cargo_env
@@ -17,21 +47,105 @@ if [[ "${1:-}" == "--print-target-dir" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "--print-linux-rustflags" ]]; then
+  maple_print_linux_rustflags
+  exit 0
+fi
+
+has_package_selector() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --)
+        return 1
+        ;;
+      -p|--package|-p?*|--package=*|--workspace|--all)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+is_headless_package() {
+  case "$1" in
+    maple-core)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+is_headless_only_packages() {
+  local found=0
+  local expect_pkg=0
+  local arg pkg
+  for arg in "$@"; do
+    if [[ "$expect_pkg" == "1" ]]; then
+      expect_pkg=0
+      found=1
+      is_headless_package "$arg" || return 1
+      continue
+    fi
+    case "$arg" in
+      --)
+        break
+        ;;
+      --workspace|--all)
+        return 1
+        ;;
+      -p|--package)
+        expect_pkg=1
+        ;;
+      -p?*)
+        pkg="${arg#-p}"
+        found=1
+        is_headless_package "$pkg" || return 1
+        ;;
+      --package=*)
+        pkg="${arg#--package=}"
+        found=1
+        is_headless_package "$pkg" || return 1
+        ;;
+    esac
+  done
+  if [[ "$expect_pkg" == "1" ]]; then
+    return 1
+  fi
+  [[ "$found" == "1" ]]
+}
+
 resolve_test_cmd() {
   local mode="${1:-quiet}"
-  if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
-    TEST_CMD=(cargo test --locked)
+  local headless="${2:-0}"
+  local use_nextest=0
+  local -a base_cmd=(cargo test --locked)
+  if [[ -z "${MAPLE_USE_CARGO_TEST:-}" || "${MAPLE_USE_CARGO_TEST}" == "0" ]] && command -v cargo-nextest >/dev/null 2>&1; then
+    use_nextest=1
+    base_cmd=(cargo nextest run --locked)
+  fi
+  if [[ "$headless" == "1" || -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    TEST_CMD=("${base_cmd[@]}")
   elif command -v xvfb-run >/dev/null 2>&1; then
-    TEST_CMD=(xvfb-run -a cargo test --locked)
+    TEST_CMD=(xvfb-run -a "${base_cmd[@]}")
   else
     echo "error: no display server (DISPLAY or WAYLAND_DISPLAY) and xvfb-run is not installed (install xorg-server-xvfb)" >&2
     return 1
   fi
   case "$mode" in
     quiet)
-      TEST_CMD+=(-q)
+      if [[ "$use_nextest" == "1" ]]; then
+        TEST_CMD+=(--cargo-quiet --status-level fail --show-progress none)
+      else
+        TEST_CMD+=(-q)
+      fi
       ;;
     verbose)
+      if [[ "$use_nextest" == "1" ]]; then
+        TEST_CMD+=(--show-progress none)
+      fi
       ;;
     *)
       echo "error: unknown test command mode: $mode" >&2
@@ -111,13 +225,23 @@ if [[ "${1:-}" == "--ruff" ]]; then
 fi
 
 if [[ "${1:-}" == "--check" ]]; then
-  exec cargo check --locked --all-targets
+  shift
+  SCOPE_ARGS=()
+  if ! has_package_selector "$@"; then
+    SCOPE_ARGS=(--workspace)
+  fi
+  exec cargo check --locked "${SCOPE_ARGS[@]}" --all-targets "$@"
 fi
 
 if [[ "${1:-}" == "--fast" ]]; then
+  shift
   cargo fmt --check
   ./scripts/check-guardrails
-  cargo clippy --locked --all-targets -- -D warnings
+  SCOPE_ARGS=()
+  if ! has_package_selector "$@"; then
+    SCOPE_ARGS=(--workspace)
+  fi
+  cargo clippy --locked "${SCOPE_ARGS[@]}" --all-targets "$@" -- -D warnings
   exit 0
 fi
 
@@ -221,8 +345,16 @@ fi
 
 if [[ "${1:-}" == "--test" ]]; then
   shift
-  resolve_test_cmd verbose
-  exec "${TEST_CMD[@]}" "$@"
+  SCOPE_ARGS=()
+  if ! has_package_selector "$@"; then
+    SCOPE_ARGS=(--workspace)
+  fi
+  HEADLESS=0
+  if is_headless_only_packages "$@"; then
+    HEADLESS=1
+  fi
+  resolve_test_cmd verbose "$HEADLESS"
+  exec "${TEST_CMD[@]}" "${SCOPE_ARGS[@]}" "$@"
 fi
 
 FIX_FMT=0
@@ -231,7 +363,7 @@ if [[ "${1:-}" == "--fix-fmt" ]]; then
   shift
 fi
 
-resolve_test_cmd quiet
+resolve_test_cmd quiet 0
 
 if [[ "$FIX_FMT" == "1" ]]; then
   cargo fmt
@@ -295,12 +427,47 @@ record_verified_tree() {
   fi
 }
 
+snapshot_untracked_files() {
+  local entry
+  PRE_TEST_UNTRACKED=()
+  UNTRACKED_CHECK_ACTIVE=0
+  if ! command -v git >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  UNTRACKED_CHECK_ACTIVE=1
+  while IFS= read -r -d '' entry; do
+    PRE_TEST_UNTRACKED["$entry"]=1
+  done < <(git ls-files --others --exclude-standard -z 2>/dev/null)
+}
+
+check_no_new_untracked_files() {
+  local entry
+  local -a leaked=()
+  [[ "${UNTRACKED_CHECK_ACTIVE:-0}" == "1" ]] || return 0
+  while IFS= read -r -d '' entry; do
+    if [[ -z "${PRE_TEST_UNTRACKED["$entry"]+x}" ]]; then
+      leaked+=("$entry")
+    fi
+  done < <(git ls-files --others --exclude-standard -z 2>/dev/null)
+  if (( ${#leaked[@]} > 0 )); then
+    echo "error: tests left untracked file(s) in the working tree: ${leaked[*]}" >&2
+    return 1
+  fi
+}
+
 run_shellcheck
 run_actionlint
 run_ruff
 ./scripts/check-guardrails
-cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
+declare -A PRE_TEST_UNTRACKED=()
+UNTRACKED_CHECK_ACTIVE=0
+snapshot_untracked_files
 ./scripts/test-guardrails
-"${TEST_CMD[@]}"
+"${TEST_CMD[@]}" --workspace
 run_stems_tests
+check_no_new_untracked_files
 record_verified_tree

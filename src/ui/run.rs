@@ -25,7 +25,7 @@ pub fn run(
         crate::theme::resolve_palette(active_theme_mode);
     let theme_registry = kit::ThemeRegistry::new(init_palette.clone());
     let help_ctrl = kit::HelpController::new(prefs.hover_help_delay);
-    let combined_css = crate::theme::build_app_css(&init_palette);
+    let combined_css = crate::ui::css::build_app_css(&init_palette);
     #[allow(clippy::disallowed_methods)] // Sole runtime CssProvider seam.
     let css = CssProvider::new();
     #[allow(clippy::disallowed_methods, deprecated)] // Sole runtime CssProvider seam.
@@ -155,7 +155,7 @@ pub fn run(
         playback: new_app_playback_runtime(
             player,
             init_metro,
-            None,
+            &prefs,
             RecordingController::with_dry_hub(
                 dry_di_hub.clone(),
                 practice_audio_io.clone(),
@@ -1170,7 +1170,7 @@ pub fn run(
 /// Applies a new [`crate::theme::ThemePalette`] to the live `CssProvider` and notifies
 /// all registered theme-reactive Cairo widgets.
 pub(super) fn apply_live_theme_palette(palette: crate::theme::ThemePalette) {
-    let combined_css = crate::theme::build_app_css(&palette);
+    let combined_css = crate::ui::css::build_app_css(&palette);
     let (provider, registry, tab_canvas, rec_tab_canvas, rec_waveform) = {
         let sh = shell::try_ui_shell();
         (
