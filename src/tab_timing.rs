@@ -1,6 +1,6 @@
 //! Pure time mapping for Tabs, including repeats, Sync Anchors and audio offset.
 
-use crate::gp_parser::{TabMeasure, TabScore};
+use crate::gp_parser::{TabMeasure, TabPart, TabScore};
 use crate::song_catalog::LoopCoord;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -255,6 +255,81 @@ pub fn normalize_tempo(bpm: f64) -> f64 {
     }
 }
 
+/// Synthesizes an empty 4/4 [`TabScore`] covering `duration_s` at `bpm` so songs without
+/// a local Guitar Pro file still support tab playhead dragging and loop picking.
+pub(crate) fn build_empty_tab_score(
+    title: &str,
+    duration_s: f64,
+    bpm: f64,
+    default_inst: &str,
+) -> TabScore {
+    let eff_bpm = normalize_tempo(bpm);
+    let bar_dur = 4.0 * 60.0 / eff_bpm;
+    let bar_count = (duration_s.max(bar_dur) / bar_dur)
+        .ceil()
+        .clamp(1.0, 2000.0) as usize;
+    let measures: Vec<TabMeasure> = (0..bar_count)
+        .map(|i| TabMeasure {
+            index: i,
+            bar_number: (i + 1) as i32,
+            time_num: 4,
+            time_den: 4,
+            tempo_bpm: eff_bpm,
+            tempo_changes: Vec::new(),
+            repeat_start: false,
+            repeat_end: 0,
+            alt_endings: Vec::new(),
+            section: String::new(),
+            beats: Vec::new(),
+        })
+        .collect();
+    let (name, string_count, tuning_midi, tuning_labels) =
+        if default_inst.eq_ignore_ascii_case("bass") {
+            (
+                "Bass".to_string(),
+                4,
+                vec![43, 38, 33, 28],
+                vec![
+                    "G".to_string(),
+                    "D".to_string(),
+                    "A".to_string(),
+                    "E".to_string(),
+                ],
+            )
+        } else {
+            (
+                "Guitar".to_string(),
+                6,
+                vec![64, 59, 55, 50, 45, 40],
+                vec![
+                    "E".to_string(),
+                    "B".to_string(),
+                    "G".to_string(),
+                    "D".to_string(),
+                    "A".to_string(),
+                    "E".to_string(),
+                ],
+            )
+        };
+    let part = TabPart {
+        index: 0,
+        name,
+        is_percussion: false,
+        is_fretted: true,
+        string_count,
+        tuning_midi,
+        tuning_labels,
+        measures,
+    };
+    TabScore {
+        title: title.to_string(),
+        artist: String::new(),
+        parts: vec![part],
+        bar_count,
+        source_path: String::new(),
+    }
+}
+
 fn measure_quarters(m: &TabMeasure) -> f64 {
     (m.time_num as f64 * (4.0 / m.time_den.max(1) as f64)).max(0.25)
 }
@@ -288,7 +363,7 @@ pub fn measure_duration_sec(m: &TabMeasure) -> (f64, f64) {
     (beat_q, dur.max(0.05))
 }
 
-pub fn build_playback_slots(score: &TabScore) -> Vec<PlaybackSlot> {
+fn build_playback_slots(score: &TabScore) -> Vec<PlaybackSlot> {
     let Some(first_part) = score.parts.first() else {
         return Vec::new();
     };
@@ -357,7 +432,7 @@ pub fn build_playback_slots(score: &TabScore) -> Vec<PlaybackSlot> {
     compute_slot_timings(&slots, &[], 0.0)
 }
 
-pub fn compute_slot_timings(
+fn compute_slot_timings(
     slots: &[PlaybackSlot],
     sync_anchors: &[SyncAnchor],
     offset: f64,
@@ -723,8 +798,7 @@ pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatG
 
 #[cfg(test)]
 pub(crate) fn test_timing(offset: f64, meters: &[(i32, i32, i32)]) -> TabTimingMap {
-    let mut score =
-        crate::gp_parser::build_empty_tab_score("Mixed", meters.len() as f64 * 2.0, 120.0, "Bass");
+    let mut score = build_empty_tab_score("Mixed", meters.len() as f64 * 2.0, 120.0, "Bass");
     for (m, &(bar, num, den)) in score.parts[0].measures.iter_mut().zip(meters) {
         m.bar_number = bar;
         m.time_num = num;
@@ -772,7 +846,6 @@ impl PlaybackSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gp_parser::build_empty_tab_score;
 
     #[test]
     fn synced_grid_includes_partial_intro_and_metric_beats_on_every_pass() {

@@ -1728,7 +1728,7 @@ mod tests {
         use crate::tab_timing::SyncAnchor;
 
         let dir = mk_temp_dir("synced_loop");
-        let score = crate::gp_parser::build_empty_tab_score("Stretch", 14.0, 120.0, "Bass");
+        let score = crate::tab_timing::build_empty_tab_score("Stretch", 14.0, 120.0, "Bass");
         let timing = TabTimingMap::raw(&score).synced(
             &[
                 SyncAnchor {
