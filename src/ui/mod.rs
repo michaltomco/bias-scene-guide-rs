@@ -114,7 +114,6 @@ use gtk4::{
     Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale, ScrolledWindow,
     SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
 };
-use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -1081,6 +1080,131 @@ pub(super) fn execute_activated_setup_plan(
         set_edit_error(&app.borrow(), Some(&err));
     } else if clear_edit_error {
         set_edit_error(&app.borrow(), None);
+    }
+}
+
+pub(super) fn apply_catalog_reload(app: &Rc<RefCell<App>>, slug: Option<&str>) {
+    let prepared = {
+        let mut a = app.borrow_mut();
+        let practice_capturing = is_practice_capturing(&a);
+        let plan = a.core.reload_catalog_with(slug, practice_capturing);
+        prepare_catalog_reload(&mut a, plan)
+    };
+    if let Some(prepared) = prepared {
+        apply_catalog_reload_plan(app, prepared);
+    }
+}
+
+pub(super) fn flush_deferred_catalog_reload(app: &Rc<RefCell<App>>) {
+    let prepared = {
+        let mut a = app.borrow_mut();
+        let practice_capturing = is_practice_capturing(&a);
+        let Some(plan) = a.core.flush_deferred_catalog_reload(practice_capturing) else {
+            return;
+        };
+        prepare_catalog_reload(&mut a, plan)
+    };
+    if let Some(prepared) = prepared {
+        apply_catalog_reload_plan(app, prepared);
+    }
+}
+
+struct PreparedCatalogReload {
+    plan: maple_core::app_state::CatalogReloadPlan,
+    songs_open: bool,
+    edit_open: bool,
+    looper_open: bool,
+    tabs_open: bool,
+    save_prefs: bool,
+    rebuild_semaphore: bool,
+    refresh_scenes: bool,
+    refresh_edit_bar: bool,
+}
+
+fn prepare_catalog_reload(
+    a: &mut App,
+    plan: maple_core::app_state::CatalogReloadPlan,
+) -> Option<PreparedCatalogReload> {
+    if plan.catalog_error.is_some() {
+        return None;
+    }
+    if let Some(tabs_plan) = plan.tabs_plan.clone() {
+        execute_tabs_plan(a, tabs_plan);
+    }
+    let sp = plan.setup_plan.as_ref();
+    let save_prefs = sp.is_some_and(|sp| sp.prefs_patch.is_some());
+    let rebuild_semaphore = sp.is_some_and(|sp| sp.rebuild_scene_semaphore);
+    let refresh_scenes = sp.is_some_and(|sp| sp.refresh_scene_buttons);
+    let refresh_edit_bar = sp.is_some_and(|sp| sp.refresh_edit_set_bar);
+    let songs_open = a.core.dropdowns.is_open(OverlayId::Songs);
+    let edit_open = a.core.dropdowns.is_open(OverlayId::Edit);
+    let looper_open = a.core.dropdowns.is_open(OverlayId::Looper);
+    let tabs_open = a.core.dropdowns.is_tabs_open();
+    Some(PreparedCatalogReload {
+        plan,
+        songs_open,
+        edit_open,
+        looper_open,
+        tabs_open,
+        save_prefs,
+        rebuild_semaphore,
+        refresh_scenes,
+        refresh_edit_bar,
+    })
+}
+
+fn apply_catalog_reload_plan(app: &Rc<RefCell<App>>, prepared: PreparedCatalogReload) {
+    let PreparedCatalogReload {
+        plan,
+        songs_open,
+        edit_open,
+        looper_open,
+        tabs_open,
+        save_prefs,
+        rebuild_semaphore,
+        refresh_scenes,
+        refresh_edit_bar,
+    } = prepared;
+
+    if save_prefs {
+        save_current_prefs(&app.borrow());
+    }
+    if plan.refresh_songs_dialog && songs_open {
+        rebuild_songs_rows(app);
+        rebuild_parts_rows(app);
+        rebuild_playlists_tab(app);
+        refresh_songs_add_btn(&app.borrow());
+    }
+    if let Some(ref outcome) = plan.playback {
+        apply_playback_outcome(app, outcome);
+    }
+    if plan.active_song_reloaded {
+        if let Some(views) = shell::try_ui_shell() {
+            views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
+        }
+        if refresh_edit_bar {
+            refresh_edit_set_bar(&app.borrow());
+        }
+        if rebuild_semaphore {
+            rebuild_scene_semaphore(app);
+        }
+        if refresh_scenes {
+            refresh_scene_btns(&app.borrow());
+        }
+        if plan.rebuild_edit_rows && edit_open {
+            rebuild_edit_rows(app);
+            schedule_reposition_toolbar_dropdowns(app);
+        }
+        if plan.rebuild_loop_rows && looper_open {
+            rebuild_loop_rows(app);
+        }
+        if plan.refresh_tabs_widgets && tabs_open {
+            refresh_tabs_widgets(app);
+            refresh_tabs_sourcing_ui(app);
+        }
+        if plan.refresh_player_widgets {
+            refresh_player_widgets(&app.borrow());
+        }
     }
 }
 

@@ -6,6 +6,7 @@ pub mod bias_audio;
 pub mod bias_library;
 pub mod click_audio;
 pub mod count_in;
+pub mod ctl_ipc;
 pub mod ffmpeg_decoder;
 pub mod focusrite_control;
 pub mod gp_parser;

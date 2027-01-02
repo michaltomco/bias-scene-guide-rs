@@ -1684,8 +1684,13 @@ pub fn run_export_cli(
     }
 }
 
-/// CLI entrypoint for `maple import`.
-pub fn run_import_cli(args: &[String], songs_dir: &Path, catalog: &mut SongCatalog) -> i32 {
+/// CLI entrypoint for `maple import` with an injectable reload notifier.
+fn run_import_cli_with_notifier(
+    args: &[String],
+    songs_dir: &Path,
+    catalog: &mut SongCatalog,
+    notify_reload: &dyn Fn(Option<&str>),
+) -> i32 {
     let opts = match parse_import_cli_args(args) {
         Ok(CliParse::Help) => {
             println!("{}", import_usage());
@@ -1700,6 +1705,7 @@ pub fn run_import_cli(args: &[String], songs_dir: &Path, catalog: &mut SongCatal
 
     match import_bundle(&opts.source, songs_dir, catalog, opts.force) {
         Ok(res) => {
+            notify_reload(Some(&res.slug));
             if res.replaced_lossless {
                 eprintln!(
                     "warning: replaced existing lossless .flac Audio Mixes for '{}'.",
@@ -1724,6 +1730,16 @@ pub fn run_import_cli(args: &[String], songs_dir: &Path, catalog: &mut SongCatal
             1
         }
     }
+}
+
+/// CLI entrypoint for `maple import`.
+pub fn run_import_cli(args: &[String], songs_dir: &Path, catalog: &mut SongCatalog) -> i32 {
+    run_import_cli_with_notifier(
+        args,
+        songs_dir,
+        catalog,
+        &crate::ctl_ipc::notify_reload_best_effort,
+    )
 }
 
 #[cfg(test)]

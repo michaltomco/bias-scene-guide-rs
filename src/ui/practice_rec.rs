@@ -398,6 +398,7 @@ pub(super) fn handle_practice_events(app: &Rc<RefCell<App>>, events: &[PracticeE
     }
     if capture_stopped {
         dispatch_playback(app, PlaybackIntent::PracticeCaptureEnded);
+        flush_deferred_catalog_reload(app);
     } else if review_ended {
         dispatch_playback(app, PlaybackIntent::PracticeReviewEnded);
     }
