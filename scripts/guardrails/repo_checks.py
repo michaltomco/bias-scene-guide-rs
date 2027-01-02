@@ -6,7 +6,7 @@ import ast
 import pathlib
 import re
 
-from .rust_scan import find_matching_delimiter, skip_rust_literal, strip_rust_comments
+from .rust_scan import ScanContext, find_matching_delimiter, skip_rust_literal
 
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\n]+)\)")
@@ -143,9 +143,11 @@ def _parse_capture_ui_surfaces(capture_path: pathlib.Path) -> tuple[list[str], s
     return surfaces, None
 
 
-def _parse_run_rs_capture_arms(run_rs_path: pathlib.Path) -> tuple[list[list[str]], str | None]:
-    raw = run_rs_path.read_text(encoding="utf-8")
-    src = strip_rust_comments(raw, mask_literals=False)
+def _parse_run_rs_capture_arms(
+    run_rs_path: pathlib.Path, *, ctx: ScanContext | None = None
+) -> tuple[list[list[str]], str | None]:
+    scan = ctx if ctx is not None else ScanContext(run_rs_path.parent)
+    src = scan.stripped(run_rs_path)
     m = CAPTURE_OPEN_MATCH_RE.search(src)
     if not m:
         return [], "src/ui/run.rs: could not find `capture.open_surface.as_deref() { match surface {` block"
@@ -201,7 +203,9 @@ def _parse_run_rs_capture_arms(run_rs_path: pathlib.Path) -> tuple[list[list[str
     return arms, None
 
 
-def check_capture_surface_parity(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+def check_capture_surface_parity(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
     capture_path = repo_root / "scripts/capture-ui"
     run_rs_path = repo_root / "src/ui/run.rs"
     has_capture = capture_path.is_file()
@@ -225,7 +229,7 @@ def check_capture_surface_parity(repo_root: pathlib.Path, out_errors: list[str])
     if cap_err:
         out_errors.append(cap_err)
         return
-    arms, run_err = _parse_run_rs_capture_arms(run_rs_path)
+    arms, run_err = _parse_run_rs_capture_arms(run_rs_path, ctx=ctx)
     if run_err:
         out_errors.append(run_err)
         return

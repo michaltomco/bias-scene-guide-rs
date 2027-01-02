@@ -10,17 +10,15 @@ from typing import NamedTuple
 from .rust_scan import (
     CFG_TEST_RE,
     FN_DEF_PREFIX_RE,
+    ScanContext,
     blank_spans,
+    extract_single_string_literal,
     find_cfg_item_spans,
-    find_impl_or_trait_spans,
     find_matching_delimiter,
     is_free_call,
-    extract_single_string_literal,
     is_in_spans,
     parse_call_args,
     skip_rust_literal,
-    strip_cfg_test_items,
-    strip_rust_comments,
 )
 
 # Explicit, extensible list of pure-domain modules forbidden from depending on
@@ -126,10 +124,14 @@ MODULE_ALLOW_UNUSED_IMPORTS_RE = re.compile(
 USE_DECL_RE = re.compile(r"^[ \t]*(pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.MULTILINE)
 
 
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
 class _FileScanInfo(NamedTuple):
     rel: str
     prod: str
     non_unix: str
+    non_unix_idents: frozenset[str]
     unix_spans: list[tuple[int, int]]
     impl_trait_spans: list[tuple[int, int]]
     allows_dead: bool
@@ -144,7 +146,7 @@ def _has_ident_ref(text: str, name_re: re.Pattern[str], *, ignore_methods: bool)
                 j -= 1
             if j >= 0 and text[j] == ".":
                 continue
-            if FN_DEF_PREFIX_RE.search(text[: m.start()]):
+            if FN_DEF_PREFIX_RE.search(text, max(0, m.start() - 32), m.start()):
                 continue
         return True
     return False
@@ -242,14 +244,16 @@ def check_pure_domain_modules(
     repo_root: pathlib.Path,
     modules: list[str] | tuple[str, ...],
     out_errors: list[str],
+    *,
+    ctx: ScanContext | None = None,
 ) -> None:
+    scan = ctx if ctx is not None else ScanContext(repo_root)
     for rel in modules:
         path = repo_root / rel
         if not path.is_file():
             out_errors.append(f"{rel}: missing pure-domain module")
             continue
-        raw = path.read_text(encoding="utf-8")
-        stripped = strip_rust_comments(raw)
+        stripped = scan.stripped(path)
         for line_no, line in enumerate(stripped.splitlines(), start=1):
             for pattern in FORBIDDEN_PATTERNS:
                 match = pattern.search(line)
@@ -260,16 +264,15 @@ def check_pure_domain_modules(
                     break
 
 
-def check_inner_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) -> None:
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return
-    for path in sorted(src_dir.rglob("*.rs")):
+def check_inner_clippy_allows(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
+        masked = scan.masked(path)
         for match in INNER_CLIPPY_ALLOW_RE.finditer(masked):
-            line_no = masked.count("\n", 0, match.start()) + 1
+            line_no = scan.line_no(masked, match.start())
             snippet = " ".join(match.group(0).split())
             out_errors.append(
                 f"{rel}:{line_no}: forbidden inner Clippy allow attribute '{snippet}'"
@@ -343,18 +346,19 @@ def has_outer_allow_justification(
     return False
 
 
-def check_outer_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) -> None:
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return
-    for path in sorted(src_dir.rglob("*.rs")):
+def check_outer_clippy_allows(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        raw_lines = raw.splitlines()
-        masked = strip_rust_comments(raw, mask_literals=True)
+        masked = scan.masked(path)
+        raw_lines: list[str] | None = None
         for match in OUTER_CLIPPY_ALLOW_RE.finditer(masked):
-            start_line = masked.count("\n", 0, match.start()) + 1
-            end_line = masked.count("\n", 0, match.end() - 1) + 1
+            if raw_lines is None:
+                raw_lines = scan.read_lines(path)
+            start_line = scan.line_no(masked, match.start())
+            end_line = scan.line_no(masked, match.end() - 1)
             if not has_outer_allow_justification(raw_lines, start_line, end_line):
                 snippet = " ".join(match.group(0).split())
                 out_errors.append(
@@ -362,17 +366,15 @@ def check_outer_clippy_allows(repo_root: pathlib.Path, out_errors: list[str]) ->
                 )
 
 
-def check_spawn_parent_death(repo_root: pathlib.Path, out_errors: list[str]) -> None:
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return
-    for path in sorted(src_dir.rglob("*.rs")):
+def check_spawn_parent_death(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
         if rel in DETACHED_SPAWN_FILES:
             continue
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
-        prod_src = strip_cfg_test_items(masked)
+        prod_src = scan.masked_prod(path)
         first_spawn = SPAWN_CALL_RE.search(prod_src)
         if not first_spawn:
             continue
@@ -381,7 +383,7 @@ def check_spawn_parent_death(repo_root: pathlib.Path, out_errors: list[str]) -> 
             or "configure_parent_death_sigterm" in prod_src
         ):
             continue
-        line_no = prod_src.count("\n", 0, first_spawn.start()) + 1
+        line_no = scan.line_no(prod_src, first_spawn.start())
         out_errors.append(
             f"{rel}:{line_no}: subprocess .spawn() missing PR_SET_PDEATHSIG cleanup "
             f"(call crate::util::configure_parent_death_sigterm(&mut cmd) or add to DETACHED_SPAWN_FILES)"
@@ -423,23 +425,27 @@ def _has_cfg_gate_attr(attrs: str) -> bool:
     return bool(ALLOW_DEAD_CODE_ATTR_RE.search(attrs))
 
 
-def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+def check_cfg_unix_dead_code(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
     """Flag un-gated helpers only referenced from `#[cfg(unix)]` production blocks (and tests)."""
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    files = scan.iter_rs_files("src")
+    if not files:
         return
     file_info: list[_FileScanInfo] = []
-    for path in sorted(src_dir.rglob("*.rs")):
+    for path in files:
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
-        prod = strip_cfg_test_items(masked)
-        unix_spans = find_cfg_item_spans(prod, CFG_UNIX_RE)
+        prod = scan.masked_prod(path)
+        unix_spans = scan.cfg_spans(prod, CFG_UNIX_RE)
         non_unix = blank_spans(prod, unix_spans)
-        impl_trait_spans = find_impl_or_trait_spans(prod)
+        non_unix_idents = frozenset(_IDENT_RE.findall(non_unix))
+        impl_trait_spans = scan.impl_or_trait_spans(prod)
         allows_dead = bool(MODULE_ALLOW_DEAD_CODE_RE.search(prod))
         file_info.append(
-            _FileScanInfo(rel, prod, non_unix, unix_spans, impl_trait_spans, allows_dead)
+            _FileScanInfo(
+                rel, prod, non_unix, non_unix_idents, unix_spans, impl_trait_spans, allows_dead
+            )
         )
 
     all_unix_text = "\n".join(
@@ -447,13 +453,14 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
     )
     if not all_unix_text:
         return
+    all_unix_idents = frozenset(_IDENT_RE.findall(all_unix_text))
 
     for info in file_info:
         if info.allows_dead:
             continue
         for match in FN_DEF_RE.finditer(info.non_unix):
             name = match.group(1)
-            if name == "main":
+            if name == "main" or name not in all_unix_idents:
                 continue
             attrs = _preceding_outer_attrs(info.non_unix, match.start())
             if _has_cfg_gate_attr(attrs):
@@ -466,12 +473,13 @@ def check_cfg_unix_dead_code(repo_root: pathlib.Path, out_errors: list[str]) -> 
             if _has_ident_ref(other_in_file, name_re, ignore_methods=is_free_fn):
                 continue
             if any(
-                _has_ident_ref(other.non_unix, name_re, ignore_methods=is_free_fn)
+                name in other.non_unix_idents
+                and _has_ident_ref(other.non_unix, name_re, ignore_methods=is_free_fn)
                 for other in file_info
                 if other.rel != info.rel
             ):
                 continue
-            line_no = info.non_unix.count("\n", 0, match.start(1)) + 1
+            line_no = scan.line_no(info.non_unix, match.start(1))
             out_errors.append(
                 f"{info.rel}:{line_no}: helper fn '{name}' is only referenced from cfg(unix) blocks "
                 f"(and tests); gate it with #[cfg(unix)] or #[cfg(any(unix, test))]"
@@ -535,11 +543,19 @@ def _extract_use_imported_names(tree: str) -> list[str]:
 
 
 def _check_scope_unix_imports(
-    rel: str, scope_src: str, base_offset: int, full_masked: str, out_errors: list[str]
+    rel: str,
+    scope_src: str,
+    base_offset: int,
+    full_masked: str,
+    out_errors: list[str],
+    *,
+    scan: ScanContext,
+    unix_spans: list[tuple[int, int]] | None = None,
 ) -> None:
     if MODULE_ALLOW_UNUSED_IMPORTS_RE.search(scope_src):
         return
-    unix_spans = find_cfg_item_spans(scope_src, CFG_UNIX_RE)
+    if unix_spans is None:
+        unix_spans = scan.cfg_spans(scope_src, CFG_UNIX_RE)
     if not unix_spans:
         return
     unix_text = "\n".join(scope_src[s:e] for s, e in unix_spans)
@@ -563,7 +579,7 @@ def _check_scope_unix_imports(
                 unix_only.append(sym)
         if not unix_only:
             continue
-        line_no = full_masked.count("\n", 0, base_offset + match.start(2)) + 1
+        line_no = scan.line_no(full_masked, base_offset + match.start(2))
         syms = ", ".join(unix_only)
         out_errors.append(
             f"{rel}:{line_no}: un-gated import ({syms}) is only referenced inside cfg(unix) blocks; "
@@ -571,22 +587,29 @@ def _check_scope_unix_imports(
         )
 
 
-def check_cfg_unix_imports(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+def check_cfg_unix_imports(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
     """Flag un-gated private `use` imports only referenced inside `#[cfg(unix)]` blocks."""
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return
-    for path in sorted(src_dir.rglob("*.rs")):
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
+        masked = scan.masked(path)
 
         # 1. Production scope (outside #[cfg(test)] items).
-        prod = strip_cfg_test_items(masked)
-        _check_scope_unix_imports(rel, prod, 0, masked, out_errors)
+        prod = scan.masked_prod(path)
+        _check_scope_unix_imports(
+            rel,
+            prod,
+            0,
+            masked,
+            out_errors,
+            scan=scan,
+            unix_spans=scan.cfg_spans(prod, CFG_UNIX_RE),
+        )
 
         # 2. Non-unix-gated #[cfg(test)] module scopes.
-        for s, e in find_cfg_item_spans(masked, CFG_TEST_RE):
+        for s, e in scan.cfg_spans(masked, CFG_TEST_RE):
             chunk = masked[s:e]
             mod_pos = chunk.find("mod ")
             if mod_pos < 0:
@@ -600,7 +623,7 @@ def check_cfg_unix_imports(repo_root: pathlib.Path, out_errors: list[str]) -> No
             brace_close = find_matching_delimiter(chunk, brace_open, "{", "}")
             body_start = s + brace_open + 1
             body = masked[body_start : s + brace_close - 1]
-            _check_scope_unix_imports(rel, body, body_start, masked, out_errors)
+            _check_scope_unix_imports(rel, body, body_start, masked, out_errors, scan=scan)
 
 
 def _has_unix_gate_attr(attrs: str) -> bool:
@@ -623,37 +646,40 @@ def _collect_unix_helper_names(text: str, out: set[str]) -> None:
         out.add(name)
 
 
-def check_cfg_unix_test_helpers(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+def check_cfg_unix_test_helpers(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
     """Flag un-gated test `use` re-exports or `#[test]` fns referencing `#[cfg(unix)]` test helpers."""
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    files = scan.iter_rs_files("src")
+    if not files:
         return
 
-    file_masked: list[tuple[str, str]] = []
+    file_masked: list[tuple[str, str, list[tuple[int, int]]]] = []
     unix_test_helpers: set[str] = set()
     ungated_defs: set[str] = set()
 
-    for path in sorted(src_dir.rglob("*.rs")):
+    for path in files:
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
-        file_masked.append((rel, masked))
+        masked = scan.masked(path)
+        cfg_test_spans = scan.cfg_spans(masked, CFG_TEST_RE, allow_field=True)
+        file_masked.append((rel, masked, cfg_test_spans))
 
         # Production non-unix defs satisfy cross-platform name lookups.
-        prod = strip_cfg_test_items(masked)
-        prod_non_unix = blank_spans(prod, find_cfg_item_spans(prod, CFG_UNIX_RE))
+        prod = scan.masked_prod(path)
+        prod_non_unix = blank_spans(prod, scan.cfg_spans(prod, CFG_UNIX_RE))
         prod_non_unix = blank_spans(
-            prod_non_unix, find_cfg_item_spans(prod_non_unix, CFG_ALL_TEST_UNIX_RE)
+            prod_non_unix, scan.cfg_spans(prod_non_unix, CFG_ALL_TEST_UNIX_RE)
         )
         for m in ITEM_DEF_RE.finditer(prod_non_unix):
             ungated_defs.add(m.group(1))
 
         # Collect helpers from top-level #[cfg(all(test, unix))] items.
-        for us, ue in find_cfg_item_spans(prod, CFG_ALL_TEST_UNIX_RE):
+        for us, ue in scan.cfg_spans(prod, CFG_ALL_TEST_UNIX_RE):
             _collect_unix_helper_names(prod[us:ue], unix_test_helpers)
 
         # Collect helpers (and non-unix defs) inside #[cfg(test)] regions.
-        for ts, te in find_cfg_item_spans(masked, CFG_TEST_RE, allow_field=True):
+        for ts, te in cfg_test_spans:
             region = masked[ts:te]
             if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
                 _collect_unix_helper_names(region, unix_test_helpers)
@@ -668,12 +694,13 @@ def check_cfg_unix_test_helpers(repo_root: pathlib.Path, out_errors: list[str]) 
     gated_helpers = sorted(unix_test_helpers - ungated_defs)
     if not gated_helpers:
         return
-    helper_patterns = [
-        (name, re.compile(r"\b" + re.escape(name) + r"\b")) for name in gated_helpers
-    ]
+    gated_helper_set = frozenset(gated_helpers)
+    helper_patterns = {
+        name: re.compile(r"\b" + re.escape(name) + r"\b") for name in gated_helpers
+    }
 
-    for rel, masked in file_masked:
-        for ts, te in find_cfg_item_spans(masked, CFG_TEST_RE, allow_field=True):
+    for rel, masked, cfg_test_spans in file_masked:
+        for ts, te in cfg_test_spans:
             if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
                 continue
             region = masked[ts:te]
@@ -686,9 +713,14 @@ def check_cfg_unix_test_helpers(repo_root: pathlib.Path, out_errors: list[str]) 
                 if semi < 0:
                     continue
                 stmt = non_unix_region[um.start() : semi + 1]
-                for name, name_re in helper_patterns:
-                    if _has_ident_ref(stmt, name_re, ignore_methods=True):
-                        line_no = masked.count("\n", 0, ts + um.start()) + 1
+                present = gated_helper_set.intersection(_IDENT_RE.findall(stmt))
+                if not present:
+                    continue
+                for name in gated_helpers:
+                    if name in present and _has_ident_ref(
+                        stmt, helper_patterns[name], ignore_methods=True
+                    ):
+                        line_no = scan.line_no(masked, ts + um.start())
                         out_errors.append(
                             f"{rel}:{line_no}: un-gated test 'use' references #[cfg(unix)] test "
                             f"helper '{name}'; gate it with #[cfg(unix)] or #[cfg(all(test, unix))]"
@@ -709,9 +741,14 @@ def check_cfg_unix_test_helpers(repo_root: pathlib.Path, out_errors: list[str]) 
                 test_text = region[s:e]
                 inner_unix = find_cfg_item_spans(test_text, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
                 ungated_test_text = blank_spans(test_text, inner_unix)
-                for name, name_re in helper_patterns:
-                    if _has_ident_ref(ungated_test_text, name_re, ignore_methods=True):
-                        line_no = masked.count("\n", 0, ts + fn_match.start(1)) + 1
+                present = gated_helper_set.intersection(_IDENT_RE.findall(ungated_test_text))
+                if not present:
+                    continue
+                for name in gated_helpers:
+                    if name in present and _has_ident_ref(
+                        ungated_test_text, helper_patterns[name], ignore_methods=True
+                    ):
+                        line_no = scan.line_no(masked, ts + fn_match.start(1))
                         out_errors.append(
                             f"{rel}:{line_no}: un-gated #[test] fn '{fn_name}' references "
                             f"#[cfg(unix)] test helper '{name}'; gate it with #[cfg(unix)] or "
@@ -734,6 +771,11 @@ def _is_fn_def_header(src: str, name_start: int) -> bool:
     return bool(FN_DEF_PREFIX_RE.search(src[max(0, name_start - 32) : name_start]))
 
 
+_BORROW_SCAN_TOKEN_RE = re.compile(
+    r"""#!\[|#\[|[{}("']|(?<!\w)(?:let\b|drop\b|std::mem::drop\b|core::mem::drop\b|[bc]?r#*"|[bc]["'])"""
+)
+
+
 def _scan_scoped_borrow_calls(
     prod: str,
     start: int,
@@ -746,29 +788,28 @@ def _scan_scoped_borrow_calls(
     scopes: list[list[_BorrowGuard]] = [[]]
     active_count = 0
     i = start
+    search = _BORROW_SCAN_TOKEN_RE.search
     while i < end:
-        sk = skip_rust_literal(prod, i)
-        if sk > i:
-            i = min(sk, end)
-            continue
-        ch = prod[i]
-        if prod.startswith("#[", i) or prod.startswith("#![", i):
-            open_idx = i + (2 if i + 1 < end and prod[i + 1] == "!" else 1)
+        match = search(prod, i, end)
+        if match is None:
+            break
+        pos = match.start()
+        tok = match.group(0)
+        if tok == "#[" or tok == "#![":
+            open_idx = pos + (2 if tok == "#![" else 1)
             i = min(find_matching_delimiter(prod, open_idx, "[", "]"), end)
             continue
-        if ch == "{":
+        if tok == "{":
             scopes.append([])
-            i += 1
+            i = pos + 1
             continue
-        if ch == "}":
+        if tok == "}":
             if len(scopes) > 1:
                 active_count -= len(scopes.pop())
-            i += 1
+            i = pos + 1
             continue
-
-        at_boundary = i == 0 or not (prod[i - 1].isalnum() or prod[i - 1] == "_")
-        if at_boundary and prod.startswith("let", i):
-            m = LET_BORROW_RE.match(prod, i, end)
+        if tok == "let":
+            m = LET_BORROW_RE.match(prod, pos, end)
             if m:
                 guard, handle, method = m.group(1), m.group(2), m.group(3)
                 if method in methods and guard != "_":
@@ -777,74 +818,77 @@ def _scan_scoped_borrow_calls(
                     active_count += 1
                 i = m.end()
                 continue
-
-        if at_boundary and active_count and (
-            prod.startswith("drop", i)
-            or prod.startswith("std::mem::drop", i)
-            or prod.startswith("core::mem::drop", i)
-        ):
-            dm = DROP_CALL_RE.match(prod, i, end)
-            if dm and not prod[max(0, i - 16) : i].rstrip().endswith("."):
-                target = dm.group(1)
-                for scope in reversed(scopes):
-                    for idx in range(len(scope) - 1, -1, -1):
-                        if scope[idx].guard == target:
-                            scope.pop(idx)
-                            active_count -= 1
-                            break
-                    else:
-                        continue
-                    break
-                i = dm.end()
-                continue
-
-        if ch == "(" and active_count:
-            win_start = max(start, i - 128)
-            name_m = CALL_NAME_RE.search(prod, win_start, i)
-            if name_m:
-                call_name = name_m.group(1)
-                is_macro = prod[max(start, i - 32) : i].rstrip().endswith("!")
-                if (
-                    not is_macro
-                    and call_name not in NON_CALL_KEYWORDS
-                    and not _is_fn_def_header(prod, name_m.start(1))
-                ):
-                    prev_j = name_m.start(1) - 1
-                    while prev_j >= start and prod[prev_j].isspace():
-                        prev_j -= 1
-                    is_method = prev_j >= start and prod[prev_j] == "."
-                    is_deferred = defer_callbacks and (
-                        (not is_method and call_name in DEFERRED_CALLBACK_FREE_CALLS)
-                        or (
-                            is_method
-                            and (
-                                call_name in DEFERRED_CALLBACK_METHODS
-                                or call_name.startswith("connect_")
+            i = pos + 3
+            continue
+        if tok in ("drop", "std::mem::drop", "core::mem::drop"):
+            if active_count:
+                dm = DROP_CALL_RE.match(prod, pos, end)
+                if dm and not prod[max(0, pos - 16) : pos].rstrip().endswith("."):
+                    target = dm.group(1)
+                    for scope in reversed(scopes):
+                        for idx in range(len(scope) - 1, -1, -1):
+                            if scope[idx].guard == target:
+                                scope.pop(idx)
+                                active_count -= 1
+                                break
+                        else:
+                            continue
+                        break
+                    i = dm.end()
+                    continue
+            i = match.end()
+            continue
+        if tok == "(":
+            if active_count:
+                win_start = max(start, pos - 128)
+                name_m = CALL_NAME_RE.search(prod, win_start, pos)
+                if name_m:
+                    call_name = name_m.group(1)
+                    is_macro = prod[max(start, pos - 32) : pos].rstrip().endswith("!")
+                    if (
+                        not is_macro
+                        and call_name not in NON_CALL_KEYWORDS
+                        and not _is_fn_def_header(prod, name_m.start(1))
+                    ):
+                        prev_j = name_m.start(1) - 1
+                        while prev_j >= start and prod[prev_j].isspace():
+                            prev_j -= 1
+                        is_method = prev_j >= start and prod[prev_j] == "."
+                        is_deferred = defer_callbacks and (
+                            (not is_method and call_name in DEFERRED_CALLBACK_FREE_CALLS)
+                            or (
+                                is_method
+                                and (
+                                    call_name in DEFERRED_CALLBACK_METHODS
+                                    or call_name.startswith("connect_")
+                                )
                             )
                         )
-                    )
-                    if is_deferred:
-                        close_paren = find_matching_delimiter(prod, i, "(", ")")
-                        inner_end = (
-                            min(close_paren - 1, end)
-                            if close_paren > i + 1 and prod[close_paren - 1] == ")"
-                            else min(close_paren, end)
-                        )
-                        _scan_scoped_borrow_calls(
-                            prod,
-                            i + 1,
-                            inner_end,
-                            methods=methods,
-                            defer_callbacks=defer_callbacks,
-                            on_call=on_call,
-                        )
-                        i = min(close_paren, end)
-                        continue
-                    active_guards: list[_BorrowGuard] = [
-                        g for scope in scopes for g in scope
-                    ]
-                    on_call(call_name, i, is_method, active_guards)
-        i += 1
+                        if is_deferred:
+                            close_paren = find_matching_delimiter(prod, pos, "(", ")")
+                            inner_end = (
+                                min(close_paren - 1, end)
+                                if close_paren > pos + 1 and prod[close_paren - 1] == ")"
+                                else min(close_paren, end)
+                            )
+                            _scan_scoped_borrow_calls(
+                                prod,
+                                pos + 1,
+                                inner_end,
+                                methods=methods,
+                                defer_callbacks=defer_callbacks,
+                                on_call=on_call,
+                            )
+                            i = min(close_paren, end)
+                            continue
+                        active_guards: list[_BorrowGuard] = [
+                            g for scope in scopes for g in scope
+                        ]
+                        on_call(call_name, pos, is_method, active_guards)
+            i = pos + 1
+            continue
+        sk = skip_rust_literal(prod, pos)
+        i = min(sk, end) if sk > pos else pos + 1
 
 
 def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
@@ -880,31 +924,26 @@ def _scan_ui_refcell_source(rel: str, prod: str, out_errors: list[str]) -> None:
 
 
 def check_ui_refcell_borrow_across_handle(
-    repo_root: pathlib.Path, out_errors: list[str]
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
 ) -> None:
     """Reject passing a borrowed RefCell handle into a call while its borrow guard is alive."""
-    ui_dir = repo_root / "src" / "ui"
-    if not ui_dir.is_dir():
-        return
-    for path in sorted(ui_dir.rglob("*.rs")):
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src/ui"):
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
-        prod = strip_cfg_test_items(masked)
+        prod = scan.masked_prod(path)
         _scan_ui_refcell_source(rel, prod, out_errors)
 
 
 def check_recording_ui_borrow_mut_rebuilds(
-    repo_root: pathlib.Path, out_errors: list[str]
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
 ) -> None:
     """Reject Recording Mode UI rebuild or box-clearing calls while a borrow_mut guard is live."""
     path = repo_root / "src" / "ui" / "recording.rs"
     if not path.is_file():
         return
+    scan = ctx if ctx is not None else ScanContext(repo_root)
     rel = path.relative_to(repo_root).as_posix()
-    raw = path.read_text(encoding="utf-8")
-    masked = strip_rust_comments(raw, mask_literals=True)
-    prod = strip_cfg_test_items(masked)
+    prod = scan.masked_prod(path)
 
     def _on_call(
         call_name: str,
@@ -1062,17 +1101,16 @@ def _skip_leading_outer_attrs(
     return i, "\n".join(parts)
 
 
-def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+def check_windows_needless_return(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
     """Flag needless trailing `return ...;` statements inside `#[cfg(windows)]` blocks/fns."""
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return
-    for path in sorted(src_dir.rglob("*.rs")):
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        masked = strip_rust_comments(raw, mask_literals=True)
+        masked = scan.masked(path)
         checked_braces: set[int] = set()
-        for span_start, span_end in find_cfg_item_spans(masked, CFG_WINDOWS_RE):
+        for span_start, span_end in scan.cfg_spans(masked, CFG_WINDOWS_RE):
             bodies: list[int] = []
 
             attr_match = CFG_WINDOWS_RE.match(masked, span_start)
@@ -1096,7 +1134,7 @@ def check_windows_needless_return(repo_root: pathlib.Path, out_errors: list[str]
                     continue
                 stmt_start, stmt_text = last
                 if LEADING_RETURN_RE.match(stmt_text) and stmt_text.endswith(";"):
-                    line_no = masked.count("\n", 0, stmt_start) + 1
+                    line_no = scan.line_no(masked, stmt_start)
                     out_errors.append(
                         f"{rel}:{line_no}: needless trailing return inside cfg(windows) block; "
                         f"remove 'return' and the trailing ';'"
@@ -1109,16 +1147,15 @@ def _leading_outer_attrs_in_span(source: str, start: int, limit: int) -> str:
     return attrs
 
 
-def check_ungated_unix_test_paths(repo_root: pathlib.Path, out_errors: list[str]) -> None:
+def check_ungated_unix_test_paths(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
     """Flag un-gated Unix root-path literals passed to PathBuf::from/Path::new/Some in tests."""
-    src_dir = repo_root / "src"
-    if not src_dir.is_dir():
-        return
-    for path in sorted(src_dir.rglob("*.rs")):
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
-        raw = path.read_text(encoding="utf-8")
-        stripped = strip_rust_comments(raw, mask_literals=False)
-        for span_start, span_end in find_cfg_item_spans(
+        stripped = scan.stripped(path)
+        for span_start, span_end in scan.cfg_spans(
             stripped, CFG_TEST_RE, allow_field=True
         ):
             outer_attrs = (
@@ -1143,7 +1180,7 @@ def check_ungated_unix_test_paths(repo_root: pathlib.Path, out_errors: list[str]
                 lit = extract_single_string_literal(arg_text)
                 if lit is None or not UNIX_ROOT_PATH_RE.match(lit):
                     continue
-                line_no = stripped.count("\n", 0, span_start + arg_offset) + 1
+                line_no = scan.line_no(stripped, span_start + arg_offset)
                 out_errors.append(
                     f"{rel}:{line_no}: un-gated Unix root-path literal '{lit}' in #[cfg(test)]; "
                     f"derive platform-absolute paths from std::env::temp_dir() or gate the test with #[cfg(unix)]"

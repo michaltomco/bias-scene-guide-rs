@@ -62,6 +62,29 @@ USAGE
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("target root does not exist", proc.stderr)
 
+    def test_run_all_checks_does_not_serve_stale_cache_across_calls(self) -> None:
+        repo_a = self.make_repo("cache-iso-a")
+        self.assert_checks_pass(repo_a)
+
+        # Mutate an existing file in place to introduce a violation.
+        target_a = repo_a / "src/practice_groove.rs"
+        original_a = target_a.read_text(encoding="utf-8")
+        write_file(target_a, original_a + "\nuse gtk4::Widget;\n")
+        self.assert_checks_fail(repo_a, "src/practice_groove.rs", "gtk4::")
+
+        # Restore the file and confirm a fresh call in the same process sees the fix.
+        write_file(target_a, original_a)
+        self.assert_checks_pass(repo_a)
+
+        # Run against a distinct temp repo in the same process.
+        repo_b = self.make_repo("cache-iso-b")
+        self.assert_checks_pass(repo_b)
+        write_file(repo_b / "src/inner_allow.rs", "#![allow(clippy::too_many_arguments)]\n")
+        self.assert_checks_fail(repo_b, "src/inner_allow.rs", "inner Clippy allow")
+
+        # Re-check repo_a to confirm repo_b's results did not bleed over.
+        self.assert_checks_pass(repo_a)
+
     def test_doc_pointers_valid_and_dead(self) -> None:
         ok_repo = self.make_repo("doc-ok")
         self.assert_checks_pass(ok_repo)
