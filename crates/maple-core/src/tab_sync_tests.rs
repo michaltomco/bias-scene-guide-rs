@@ -467,14 +467,17 @@ fn cli_force_requires_apply_and_parses_with_apply() {
         );
         let mut out = Vec::new();
         let mut err_buf = Vec::new();
+        let notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
         let rc = run_tab_sync_with_deps(
             &s(&bad_args),
             &crate::audio_codec::FakeAudioCodec::new(),
             &Vec::new,
+            &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
             &mut out,
             &mut err_buf,
         );
         assert_eq!(rc, 2);
+        assert!(notified.borrow().is_empty());
         assert!(
             String::from_utf8(err_buf)
                 .unwrap()
@@ -777,13 +780,32 @@ fn finalize_calibration_matrix_covers_force_verdicts_json_stderr_and_preset_part
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let rc = finalize_calibration(&opts, &mut catalog, &target, &cal, &mut out, &mut err);
+        let notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
+        let rc = finalize_calibration(
+            &opts,
+            &mut catalog,
+            &target,
+            &cal,
+            &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+            &mut out,
+            &mut err,
+        );
         let stdout = String::from_utf8(out).unwrap();
         let stderr = String::from_utf8(err).unwrap();
 
         assert_eq!(
             rc, expect_rc,
             "case {label}: stdout={stdout} stderr={stderr}"
+        );
+        let expected_notifications = if expect_applied {
+            vec![Some("schism".to_string())]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            *notified.borrow(),
+            expected_notifications,
+            "case {label}: unexpected reload notifications"
         );
         assert_eq!(
             stderr.contains("--force"),
@@ -898,6 +920,7 @@ fn finalize_calibration_skips_preset_parts_for_percussion_and_supports_bias_fall
         &mut catalog_p,
         &target_p,
         &cal_p,
+        &|_| {},
         &mut out,
         &mut err,
     );
@@ -948,6 +971,7 @@ fn finalize_calibration_skips_preset_parts_for_percussion_and_supports_bias_fall
         &mut catalog_f,
         &target_f,
         &cal_f,
+        &|_| {},
         &mut out_f,
         &mut err_f,
     );
@@ -999,6 +1023,96 @@ fn extract_audio_features_decodes_lossless_and_lossy_via_audio_codec() {
     assert_eq!(fake.opened_specs().len(), 2);
     assert_eq!(fake.opened_specs()[0].path, flac_path);
     assert_eq!(fake.opened_specs()[1].path, opus_path);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finalize_calibration_does_not_notify_on_persistence_error_and_verify_skips_notify() {
+    // 1. Persistence error (missing tab source during apply) must not notify.
+    let (dir, songs_dir, songs_file, src_tab, score, _presets) =
+        seed_tab_sync_fixture("notify_persist_err");
+    let mut catalog = SongCatalog::new(songs_file.clone(), songs_dir.clone());
+    let missing_tab = dir.join("missing.gp");
+    let opts = CliOpts {
+        slug: "schism".to_string(),
+        tab_path: Some(missing_tab.clone()),
+        part_arg: Some("0".to_string()),
+        calibrate: true,
+        apply: true,
+        force: false,
+        json_out: true,
+        max_offset_s: DEFAULT_MAX_OFFSET_S,
+        songs_dir: songs_dir.clone(),
+        songs_file: songs_file.clone(),
+    };
+    let cal = CalibrationReport {
+        initial_report: make_stub_report(SyncVerdict::Fail(FailReason::NeedsOffset)),
+        calibrated_offset: 0.25,
+        calibrated_sync_anchors: vec![],
+        calibrated_report: make_stub_report(SyncVerdict::Pass),
+    };
+    let target = CalibrationTarget {
+        tab_path: &missing_tab,
+        score: &score,
+        resolved_part: Some(0),
+        load_presets: &Vec::new,
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
+    let rc = finalize_calibration(
+        &opts,
+        &mut catalog,
+        &target,
+        &cal,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 2);
+    assert!(notified.borrow().is_empty());
+
+    // 2. Verify mode (no --calibrate / --apply) must not notify.
+    let full_wav = songs_dir.join("schism/full.flac");
+    std::fs::write(&full_wav, b"placeholder").expect("write full track placeholder");
+    let fake = crate::audio_codec::FakeAudioCodec::new();
+    fake.insert_stereo_track(
+        &full_wav,
+        vec![0.0f32; SAMPLE_RATE as usize * 2],
+        SAMPLE_RATE,
+    );
+
+    let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+    let songs_dir_str = songs_dir.to_string_lossy().into_owned();
+    let songs_file_str = songs_file.to_string_lossy().into_owned();
+    let tab_str = src_tab.to_string_lossy().into_owned();
+    let mut v_out = Vec::new();
+    let mut v_err = Vec::new();
+    let v_notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
+    let v_rc = run_tab_sync_with_deps(
+        &s(&[
+            "schism",
+            "--tab",
+            &tab_str,
+            "--songs-dir",
+            &songs_dir_str,
+            "--songs-file",
+            &songs_file_str,
+            "--json",
+        ]),
+        &fake,
+        &Vec::new,
+        &|slug| v_notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut v_out,
+        &mut v_err,
+    );
+    assert!(v_rc == 0 || v_rc == 1, "unexpected verify rc={v_rc}");
+    assert!(v_notified.borrow().is_empty());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(v_out).unwrap()).expect("valid json stdout");
+    assert_eq!(parsed["slug"], "schism");
+    assert!(v_err.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
