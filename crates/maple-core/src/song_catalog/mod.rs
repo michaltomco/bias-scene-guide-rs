@@ -80,48 +80,73 @@ impl SongCatalog {
         fs::canonicalize(&self.songs_file).unwrap_or_else(|_| self.songs_file.clone())
     }
 
-    fn with_catalog<R>(&self, f: impl FnOnce(&CatalogFile) -> R) -> R {
-        #[cfg(test)]
-        self.read_count
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    fn reload_cache_if_needed(&self, cache: &mut CatalogCache) -> Result<(), String> {
         let target = self.resolved_target();
         let fp = FileFingerprint::of_path(&target);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let needs_reload = !cache.loaded || cache.fingerprint != fp;
-        if needs_reload {
-            match fp {
-                Some(ref cur_fp) => match fs::read_to_string(&target) {
-                    Ok(text) => match serde_json::from_str::<CatalogFile>(&text) {
-                        Ok(catalog) => {
-                            cache.catalog = catalog;
-                            cache.fingerprint = Some(cur_fp.clone());
-                            cache.loaded = true;
-                        }
-                        Err(e) => {
-                            eprintln!("failed to parse Song Catalog '{}': {e}", target.display());
-                            if !cache.loaded {
-                                cache.catalog = CatalogFile::default();
-                                cache.loaded = true;
-                            }
-                            cache.fingerprint = None;
-                        }
-                    },
+        if !needs_reload {
+            return Ok(());
+        }
+        match fp {
+            Some(ref cur_fp) => match fs::read_to_string(&target) {
+                Ok(text) => match serde_json::from_str::<CatalogFile>(&text) {
+                    Ok(catalog) => {
+                        cache.catalog = catalog;
+                        cache.fingerprint = Some(cur_fp.clone());
+                        cache.loaded = true;
+                        Ok(())
+                    }
                     Err(e) => {
-                        eprintln!("failed to read Song Catalog '{}': {e}", target.display());
+                        let msg =
+                            format!("failed to parse Song Catalog '{}': {e}", target.display());
+                        eprintln!("{msg}");
                         if !cache.loaded {
                             cache.catalog = CatalogFile::default();
                             cache.loaded = true;
                         }
                         cache.fingerprint = None;
+                        Err(msg)
                     }
                 },
-                None => {
-                    cache.catalog = CatalogFile::default();
+                Err(e) => {
+                    let msg = format!("failed to read Song Catalog '{}': {e}", target.display());
+                    eprintln!("{msg}");
+                    if !cache.loaded {
+                        cache.catalog = CatalogFile::default();
+                        cache.loaded = true;
+                    }
                     cache.fingerprint = None;
-                    cache.loaded = true;
+                    Err(msg)
                 }
+            },
+            None => {
+                cache.catalog = CatalogFile::default();
+                cache.fingerprint = None;
+                cache.loaded = true;
+                Ok(())
             }
         }
+    }
+
+    /// Refresh the cached `songs.json` if its fingerprint changed.
+    ///
+    /// On read or JSON parse failure, preserves the last valid cached catalog,
+    /// clears the cached fingerprint so subsequent calls retry, logs to stderr,
+    /// and returns `Err`.
+    pub fn try_refresh(&self) -> Result<(), String> {
+        #[cfg(test)]
+        self.read_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.reload_cache_if_needed(&mut cache)
+    }
+
+    fn with_catalog<R>(&self, f: impl FnOnce(&CatalogFile) -> R) -> R {
+        #[cfg(test)]
+        self.read_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.reload_cache_if_needed(&mut cache);
         f(&cache.catalog)
     }
 

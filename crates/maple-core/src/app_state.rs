@@ -240,6 +240,40 @@ pub struct InstrumentSwitchPlan {
     pub refresh_player_widgets: bool,
 }
 
+/// Compact refresh plan returned by [`AppState::reload_catalog`].
+#[derive(Clone, Debug, Default)]
+pub struct CatalogReloadPlan {
+    /// Non-`None` when `songs.json` could not be read or parsed; in-memory
+    /// state was preserved and no UI refresh should run.
+    pub catalog_error: Option<String>,
+    /// Refresh catalog-wide Songs / Repertoire Parts / Playlists views when open.
+    pub refresh_songs_dialog: bool,
+    /// `true` when the active **Song** matched `target_slug` (or `None`) and was
+    /// refreshed from disk.
+    pub active_song_reloaded: bool,
+    /// `true` when the active **Song** was removed from the **Song Catalog** and
+    /// disk; existing session/playback state was left intact.
+    pub active_song_removed: bool,
+    /// `true` when the player's audio tracks or duration changed and were reloaded.
+    pub audio_reloaded: bool,
+    /// Setup reconciliation plan (**Preset** / **Preset Set** / **Scene Change Timestamps**).
+    pub setup_plan: Option<SetupPlan>,
+    /// Force-reloaded **Tabs** / **Sync Anchors** / **Part** selection plan.
+    pub tabs_plan: Option<TabsUpdatePlan>,
+    /// Playback runtime outcome from re-syncing **Loops** (and updating scene markers).
+    pub playback: Option<RuntimeOutcome>,
+    /// Rebuild **Edit** drawer rows when open.
+    pub rebuild_edit_rows: bool,
+    /// Rebuild **Looper** drawer rows when open.
+    pub rebuild_loop_rows: bool,
+    /// Refresh **Tabs** drawer widgets when open.
+    pub refresh_tabs_widgets: bool,
+    /// Refresh player header/transport/timeline widgets.
+    pub refresh_player_widgets: bool,
+    /// Whether the **Auto-Switch** button should be sensitive.
+    pub auto_btn_sensitive: bool,
+}
+
 /// Production dependencies assembled by `src/ui/run.rs` for [`AppState::from_parts`].
 pub struct AppStateParts<P> {
     pub catalog: SongCatalog,
@@ -946,6 +980,131 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
     /// Core transition 4: stop an active **Take** preview via `PlaybackRuntime`.
     pub fn stop_take_preview(&mut self) -> RuntimeOutcome {
         self.playback.handle(PlaybackIntent::StopRecordingPreview)
+    }
+
+    /// Core transition 5: refresh `SongCatalog` from disk and plan live UI updates.
+    ///
+    /// - On `songs.json` read/parse error, preserves all in-memory state and
+    ///   returns a no-op plan carrying `catalog_error`.
+    /// - Always marks catalog-wide **Songs** / **Repertoire** / **Playlists**
+    ///   views for refresh on a valid catalog refresh.
+    /// - When an active **Song** is loaded (not in **Lick** mode) and
+    ///   `target_slug` is `None`/empty or matches the active **Song**'s slug,
+    ///   reconciles **Preset** / **Preset Set** setups, **Scene Change Timestamps**,
+    ///   **Tabs** / **Sync Anchors** / preferred **Part**, **Loops**, and (if
+    ///   tracks or duration changed) reloads the player tracks.
+    pub fn reload_catalog(&mut self, target_slug: Option<&str>) -> CatalogReloadPlan {
+        if let Err(err) = self.catalog.try_refresh() {
+            return CatalogReloadPlan {
+                catalog_error: Some(err),
+                ..CatalogReloadPlan::default()
+            };
+        }
+
+        let normalized_slug = target_slug.map(str::trim).filter(|s| !s.is_empty());
+        let active_slug = if self.in_lick_mode {
+            None
+        } else {
+            self.setup_session.song().map(|s| s.slug.clone())
+        };
+        let matches_active = active_slug
+            .as_deref()
+            .is_some_and(|cur| normalized_slug.is_none() || normalized_slug == Some(cur));
+
+        if !matches_active {
+            return CatalogReloadPlan {
+                refresh_songs_dialog: true,
+                ..CatalogReloadPlan::default()
+            };
+        }
+
+        let cur_slug = active_slug.expect("matches_active implies active_slug is Some");
+        let timeline_inst = self.setup_session.timeline_inst().to_string();
+        let Some(refreshed_song) =
+            self.catalog
+                .load_song_by_slug(&cur_slug, &self.bias_library.presets, &timeline_inst)
+        else {
+            return CatalogReloadPlan {
+                refresh_songs_dialog: true,
+                active_song_removed: true,
+                ..CatalogReloadPlan::default()
+            };
+        };
+
+        let audio_reloaded = self.loaded_song.as_ref().is_none_or(|cur| {
+            cur.slug != refreshed_song.slug
+                || (cur.duration - refreshed_song.duration).abs() > f64::EPSILON
+                || cur.tracks != refreshed_song.tracks
+        });
+
+        let setup_plan = self
+            .setup_session
+            .reconcile_after_catalog_change(&self.catalog, &self.bias_library.presets);
+        let marker_times = self
+            .setup_session
+            .markers()
+            .iter()
+            .map(|m| m.time)
+            .collect();
+        let _ = self.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+            times: marker_times,
+        });
+
+        if audio_reloaded {
+            self.playback.engines_mut().player.load_song(
+                &refreshed_song.slug,
+                refreshed_song.tracks.clone(),
+                refreshed_song.duration,
+            );
+            self.loaded_song = Some(LoadedSongState::from_song(&refreshed_song));
+        } else if let Some(loaded) = self.loaded_song.as_mut() {
+            loaded.title = refreshed_song.title.clone();
+        }
+
+        let tabs_plan = self.load_song_tabs(true, true);
+
+        let has_coord_loops = refreshed_song
+            .loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some());
+        let tab_grid = if has_coord_loops {
+            self.tabs_session.cached_beat_grid()
+        } else {
+            None
+        };
+        let loops = refreshed_song
+            .loops
+            .iter()
+            .map(|l| {
+                let (start_s, end_s) = crate::metronome::resolve_saved_loop_bounds(l, tab_grid);
+                LoopSpec {
+                    id: l.id.clone(),
+                    start_s,
+                    end_s,
+                }
+            })
+            .collect();
+        let playback = self.playback.handle(PlaybackIntent::SyncLoops {
+            loops,
+            seek_to_start: false,
+        });
+
+        let auto_btn_sensitive = !self.setup_session.markers().is_empty();
+        CatalogReloadPlan {
+            catalog_error: None,
+            refresh_songs_dialog: true,
+            active_song_reloaded: true,
+            active_song_removed: false,
+            audio_reloaded,
+            setup_plan: Some(setup_plan),
+            tabs_plan: Some(tabs_plan),
+            playback: Some(playback),
+            rebuild_edit_rows: true,
+            rebuild_loop_rows: true,
+            refresh_tabs_widgets: true,
+            refresh_player_widgets: true,
+            auto_btn_sensitive,
+        }
     }
 }
 

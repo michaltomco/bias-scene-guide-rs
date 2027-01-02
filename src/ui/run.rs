@@ -734,6 +734,7 @@ pub fn run(
             }
             schedule_prefs_save(&app_i, true);
         }
+        CtlIpcCommand::Reload { slug } => apply_catalog_reload(&app_i, slug.as_deref()),
     });
     start_ctl_ipc_listener(move |cmd| {
         ipc_tx.send(cmd);

@@ -3576,3 +3576,59 @@ fn test_legacy_tabs_retunings_key_deserializes_and_roundtrips_via_extra() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_try_refresh_preserves_cache_on_malformed_json_and_recovers() {
+    let dir = mk_temp_dir("try_refresh_malformed");
+    let (songs_file, songs_dir) = seed_catalog(&dir);
+    let catalog = SongCatalog::new(songs_file.clone(), songs_dir);
+
+    assert!(catalog.try_refresh().is_ok());
+    let presets = vec![mk_preset(
+        "Tool - Schism - Main",
+        "preset-uuid-1",
+        "AI Bass",
+    )];
+    let before = catalog
+        .load_song_by_slug("schism", &presets, "bass")
+        .expect("initial song");
+    assert_eq!(before.title, "Tool - Schism");
+
+    // Write malformed JSON -> try_refresh returns Err, cached data remains intact.
+    fs::write(&songs_file, "{ this is not valid json").unwrap();
+    let err = catalog
+        .try_refresh()
+        .expect_err("malformed json must return Err");
+    assert!(
+        err.contains("failed to parse Song Catalog"),
+        "unexpected error: {err}"
+    );
+    let during_error = catalog
+        .load_song_by_slug("schism", &presets, "bass")
+        .expect("last valid cached song preserved");
+    assert_eq!(during_error.title, "Tool - Schism");
+
+    // Repair file with updated title -> try_refresh retries (fingerprint was cleared) and reloads.
+    let updated = json!({
+        "songs": [
+            {
+                "slug": "schism",
+                "title": "Tool - Schism (Updated)",
+                "duration": 403.5,
+                "tracks": { "full": "schism/full.flac" }
+            }
+        ]
+    });
+    atomic_write_json(&songs_file, &updated).unwrap();
+    assert!(catalog.try_refresh().is_ok());
+    let after = catalog
+        .load_song_by_slug("schism", &presets, "bass")
+        .expect("repaired song loads");
+    assert_eq!(after.title, "Tool - Schism (Updated)");
+
+    // Missing songs.json returns Ok(()) cleanly without crashing.
+    fs::remove_file(&songs_file).unwrap();
+    assert!(catalog.try_refresh().is_ok());
+
+    let _ = fs::remove_dir_all(&dir);
+}

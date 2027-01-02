@@ -114,7 +114,6 @@ use gtk4::{
     Orientation, Overlay, PolicyType, ProgressBar, PropagationPhase, Scale, ScrolledWindow,
     SizeGroup, SizeGroupMode, SpinButton, Text, Widget, Window,
 };
-use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -1081,6 +1080,101 @@ pub(super) fn execute_activated_setup_plan(
         set_edit_error(&app.borrow(), Some(&err));
     } else if clear_edit_error {
         set_edit_error(&app.borrow(), None);
+    }
+}
+
+pub(super) fn apply_catalog_reload(app: &Rc<RefCell<App>>, slug: Option<&str>) {
+    let (
+        plan,
+        songs_open,
+        edit_open,
+        looper_open,
+        tabs_open,
+        save_prefs,
+        rebuild_semaphore,
+        refresh_scenes,
+        refresh_edit_bar,
+    ) = {
+        let mut a = app.borrow_mut();
+        let plan = a.core.reload_catalog(slug);
+        if plan.catalog_error.is_some() {
+            return;
+        }
+        if let Some(tabs_plan) = plan.tabs_plan.clone() {
+            execute_tabs_plan(&mut a, tabs_plan);
+        }
+        let save_prefs = plan
+            .setup_plan
+            .as_ref()
+            .is_some_and(|sp| sp.prefs_patch.is_some());
+        let rebuild_semaphore = plan
+            .setup_plan
+            .as_ref()
+            .is_some_and(|sp| sp.rebuild_scene_semaphore);
+        let refresh_scenes = plan
+            .setup_plan
+            .as_ref()
+            .is_some_and(|sp| sp.refresh_scene_buttons);
+        let refresh_edit_bar = plan
+            .setup_plan
+            .as_ref()
+            .is_some_and(|sp| sp.refresh_edit_set_bar);
+        let songs_open = a.core.dropdowns.is_open(OverlayId::Songs);
+        let edit_open = a.core.dropdowns.is_open(OverlayId::Edit);
+        let looper_open = a.core.dropdowns.is_open(OverlayId::Looper);
+        let tabs_open = a.core.dropdowns.is_tabs_open();
+        (
+            plan,
+            songs_open,
+            edit_open,
+            looper_open,
+            tabs_open,
+            save_prefs,
+            rebuild_semaphore,
+            refresh_scenes,
+            refresh_edit_bar,
+        )
+    };
+
+    if save_prefs {
+        save_current_prefs(&app.borrow());
+    }
+    if plan.refresh_songs_dialog && songs_open {
+        rebuild_songs_rows(app);
+        rebuild_parts_rows(app);
+        rebuild_playlists_tab(app);
+        refresh_songs_add_btn(&app.borrow());
+    }
+    if let Some(ref outcome) = plan.playback {
+        apply_playback_outcome(app, outcome);
+    }
+    if plan.active_song_reloaded {
+        if let Some(views) = shell::try_ui_shell() {
+            views.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
+        }
+        if refresh_edit_bar {
+            refresh_edit_set_bar(&app.borrow());
+        }
+        if rebuild_semaphore {
+            rebuild_scene_semaphore(app);
+        }
+        if refresh_scenes {
+            refresh_scene_btns(&app.borrow());
+        }
+        if plan.rebuild_edit_rows && edit_open {
+            rebuild_edit_rows(app);
+            schedule_reposition_toolbar_dropdowns(app);
+        }
+        if plan.rebuild_loop_rows && looper_open {
+            rebuild_loop_rows(app);
+        }
+        if plan.refresh_tabs_widgets && tabs_open {
+            refresh_tabs_widgets(app);
+            refresh_tabs_sourcing_ui(app);
+        }
+        if plan.refresh_player_widgets {
+            refresh_player_widgets(&app.borrow());
+        }
     }
 }
 
