@@ -274,7 +274,7 @@ pub(in crate::ui) fn start_rec_capture_live(app: &Rc<RefCell<App>>) {
         (
             snap.layout.is_some(),
             snap.selected_loop.is_some(),
-            a.rec_input_port.clone(),
+            a.core.devices.rec_input_port(),
         )
     };
     let outcome = dispatch_playback(

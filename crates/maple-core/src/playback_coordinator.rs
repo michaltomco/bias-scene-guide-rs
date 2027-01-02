@@ -695,6 +695,14 @@ where
         self.engines.practice = engine;
     }
 
+    pub fn set_loop_count_in_prefs(&mut self, loop_count_in: bool, loop_silent_count_in: bool) {
+        self.state.loop_count_in = loop_count_in;
+        self.state.loop_silent_count_in = loop_silent_count_in;
+        self.engines
+            .recording
+            .set_silent_count_in(loop_silent_count_in);
+    }
+
     #[cfg(test)]
     pub fn configure_speed_ramp(&mut self, config: Option<SpeedRampConfig>) -> RuntimeOutcome {
         let mut outcome = RuntimeOutcome::default();

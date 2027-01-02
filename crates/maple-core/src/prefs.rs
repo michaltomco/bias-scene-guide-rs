@@ -165,6 +165,93 @@ pub struct UserPrefs {
     pub last_preset_guitar_uuid: String,
 }
 
+/// Core domain preferences owned and round-tripped by `AppState`.
+/// Pure UI-chrome fields (`card_width`, `card_height`, `theme_mode`,
+/// `hover_help_delay`, `hover_dropdowns`, `repertoire_sort`, `practice_hub_tab`)
+/// and shell-only fields stay on `UserPrefs` / the GTK shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorePrefs {
+    pub auto_switch: bool,
+    pub last_song: String,
+    pub last_preset_uuid: String,
+    pub last_preset_set_id: String,
+    pub last_preset_bass_uuid: String,
+    pub last_preset_guitar_uuid: String,
+    pub rec_input_port: String,
+    pub bias_output_sink: String,
+    pub midi_output_port: String,
+    pub metronome_volume: i32,
+    pub metronome_sound: MetronomeSound,
+    pub metronome_offset_ms: i32,
+    pub loop_count_in: bool,
+    pub loop_silent_count_in: bool,
+    pub routine_cue_chime: bool,
+    pub last_routine_id: String,
+    pub custom_tunings: Vec<CustomTuning>,
+    pub tuner_tuning_midi: Vec<i32>,
+    pub tuner_tuning_bass_midi: Vec<i32>,
+    pub tuner_tuning_guitar_midi: Vec<i32>,
+    pub tuner_fold_octaves: bool,
+    pub instrument_detection_enabled: bool,
+    pub focusrite_auto_inst_air: bool,
+}
+
+impl UserPrefs {
+    pub fn core_prefs(&self) -> CorePrefs {
+        CorePrefs {
+            auto_switch: self.auto_switch,
+            last_song: self.last_song.clone(),
+            last_preset_uuid: self.last_preset_uuid.clone(),
+            last_preset_set_id: self.last_preset_set_id.clone(),
+            last_preset_bass_uuid: self.last_preset_bass_uuid.clone(),
+            last_preset_guitar_uuid: self.last_preset_guitar_uuid.clone(),
+            rec_input_port: self.rec_input_port.clone(),
+            bias_output_sink: self.bias_output_sink.clone(),
+            midi_output_port: self.midi_output_port.clone(),
+            metronome_volume: self.metronome_volume,
+            metronome_sound: self.metronome_sound,
+            metronome_offset_ms: self.metronome_offset_ms,
+            loop_count_in: self.loop_count_in,
+            loop_silent_count_in: self.loop_silent_count_in,
+            routine_cue_chime: self.routine_cue_chime,
+            last_routine_id: self.last_routine_id.clone(),
+            custom_tunings: self.custom_tunings.clone(),
+            tuner_tuning_midi: self.tuner_tuning_midi.clone(),
+            tuner_tuning_bass_midi: self.tuner_tuning_bass_midi.clone(),
+            tuner_tuning_guitar_midi: self.tuner_tuning_guitar_midi.clone(),
+            tuner_fold_octaves: self.tuner_fold_octaves,
+            instrument_detection_enabled: self.instrument_detection_enabled,
+            focusrite_auto_inst_air: self.focusrite_auto_inst_air,
+        }
+    }
+
+    pub fn apply_core_prefs(&mut self, core: &CorePrefs) {
+        self.auto_switch = core.auto_switch;
+        self.last_song = core.last_song.clone();
+        self.last_preset_uuid = core.last_preset_uuid.clone();
+        self.last_preset_set_id = core.last_preset_set_id.clone();
+        self.last_preset_bass_uuid = core.last_preset_bass_uuid.clone();
+        self.last_preset_guitar_uuid = core.last_preset_guitar_uuid.clone();
+        self.rec_input_port = core.rec_input_port.clone();
+        self.bias_output_sink = core.bias_output_sink.clone();
+        self.midi_output_port = core.midi_output_port.clone();
+        self.metronome_volume = core.metronome_volume;
+        self.metronome_sound = core.metronome_sound;
+        self.metronome_offset_ms = core.metronome_offset_ms;
+        self.loop_count_in = core.loop_count_in;
+        self.loop_silent_count_in = core.loop_silent_count_in;
+        self.routine_cue_chime = core.routine_cue_chime;
+        self.last_routine_id = core.last_routine_id.clone();
+        self.custom_tunings = core.custom_tunings.clone();
+        self.tuner_tuning_midi = core.tuner_tuning_midi.clone();
+        self.tuner_tuning_bass_midi = core.tuner_tuning_bass_midi.clone();
+        self.tuner_tuning_guitar_midi = core.tuner_tuning_guitar_midi.clone();
+        self.tuner_fold_octaves = core.tuner_fold_octaves;
+        self.instrument_detection_enabled = core.instrument_detection_enabled;
+        self.focusrite_auto_inst_air = core.focusrite_auto_inst_air;
+    }
+}
+
 pub fn upsert_custom_tuning_in(list: &mut Vec<CustomTuning>, tuning: CustomTuning) -> bool {
     let name = tuning.name.trim().to_string();
     if name.is_empty() || !is_valid_tuning(&tuning.tuning_midi) {

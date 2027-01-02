@@ -2325,3 +2325,108 @@ fn headless_tabs_import_offset_part_and_remove_through_app_state() {
         .expect("convertible import via FakeTabConverter");
     assert!(!state.catalog.song_tabs_cfg("song-a").file.is_empty());
 }
+
+#[test]
+fn app_state_metronome_volume_and_auto_unmute() {
+    let root = TempDir::new("metro-unmute");
+    let (_tmp, state) = make_headless_state(&root.0);
+
+    state.audio_settings.set_click_muted(true);
+    assert_eq!(state.set_metronome_volume_pct(0.4), 0);
+    assert!(state.audio_settings.is_click_muted());
+
+    assert_eq!(state.set_metronome_volume_pct(72.0), 72);
+    assert!(!state.audio_settings.is_click_muted());
+    assert_eq!(state.metronome_volume(), 72);
+
+    assert_eq!(state.set_metronome_volume_pct(150.0), 100);
+    assert_eq!(state.metronome_volume(), 100);
+}
+
+#[test]
+fn app_state_device_config_shares_handles_and_propagates_di_port() {
+    let root = TempDir::new("device-config");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let shared_di = state.devices.rec_input_port_handle();
+    let shared_sink = state.devices.bias_output_sink_handle();
+
+    assert!(state.set_rec_input_port("Scarlett:capture_1".to_string(), true));
+    assert_eq!(shared_di.lock().unwrap().as_str(), "Scarlett:capture_1");
+    assert_eq!(state.devices.rec_input_port(), "Scarlett:capture_1");
+    assert!(!state.set_rec_input_port("Scarlett:capture_1".to_string(), true));
+
+    state.set_bias_output_sink("alsa_output.scarlett".to_string());
+    assert_eq!(shared_sink.lock().unwrap().as_str(), "alsa_output.scarlett");
+    assert_eq!(state.devices.bias_output_sink(), "alsa_output.scarlett");
+
+    assert!(state.set_midi_output_port("Maple MIDI".to_string()));
+    assert_eq!(state.devices.midi_output_port(), "Maple MIDI");
+    assert!(!state.set_midi_output_port("Maple MIDI".to_string()));
+}
+
+#[test]
+fn app_state_core_prefs_round_trip_preserves_ui_chrome() {
+    use crate::click_audio::MetronomeSound;
+    use crate::prefs::{HoverHelpDelay, PracticeHubTab, UserPrefs, load_prefs, save_prefs};
+    use crate::repertoire::RepertoireSort;
+    use crate::theme::ThemeMode;
+
+    let root = TempDir::new("core-prefs-rt");
+    let prefs_path = root.0.join("state.json");
+
+    let (_tmp_src, mut src) = make_headless_state(&root.0);
+    src.set_rec_input_port("Scarlett:capture_2".to_string(), false);
+    src.set_bias_output_sink("alsa_output.test_sink".to_string());
+    src.set_midi_output_port("Maple MIDI Out".to_string());
+    src.set_metronome_volume_pct(42.0);
+    src.audio_settings
+        .set_metronome_sound(MetronomeSound::Cowbell);
+    src.audio_settings.set_metronome_offset_ms(-35);
+    src.playback.set_loop_count_in_prefs(true, true);
+    src.routines.routine_cue_chime = false;
+    src.routines.last_routine_id = "warmup-1".to_string();
+    src.inst_detect.set_focusrite_auto(false);
+    // Uncalibrated headless profile cannot enable live detection.
+    assert!(!src.inst_detect.set_enabled(true));
+
+    // Seed pure UI-chrome fields separately and confirm core export/apply leaves them intact.
+    let mut disk = UserPrefs {
+        card_width: 980,
+        card_height: 640,
+        theme_mode: ThemeMode::Light,
+        hover_help_delay: HoverHelpDelay::TwoSeconds,
+        hover_dropdowns: true,
+        repertoire_sort: RepertoireSort::Title,
+        practice_hub_tab: PracticeHubTab::Licks,
+        ..UserPrefs::default()
+    };
+    disk.apply_core_prefs(&src.export_core_prefs());
+    save_prefs(&prefs_path, &disk).expect("save prefs");
+
+    let loaded = load_prefs(&prefs_path);
+    assert_eq!(loaded.card_width, 980);
+    assert_eq!(loaded.card_height, 640);
+    assert_eq!(loaded.theme_mode, ThemeMode::Light);
+    assert_eq!(loaded.hover_help_delay, HoverHelpDelay::TwoSeconds);
+    assert!(loaded.hover_dropdowns);
+    assert_eq!(loaded.repertoire_sort, RepertoireSort::Title);
+    assert_eq!(loaded.practice_hub_tab, PracticeHubTab::Licks);
+
+    let (_tmp_dst, mut dst) = make_headless_state(&root.0);
+    dst.apply_core_prefs(&loaded.core_prefs(), true);
+    assert_eq!(dst.devices.rec_input_port(), "Scarlett:capture_2");
+    assert_eq!(dst.devices.bias_output_sink(), "alsa_output.test_sink");
+    assert_eq!(dst.devices.midi_output_port(), "Maple MIDI Out");
+    assert_eq!(dst.metronome_volume(), 42);
+    assert_eq!(
+        dst.audio_settings.metronome_sound(),
+        MetronomeSound::Cowbell
+    );
+    assert_eq!(dst.audio_settings.metronome_offset_ms(), -35);
+    assert!(dst.playback.state().loop_count_in);
+    assert!(dst.playback.state().loop_silent_count_in);
+    assert!(!dst.routines.routine_cue_chime);
+    assert_eq!(dst.routines.last_routine_id, "warmup-1");
+    assert!(!dst.inst_detect.snapshot().focusrite_auto_inst_air);
+    assert!(!dst.inst_detect.snapshot().enabled);
+}

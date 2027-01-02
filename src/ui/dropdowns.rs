@@ -513,7 +513,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
         OverlayId::Tuner => {
             {
                 let mut a = app.borrow_mut();
-                let port = a.rec_input_port.clone();
+                let port = a.core.devices.rec_input_port();
                 a.core.tuner.open(port);
                 if let Some(views) = shell::try_ui_shell() {
                     views.tuner.canvas.queue_draw();
@@ -788,11 +788,12 @@ pub(super) fn refresh_compact_overflow_widgets(a: &App) {
     let met_on = a.pb().metronome_enabled;
     kit::set_state(&ov.met_toggle.0, kit::UiState::Active, met_on);
     ov.met_toggle.1.queue_draw();
+    let active_sound = a.core.audio_settings.metronome_sound();
     for (sound, btn, icon) in &ov.met_sound_btns {
-        kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
+        kit::set_state(btn, kit::UiState::Active, *sound == active_sound);
         icon.queue_draw();
     }
-    let vol = a.metronome_volume.clamp(0, 100);
+    let vol = a.core.metronome_volume().clamp(0, 100);
     if (ov.met_scale.value() - vol as f64).abs() > 0.5 {
         ov.met_scale.set_value(vol as f64);
     }
