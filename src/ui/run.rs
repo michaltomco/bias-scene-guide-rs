@@ -64,7 +64,6 @@ pub fn run(
     let recall_emit: RecallUiEmit = Arc::new(move |ev| recall_tx.send(ev));
     let init_recall = RecallUiState::new(
         practice_wet_hub.clone(),
-        practice_audio_io.clone(),
         prefs.recall_enabled,
         prefs.recall_duration_mins,
         prefs.recall_export_format,

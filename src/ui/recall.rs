@@ -3,23 +3,22 @@
 //! and Settings drawer section.
 
 use super::*;
-use crate::audio_io::{AudioPlayback, WetAudioHub};
+use crate::audio_io::WetAudioHub;
 use crate::lick_library::{
     Lick, LickInstrument, SaveRecallLickRequest, default_recall_lick_title, parse_tags_csv,
     save_recall_slice_as_lick,
 };
 use crate::recall_buffer::{
     DEFAULT_WAVEFORM_BINS, DURATION_PRESETS_MINS, RecallAuditionEvent, RecallChangeCallback,
-    RecallEngine, RecallExportFormat, RecallSnapshot, RecallStatus, SAMPLE_RATE,
-    default_export_stem, expand_export_dir, export_recall_slice, normalize_recall_duration_mins,
-    resolve_export_path,
+    RecallExportFormat, RecallSession, RecallSnapshot, RecallStatus, SAMPLE_RATE,
+    default_export_stem, expand_export_dir, export_recall_slice, resolve_export_path,
 };
 use crate::util::{home_dir, local_timestamp_ymd_hm, recall_dir_path};
 use gtk4::cairo::Context;
 use gtk4::{Stack, StackTransitionType};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 const HANDLE_HIT_PX: f64 = 10.0;
 const DRAG_SEEK_THRESHOLD_PX: f64 = 4.0;
@@ -198,16 +197,7 @@ pub(super) struct RecallWidgets {
 }
 
 pub(super) struct RecallUiState {
-    pub(super) enabled: bool,
-    pub(super) duration_mins: u16,
-    pub(super) export_format: RecallExportFormat,
-    pub(super) export_dir: String,
-    pub(super) engine: RecallEngine,
-    pub(super) audition_loop: bool,
-    pub(super) audition_loop_flag: Arc<AtomicBool>,
-    pub(super) audition_bounds: Arc<Mutex<(usize, usize)>>,
-    pub(super) audition_active_seq: Option<u64>,
-    pub(super) snapshot: Option<RecallSnapshot>,
+    pub(super) session: RecallSession,
     pub(super) mode: RecallPopoverMode,
     pub(super) exporting: bool,
     pub(super) saving_lick: bool,
@@ -229,7 +219,6 @@ pub(super) struct RecallUiState {
 impl RecallUiState {
     pub(super) fn new(
         hub: WetAudioHub,
-        _playback: Arc<dyn AudioPlayback>,
         enabled: bool,
         duration_mins: u16,
         export_format: RecallExportFormat,
@@ -240,18 +229,15 @@ impl RecallUiState {
         let on_change: RecallChangeCallback = Arc::new(move || {
             emit_eng(RecallUiEvent::EngineUpdated);
         });
-        let dur_norm = normalize_recall_duration_mins(duration_mins);
         Self {
-            enabled,
-            duration_mins: dur_norm,
-            export_format,
-            export_dir,
-            engine: RecallEngine::new(hub, enabled, dur_norm, Some(on_change)),
-            audition_loop: false,
-            audition_loop_flag: Arc::new(AtomicBool::new(false)),
-            audition_bounds: Arc::new(Mutex::new((0, 0))),
-            audition_active_seq: None,
-            snapshot: None,
+            session: RecallSession::new(
+                hub,
+                enabled,
+                duration_mins,
+                export_format,
+                export_dir,
+                Some(on_change),
+            ),
             mode: RecallPopoverMode::ExportFile,
             exporting: false,
             saving_lick: false,
@@ -272,7 +258,7 @@ impl RecallUiState {
     }
 
     pub(super) fn stop_audition(&mut self) {
-        self.audition_active_seq = None;
+        self.session.audition_active_seq = None;
     }
 
     pub(super) fn cancel_clear_confirm(&mut self) {
@@ -292,9 +278,9 @@ impl RecallUiState {
     }
 
     pub(super) fn sync_audition_bounds(&self) {
-        if let Some(ref snap) = self.snapshot {
+        if let Some(ref snap) = self.session.snapshot {
             let range = snap.trim_frame_range();
-            *self.audition_bounds.lock().unwrap() = range;
+            *self.session.audition_bounds.lock().unwrap() = range;
         }
     }
 
@@ -302,8 +288,8 @@ impl RecallUiState {
         self.stop_audition();
         self.cancel_clear_confirm();
         self.cancel_toast_timer();
-        self.snapshot = None;
-        self.engine.shutdown();
+        self.session.snapshot = None;
+        self.session.engine.shutdown();
     }
 }
 
@@ -332,7 +318,7 @@ pub(super) fn build_recall_pill(app: &Rc<RefCell<App>>) -> (Button, kit::IconVie
 pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallDrawerWidgets) {
     let (ctx, init_fmt) = {
         let a = app.borrow();
-        (a.kit_ctx(), a.recall.export_format)
+        (a.kit_ctx(), a.recall.session.export_format)
     };
 
     let body = gtk4::Box::new(Orientation::Vertical, 8);
@@ -387,7 +373,7 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     pause_btn.connect_clicked(move |_| {
         {
             let mut a = app_pb.borrow_mut();
-            let _ = a.recall.engine.toggle_manual_paused();
+            let _ = a.recall.session.engine.toggle_manual_paused();
         }
         refresh_recall_ui(&app_pb.borrow());
     });
@@ -559,9 +545,12 @@ pub(super) fn build_recall_drawer(app: &Rc<RefCell<App>>) -> (gtk4::Box, RecallD
     loop_btn.button.connect_clicked(move |_| {
         {
             let mut a = app_lp.borrow_mut();
-            a.recall.audition_loop = !a.recall.audition_loop;
-            let on = a.recall.audition_loop;
-            a.recall.audition_loop_flag.store(on, Ordering::Release);
+            a.recall.session.audition_loop = !a.recall.session.audition_loop;
+            let on = a.recall.session.audition_loop;
+            a.recall
+                .session
+                .audition_loop_flag
+                .store(on, Ordering::Release);
         }
         refresh_recall_ui(&app_lp.borrow());
     });
@@ -841,9 +830,9 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
     let (init_enabled, init_dur, init_dir) = {
         let a = app.borrow();
         (
-            a.recall.enabled,
-            a.recall.duration_mins,
-            a.recall.export_dir.clone(),
+            a.recall.session.enabled,
+            a.recall.session.duration_mins,
+            a.recall.session.export_dir.clone(),
         )
     };
 
@@ -856,11 +845,11 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
         move |on| {
             let should_close = {
                 let mut a = app_ec.borrow_mut();
-                if a.recall.syncing_settings || a.recall.enabled == on {
+                if a.recall.syncing_settings || a.recall.session.enabled == on {
                     return;
                 }
-                a.recall.enabled = on;
-                a.recall.engine.set_enabled(on);
+                a.recall.session.enabled = on;
+                a.recall.session.engine.set_enabled(on);
                 !on && a.core.dropdowns.is_open(OverlayId::Recall)
             };
             if should_close {
@@ -886,8 +875,8 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
         move |mins| {
             {
                 let mut a = app_db.borrow_mut();
-                let norm = a.recall.engine.set_duration_mins(mins);
-                a.recall.duration_mins = norm;
+                let norm = a.recall.session.engine.set_duration_mins(mins);
+                a.recall.session.duration_mins = norm;
             }
             refresh_recall_ui(&app_db.borrow());
             schedule_prefs_save(&app_db, true);
@@ -909,10 +898,10 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
         let txt = e.text().trim().to_string();
         let changed = {
             let mut a = app_de.borrow_mut();
-            if a.recall.syncing_settings || a.recall.export_dir == txt {
+            if a.recall.syncing_settings || a.recall.session.export_dir == txt {
                 false
             } else {
-                a.recall.export_dir = txt;
+                a.recall.session.export_dir = txt;
                 true
             }
         };
@@ -950,7 +939,7 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
             {
                 let path_str = path.to_string_lossy().to_string();
                 entry_c.set_text(&path_str);
-                app_c.borrow_mut().recall.export_dir = path_str;
+                app_c.borrow_mut().recall.session.export_dir = path_str;
                 schedule_prefs_save(&app_c, true);
             }
         });
@@ -975,8 +964,8 @@ pub(super) fn refresh_recall_btn(a: &App) {
     let Some(ref btn) = rw.pill_btn else {
         return;
     };
-    btn.set_visible(a.recall.enabled);
-    if !a.recall.enabled {
+    btn.set_visible(a.recall.session.enabled);
+    if !a.recall.session.enabled {
         return;
     }
     btn.set_sensitive(!a.rec_running());
@@ -993,11 +982,12 @@ pub(super) fn refresh_recall_ui(a: &App) {
         return;
     };
     let rw = sw.recall.borrow();
-    let eng_snap = a.recall.engine.ui_snapshot();
+    let eng_snap = a.recall.session.engine.ui_snapshot();
 
     if let Some(ref badge_lbl) = rw.refresh_badge_lbl {
         let snap_dur = a
             .recall
+            .session
             .snapshot
             .as_ref()
             .map(|s| s.duration_s())
@@ -1014,6 +1004,7 @@ pub(super) fn refresh_recall_ui(a: &App) {
     }
     let has_snap = a
         .recall
+        .session
         .snapshot
         .as_ref()
         .is_some_and(|s| s.frame_count() > 0 && s.duration_s() > 0.001);
@@ -1061,10 +1052,10 @@ pub(super) fn refresh_recall_ui(a: &App) {
         ab.set_active(is_playing);
     }
     if let Some(ref lb) = rw.loop_btn {
-        lb.set_active(a.recall.audition_loop);
+        lb.set_active(a.recall.session.audition_loop);
     }
     if let Some(ref fs) = rw.fmt_seg {
-        fs.set_active(a.recall.export_format);
+        fs.set_active(a.recall.session.export_format);
     }
     if let Some(ref el) = rw.export_lbl {
         el.set_text(if a.recall.exporting {
@@ -1144,8 +1135,8 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
     let (file_entry, default_stem, title_entry, default_title, tags_entry) = {
         let mut a = app.borrow_mut();
         a.recall.cancel_clear_confirm();
-        let snap = a.recall.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
-        a.recall.snapshot = Some(snap);
+        let snap = a.recall.session.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
+        a.recall.session.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
         let ts = local_timestamp_ymd_hm();
         let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
@@ -1187,7 +1178,7 @@ pub(super) fn on_recall_close(app: &Rc<RefCell<App>>) {
     {
         let mut a = app.borrow_mut();
         a.recall.cancel_clear_confirm();
-        a.recall.snapshot = None;
+        a.recall.session.snapshot = None;
     }
     dispatch_playback(app, PlaybackIntent::StopRecallAudition);
 }
@@ -1196,8 +1187,8 @@ fn refresh_recall_snapshot(app: &Rc<RefCell<App>>) {
     dispatch_playback(app, PlaybackIntent::StopRecallAudition);
     {
         let mut a = app.borrow_mut();
-        let snap = a.recall.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
-        a.recall.snapshot = Some(snap);
+        let snap = a.recall.session.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
+        a.recall.session.snapshot = Some(snap);
         a.recall.sync_audition_bounds();
     }
     refresh_recall_ui(&app.borrow());
@@ -1206,10 +1197,10 @@ fn refresh_recall_snapshot(app: &Rc<RefCell<App>>) {
 fn set_recall_export_format(app: &Rc<RefCell<App>>, fmt: RecallExportFormat) {
     {
         let mut a = app.borrow_mut();
-        if a.recall.export_format == fmt {
+        if a.recall.session.export_format == fmt {
             return;
         }
-        a.recall.export_format = fmt;
+        a.recall.session.export_format = fmt;
     }
     refresh_recall_ui(&app.borrow());
     schedule_prefs_save(app, true);
@@ -1219,8 +1210,8 @@ fn on_recall_clear_confirmed(app: &Rc<RefCell<App>>) {
     dispatch_playback(app, PlaybackIntent::StopRecallAudition);
     {
         let mut a = app.borrow_mut();
-        a.recall.engine.clear();
-        a.recall.snapshot = Some(RecallSnapshot::from_samples(
+        a.recall.session.engine.clear();
+        a.recall.session.snapshot = Some(RecallSnapshot::from_samples(
             Vec::new(),
             DEFAULT_WAVEFORM_BINS,
         ));
@@ -1242,13 +1233,14 @@ pub(super) fn toggle_recall_audition(app: &Rc<RefCell<App>>) {
         let mut a = app.borrow_mut();
         let has_frames = a
             .recall
+            .session
             .snapshot
             .as_ref()
             .is_some_and(|s| s.frame_count() > 0);
         if !has_frames {
             return;
         }
-        if let Some(ref mut snap) = a.recall.snapshot
+        if let Some(ref mut snap) = a.recall.session.snapshot
             && (snap.playhead_s >= snap.trim_end_s - 0.05 || snap.playhead_s < snap.trim_start_s)
         {
             snap.playhead_s = snap.trim_start_s;
@@ -1263,7 +1255,7 @@ fn start_recall_audition(app: &Rc<RefCell<App>>) {
     };
     let outcome = dispatch_playback(app, PlaybackIntent::StartRecallAudition(req));
     if let Some(seq) = outcome.recall_seq {
-        app.borrow_mut().recall.audition_active_seq = Some(seq);
+        app.borrow_mut().recall.session.audition_active_seq = Some(seq);
     }
     if let Some(msg) = outcome.error {
         eprintln!("recall audition failed: {msg}");
@@ -1272,12 +1264,12 @@ fn start_recall_audition(app: &Rc<RefCell<App>>) {
 }
 
 fn build_audition_request(a: &App) -> Option<crate::playback_coordinator::RecallAuditionRequest> {
-    let snap = a.recall.snapshot.as_ref()?;
+    let snap = a.recall.session.snapshot.as_ref()?;
     let samples = snap.samples.clone();
     let cursor_frame = (snap.playhead_s * SAMPLE_RATE as f64).round().max(0.0) as usize;
     let bounds_range = snap.trim_frame_range();
-    let loop_flag = a.recall.audition_loop_flag.clone();
-    let bounds = a.recall.audition_bounds.clone();
+    let loop_flag = a.recall.session.audition_loop_flag.clone();
+    let bounds = a.recall.session.audition_bounds.clone();
     *bounds.lock().unwrap() = bounds_range;
     let emit = a.recall.ui_emit.clone();
     Some(crate::playback_coordinator::RecallAuditionRequest {
@@ -1299,15 +1291,19 @@ fn start_recall_export(app: &Rc<RefCell<App>>) {
         if a.recall.exporting {
             return;
         }
-        let Some(ref snap) = a.recall.snapshot else {
+        let Some(ref snap) = a.recall.session.snapshot else {
             return;
         };
         let slice = snap.slice_samples().to_vec();
         if slice.is_empty() {
             return;
         }
-        let format = a.recall.export_format;
-        let dir = expand_export_dir(&a.recall.export_dir, &home_dir(), &recall_dir_path());
+        let format = a.recall.session.export_format;
+        let dir = expand_export_dir(
+            &a.recall.session.export_dir,
+            &home_dir(),
+            &recall_dir_path(),
+        );
         let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let fallback = default_export_stem(slug, &local_timestamp_ymd_hm());
         let user_input = shell::ui_widgets()
@@ -1348,7 +1344,7 @@ fn start_recall_save_lick(app: &Rc<RefCell<App>>) {
         if a.recall.saving_lick {
             return;
         }
-        let Some(ref snap) = a.recall.snapshot else {
+        let Some(ref snap) = a.recall.session.snapshot else {
             return;
         };
         let slice = snap.slice_samples().to_vec();
@@ -1517,8 +1513,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
         RecallUiEvent::Audition(aev) => match aev {
             RecallAuditionEvent::Progress { seq, pos_s } => {
                 let mut a = app.borrow_mut();
-                if a.recall.audition_active_seq == Some(seq)
-                    && let Some(ref mut snap) = a.recall.snapshot
+                if a.recall.session.audition_active_seq == Some(seq)
+                    && let Some(ref mut snap) = a.recall.session.snapshot
                 {
                     snap.playhead_s = pos_s.clamp(snap.trim_start_s, snap.trim_end_s);
                     if let Some(sw) = shell::ui_widgets()
@@ -1536,9 +1532,9 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                         .engines_mut()
                         .recall_audition
                         .clear_if_finished(seq);
-                    if a.recall.audition_active_seq == Some(seq) {
-                        a.recall.audition_active_seq = None;
-                        if let Some(ref mut snap) = a.recall.snapshot {
+                    if a.recall.session.audition_active_seq == Some(seq) {
+                        a.recall.session.audition_active_seq = None;
+                        if let Some(ref mut snap) = a.recall.session.snapshot {
                             snap.playhead_s = snap.trim_start_s;
                         }
                     }
@@ -1554,8 +1550,8 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                         .engines_mut()
                         .recall_audition
                         .clear_if_finished(seq);
-                    if a.recall.audition_active_seq == Some(seq) {
-                        a.recall.audition_active_seq = None;
+                    if a.recall.session.audition_active_seq == Some(seq) {
+                        a.recall.session.audition_active_seq = None;
                     }
                 }
                 dispatch_playback(app, PlaybackIntent::RecallAuditionEnded);
@@ -1613,7 +1609,7 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
     drag.connect_drag_begin(move |_g, sx, _sy| {
         let w = da_b.width() as f64;
         let mut a = app_b.borrow_mut();
-        let Some(ref snap) = a.recall.snapshot else {
+        let Some(ref snap) = a.recall.session.snapshot else {
             return;
         };
         let dur = snap.duration_s();
@@ -1647,7 +1643,7 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
         let start_x = a.recall.drag_start_x;
         let orig_start = a.recall.drag_orig_start;
         let orig_end = a.recall.drag_orig_end;
-        let Some(ref mut snap) = a.recall.snapshot else {
+        let Some(ref mut snap) = a.recall.session.snapshot else {
             return;
         };
         let dur = snap.duration_s();
@@ -1689,7 +1685,7 @@ fn wire_recall_waveform_drag(area: &DrawingArea, app: &Rc<RefCell<App>>) {
             a.recall.drag_moved = false;
             if mode == RecallDragMode::RangeBody && !moved && w > 1.0 {
                 let playing = a.recall_audition().is_playing();
-                if let Some(ref mut snap) = a.recall.snapshot {
+                if let Some(ref mut snap) = a.recall.session.snapshot {
                     let dur = snap.duration_s();
                     if dur > 0.0 {
                         let t = ((start_x / w).clamp(0.0, 1.0) * dur)
@@ -1736,7 +1732,7 @@ fn draw_recall_waveform(
     cr.rectangle(0.5, 0.5, (w - 1.0).max(0.0), (h - 1.0).max(0.0));
     let _ = cr.stroke();
 
-    let Some(ref snap) = st.snapshot else {
+    let Some(ref snap) = st.session.snapshot else {
         return;
     };
     let dur = snap.duration_s();
@@ -1874,7 +1870,7 @@ mod tests {
             drawer.set_visible(true);
             {
                 let mut a = app.borrow_mut();
-                a.recall.snapshot = Some(RecallSnapshot::from_samples(
+                a.recall.session.snapshot = Some(RecallSnapshot::from_samples(
                     vec![0; 4800],
                     DEFAULT_WAVEFORM_BINS,
                 ));

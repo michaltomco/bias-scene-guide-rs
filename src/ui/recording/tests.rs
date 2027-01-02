@@ -157,7 +157,6 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
     let recall_emit: RecallUiEmit = Arc::new(move |ev| recall_tx.send(ev));
     let recall = RecallUiState::new(
         practice_wet_hub.clone(),
-        practice_audio_io.clone(),
         false,
         2,
         crate::recall_buffer::RecallExportFormat::Wav,
