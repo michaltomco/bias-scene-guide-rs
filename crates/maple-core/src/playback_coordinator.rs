@@ -514,6 +514,34 @@ pub struct RuntimeOutcome {
 }
 
 impl RuntimeOutcome {
+    pub fn merge(&mut self, next: RuntimeOutcome) {
+        self.dirty |= next.dirty;
+        self.cleared_practice_passes |= next.cleared_practice_passes;
+        self.speed_locked |= next.speed_locked;
+        if next.cancel_count_in || next.start_count_in_at.is_some() {
+            self.cancel_count_in = next.cancel_count_in;
+            self.start_count_in_at = next.start_count_in_at;
+        }
+        if next.snap_pos.is_some() {
+            self.snap_pos = next.snap_pos;
+        }
+        if next.rec_mix_decode.is_some() {
+            self.rec_mix_decode = next.rec_mix_decode;
+        }
+        if next.recall_seq.is_some() {
+            self.recall_seq = next.recall_seq;
+        }
+        if next.bias_banner {
+            self.bias_banner = true;
+        }
+        if next.error.is_some() {
+            self.error = next.error;
+        }
+        if next.rejected_reason.is_some() {
+            self.rejected_reason = next.rejected_reason;
+        }
+    }
+
     fn reject(reason: RejectReason) -> Self {
         Self {
             speed_locked: reason == RejectReason::SpeedLockedDuringCapture,
@@ -1945,6 +1973,12 @@ where
             self.state.mix_mode = self.state.available_mixes[0].clone();
         }
         outcome.dirty |= DirtyUi::LOOP | DirtyUi::TRANSPORT | DirtyUi::TAB_TRANSPOSE;
+    }
+
+    /// Clear `lick_mode` directly when exiting **Lick** mode without a return
+    /// **Song** snapshot (e.g. `AppState::clear_lick_mode`).
+    pub fn clear_lick_mode(&mut self) {
+        self.state.lick_mode = false;
     }
 
     fn handle_enter_lick_mode(

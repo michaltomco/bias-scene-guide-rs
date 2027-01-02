@@ -527,4 +527,15 @@ fn part_role_distinguishes_ukulele_from_bass_using_tab_sync_classifier() {
     );
     assert!((snap_tab_offset_for_slot(1.0, 10.2, 10.0, 12.0) - 1.2).abs() < 1e-6);
     assert!((snap_tab_offset_for_slot(599.0, 15.0, 10.0, 12.0) - 600.0).abs() < 1e-6);
+
+    // Percussion "Bass Drum" must never match as Bass.
+    let mut bass_drum = mk_part(0, "Bass Drum", &[]);
+    bass_drum.is_percussion = true;
+    bass_drum.is_fretted = false;
+    let drum_and_bass = vec![bass_drum, mk_part(1, "4-string", &[43, 38, 33, 28])];
+    assert_eq!(
+        resolve_preferred_part_idx_for_instrument(&drum_and_bass, None, "bass", Some(0)),
+        1,
+        "percussion 'Bass Drum' must never be selected as Bass"
+    );
 }

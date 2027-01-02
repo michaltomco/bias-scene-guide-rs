@@ -603,54 +603,6 @@ impl BiasRouteHealer {
     }
 }
 
-pub fn start_bias_audio_route_watcher_with_adapter(
-    backend: Arc<dyn BiasRouteBackend>,
-    override_di_port: Arc<Mutex<String>>,
-    preferred_output_sink: Arc<Mutex<String>>,
-    suppress_unmute: Arc<AtomicBool>,
-    on_status: impl Fn(BiasRouteStatus) + Send + 'static,
-    on_focusrite_hotplug: impl Fn() + Send + 'static,
-) {
-    thread::spawn(move || {
-        let mut healer = BiasRouteHealer::new();
-        let mut last_status: Option<BiasRouteStatus> = None;
-        let mut last_focusrite_avail: Option<bool> = None;
-        loop {
-            let (status, hotplugged) = if backend.supports_link_routing() {
-                let ov = override_di_port
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let pref_sink = preferred_output_sink
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let def_sink = backend.query_default_sink();
-                let outcome =
-                    healer.poll_once(backend.as_ref(), &ov, &pref_sink, def_sink.as_deref());
-                if outcome.should_unmute_bias && !suppress_unmute.load(Ordering::Acquire) {
-                    unmute_bias_stream(backend.as_ref());
-                }
-                (outcome.status, outcome.focusrite_hotplugged)
-            } else {
-                let sinks = backend.list_sinks().unwrap_or_default();
-                let st = non_graph_bias_status(backend.as_ref(), &sinks);
-                let hp = last_focusrite_avail == Some(false) && st.focusrite_available;
-                last_focusrite_avail = Some(st.focusrite_available);
-                (st, hp)
-            };
-            if hotplugged {
-                on_focusrite_hotplug();
-            }
-            if last_status.as_ref() != Some(&status) {
-                last_status = Some(status.clone());
-                on_status(status);
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-    });
-}
-
 enum RouteWorkerOp {
     Refresh,
     Switch {
@@ -661,149 +613,6 @@ enum RouteWorkerOp {
     RestoreFocusrite,
 }
 
-#[derive(Clone)]
-pub struct BiasRouteWorker {
-    inner: Arc<(Mutex<Vec<RouteWorkerOp>>, Condvar)>,
-}
-
-impl BiasRouteWorker {
-    pub fn with_adapter<F>(
-        backend: Arc<dyn BiasRouteBackend>,
-        override_di_port: Arc<Mutex<String>>,
-        on_snapshot: F,
-    ) -> Self
-    where
-        F: Fn(BiasRouteSnapshot) + Send + 'static,
-    {
-        let inner = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
-        let worker_inner = inner.clone();
-        thread::spawn(move || {
-            let (lock, cvar) = &*worker_inner;
-            loop {
-                let ops = {
-                    let mut queue = lock.lock().unwrap();
-                    while queue.is_empty() {
-                        queue = cvar.wait(queue).unwrap();
-                    }
-                    std::mem::take(&mut *queue)
-                };
-
-                let mut last_error: Option<String> = None;
-                let mut status_override: Option<BiasRouteStatus> = None;
-
-                if backend.supports_link_routing() {
-                    let ov = override_di_port
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    let default_sink = backend.query_default_sink();
-
-                    for op in ops {
-                        match op {
-                            RouteWorkerOp::Refresh => {}
-                            RouteWorkerOp::Switch {
-                                target_sink,
-                                set_as_default,
-                                unmute,
-                            } => {
-                                match apply_bias_output_route(
-                                    backend.as_ref(),
-                                    &target_sink,
-                                    default_sink.as_deref(),
-                                    &ov,
-                                    set_as_default,
-                                    unmute,
-                                ) {
-                                    Ok(st) => {
-                                        status_override = Some(st);
-                                        last_error = None;
-                                    }
-                                    Err(e) => {
-                                        last_error = Some(e);
-                                    }
-                                }
-                            }
-                            RouteWorkerOp::RestoreFocusrite => {
-                                match apply_bias_output_route(
-                                    backend.as_ref(),
-                                    "",
-                                    default_sink.as_deref(),
-                                    &ov,
-                                    true,
-                                    true,
-                                ) {
-                                    Ok(st) => {
-                                        status_override = Some(st);
-                                        last_error = None;
-                                    }
-                                    Err(e) => {
-                                        last_error = Some(e);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    let status = status_override
-                        .or_else(|| query_bias_route_status(backend.as_ref()).ok())
-                        .unwrap_or_default();
-                    let sinks = backend.list_sinks().unwrap_or_else(|e| {
-                        eprintln!("[bias-audio] failed to list sinks: {e}");
-                        Vec::new()
-                    });
-                    on_snapshot(BiasRouteSnapshot {
-                        status,
-                        sinks,
-                        last_error,
-                    });
-                } else {
-                    for op in ops {
-                        if let RouteWorkerOp::Switch { .. } = op {
-                            last_error = Some(
-                                "Switch audio output devices in Windows Sound settings or BIAS FX 2 Audio Settings."
-                                    .to_string(),
-                            );
-                        }
-                    }
-                    let sinks = backend.list_sinks().unwrap_or_default();
-                    let status = non_graph_bias_status(backend.as_ref(), &sinks);
-                    on_snapshot(BiasRouteSnapshot {
-                        status,
-                        sinks,
-                        last_error,
-                    });
-                }
-            }
-        });
-        Self { inner }
-    }
-
-    pub fn request_refresh(&self) {
-        let (lock, cvar) = &*self.inner;
-        let mut queue = lock.lock().unwrap();
-        if !queue.iter().any(|op| matches!(op, RouteWorkerOp::Refresh)) {
-            queue.push(RouteWorkerOp::Refresh);
-        }
-        cvar.notify_one();
-    }
-
-    pub fn request_switch_output(&self, target_sink: String, set_as_default: bool, unmute: bool) {
-        let (lock, cvar) = &*self.inner;
-        lock.lock().unwrap().push(RouteWorkerOp::Switch {
-            target_sink,
-            set_as_default,
-            unmute,
-        });
-        cvar.notify_one();
-    }
-
-    pub fn request_restore_focusrite(&self) {
-        let (lock, cvar) = &*self.inner;
-        lock.lock().unwrap().push(RouteWorkerOp::RestoreFocusrite);
-        cvar.notify_one();
-    }
-}
-
 struct PendingInstrumentOps {
     refresh: bool,
     set_volume: Option<f64>,
@@ -812,16 +621,20 @@ struct PendingInstrumentOps {
     shutdown: bool,
 }
 
-struct InstrumentAudioWorkerInner {
+struct InstrumentAudioShared {
     state: Mutex<PendingInstrumentOps>,
     cvar: Condvar,
+}
+
+struct InstrumentAudioGuard {
+    shared: Arc<InstrumentAudioShared>,
     join: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
-impl Drop for InstrumentAudioWorkerInner {
+impl Drop for InstrumentAudioGuard {
     fn drop(&mut self) {
-        self.state.lock().unwrap().shutdown = true;
-        self.cvar.notify_all();
+        self.shared.state.lock().unwrap().shutdown = true;
+        self.shared.cvar.notify_all();
         if let Some(jh) = self.join.lock().unwrap().take() {
             let _ = jh.join();
         }
@@ -830,7 +643,7 @@ impl Drop for InstrumentAudioWorkerInner {
 
 #[derive(Clone)]
 pub struct InstrumentAudioWorker {
-    inner: Arc<InstrumentAudioWorkerInner>,
+    inner: Arc<InstrumentAudioGuard>,
 }
 
 impl InstrumentAudioWorker {
@@ -838,7 +651,7 @@ impl InstrumentAudioWorker {
     where
         F: Fn(InstrumentAudioState) + Send + 'static,
     {
-        let inner = Arc::new(InstrumentAudioWorkerInner {
+        let shared = Arc::new(InstrumentAudioShared {
             state: Mutex::new(PendingInstrumentOps {
                 refresh: false,
                 set_volume: None,
@@ -847,19 +660,18 @@ impl InstrumentAudioWorker {
                 shutdown: false,
             }),
             cvar: Condvar::new(),
-            join: Mutex::new(None),
         });
-        let worker_inner = inner.clone();
+        let worker_shared = shared.clone();
         let handle = thread::spawn(move || {
             loop {
                 let (mut refresh, set_vol, set_mute, mut known_id) = {
-                    let mut p = worker_inner.state.lock().unwrap();
+                    let mut p = worker_shared.state.lock().unwrap();
                     while !p.shutdown
                         && !p.refresh
                         && p.set_volume.is_none()
                         && p.set_mute.is_none()
                     {
-                        p = worker_inner.cvar.wait(p).unwrap();
+                        p = worker_shared.cvar.wait(p).unwrap();
                     }
                     if p.shutdown {
                         break;
@@ -880,7 +692,7 @@ impl InstrumentAudioWorker {
                             adapter.query_bias_audio()
                         {
                             known_id = Some(id);
-                            worker_inner.state.lock().unwrap().known_id = Some(id);
+                            worker_shared.state.lock().unwrap().known_id = Some(id);
                         } else {
                             refresh = true;
                         }
@@ -905,28 +717,32 @@ impl InstrumentAudioWorker {
                         InstrumentAudioState::Available { id, .. } => Some(id),
                         InstrumentAudioState::Unavailable => None,
                     };
-                    worker_inner.state.lock().unwrap().known_id = next_id;
+                    worker_shared.state.lock().unwrap().known_id = next_id;
                     on_state(st);
                 }
             }
         });
-        *inner.join.lock().unwrap() = Some(handle);
-        Self { inner }
+        Self {
+            inner: Arc::new(InstrumentAudioGuard {
+                shared,
+                join: Mutex::new(Some(handle)),
+            }),
+        }
     }
 
     pub fn request_refresh(&self) {
-        self.inner.state.lock().unwrap().refresh = true;
-        self.inner.cvar.notify_one();
+        self.inner.shared.state.lock().unwrap().refresh = true;
+        self.inner.shared.cvar.notify_one();
     }
 
     pub fn request_set_volume(&self, pct: f64) {
-        self.inner.state.lock().unwrap().set_volume = Some(clamp_instrument_pct(pct));
-        self.inner.cvar.notify_one();
+        self.inner.shared.state.lock().unwrap().set_volume = Some(clamp_instrument_pct(pct));
+        self.inner.shared.cvar.notify_one();
     }
 
     pub fn request_set_mute(&self, muted: bool) {
-        self.inner.state.lock().unwrap().set_mute = Some(muted);
-        self.inner.cvar.notify_one();
+        self.inner.shared.state.lock().unwrap().set_mute = Some(muted);
+        self.inner.shared.cvar.notify_one();
     }
 }
 
@@ -943,16 +759,20 @@ struct CoordinatorQueue {
     shutdown: bool,
 }
 
-struct BiasAudioCoordinatorInner {
+struct CoordinatorShared {
     queue: Mutex<CoordinatorQueue>,
     cvar: Condvar,
+}
+
+struct BiasAudioCoordinatorGuard {
+    shared: Arc<CoordinatorShared>,
     join: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
-impl Drop for BiasAudioCoordinatorInner {
+impl Drop for BiasAudioCoordinatorGuard {
     fn drop(&mut self) {
-        self.queue.lock().unwrap().shutdown = true;
-        self.cvar.notify_all();
+        self.shared.queue.lock().unwrap().shutdown = true;
+        self.shared.cvar.notify_all();
         if let Some(jh) = self.join.lock().unwrap().take() {
             let _ = jh.join();
         }
@@ -964,7 +784,7 @@ impl Drop for BiasAudioCoordinatorInner {
 /// `InstrumentAudioState` refreshes on one worker thread.
 #[derive(Clone)]
 pub struct BiasAudioCoordinator {
-    inner: Arc<BiasAudioCoordinatorInner>,
+    inner: Arc<BiasAudioCoordinatorGuard>,
 }
 
 impl BiasAudioCoordinator {
@@ -980,21 +800,20 @@ impl BiasAudioCoordinator {
         F: Fn(BiasAudioSnapshot) + Send + 'static,
         H: Fn() + Send + 'static,
     {
-        let inner = Arc::new(BiasAudioCoordinatorInner {
+        let shared = Arc::new(CoordinatorShared {
             queue: Mutex::new(CoordinatorQueue::default()),
             cvar: Condvar::new(),
-            join: Mutex::new(None),
         });
-        let worker_inner = inner.clone();
+        let worker_shared = shared.clone();
         let handle = thread::spawn(move || {
             let mut healer = BiasRouteHealer::new();
             let mut last_status: Option<BiasRouteStatus> = None;
             let mut last_focusrite_avail: Option<bool> = None;
             loop {
                 let (ops, timed_out, shutdown) = {
-                    let guard = worker_inner.queue.lock().unwrap();
+                    let guard = worker_shared.queue.lock().unwrap();
                     let (mut q, timed_out) = if guard.ops.is_empty() && !guard.shutdown {
-                        let (g, wait_res) = worker_inner
+                        let (g, wait_res) = worker_shared
                             .cvar
                             .wait_timeout(guard, POLL_INTERVAL)
                             .unwrap();
@@ -1118,7 +937,10 @@ impl BiasAudioCoordinator {
                             );
                         }
                     }
-                    let sinks = backend.list_sinks().unwrap_or_default();
+                    let sinks = backend.list_sinks().unwrap_or_else(|e| {
+                        eprintln!("[bias-audio] failed to list sinks: {e}");
+                        Vec::new()
+                    });
                     let status = non_graph_bias_status(backend.as_ref(), &sinks);
                     let hp = last_focusrite_avail == Some(false) && status.focusrite_available;
                     last_focusrite_avail = Some(status.focusrite_available);
@@ -1140,32 +962,36 @@ impl BiasAudioCoordinator {
                 }
             }
         });
-        *inner.join.lock().unwrap() = Some(handle);
-        Self { inner }
+        Self {
+            inner: Arc::new(BiasAudioCoordinatorGuard {
+                shared,
+                join: Mutex::new(Some(handle)),
+            }),
+        }
     }
 
     pub fn request_refresh(&self) {
-        let mut q = self.inner.queue.lock().unwrap();
+        let mut q = self.inner.shared.queue.lock().unwrap();
         if !q.ops.iter().any(|op| matches!(op, RouteWorkerOp::Refresh)) {
             q.ops.push(RouteWorkerOp::Refresh);
         }
-        self.inner.cvar.notify_one();
+        self.inner.shared.cvar.notify_one();
     }
 
     pub fn request_switch_output(&self, target_sink: String, set_as_default: bool, unmute: bool) {
-        let mut q = self.inner.queue.lock().unwrap();
+        let mut q = self.inner.shared.queue.lock().unwrap();
         q.ops.push(RouteWorkerOp::Switch {
             target_sink,
             set_as_default,
             unmute,
         });
-        self.inner.cvar.notify_one();
+        self.inner.shared.cvar.notify_one();
     }
 
     pub fn request_restore_focusrite(&self) {
-        let mut q = self.inner.queue.lock().unwrap();
+        let mut q = self.inner.shared.queue.lock().unwrap();
         q.ops.push(RouteWorkerOp::RestoreFocusrite);
-        self.inner.cvar.notify_one();
+        self.inner.shared.cvar.notify_one();
     }
 }
 

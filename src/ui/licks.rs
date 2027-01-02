@@ -2,7 +2,6 @@
 //! `MpvPlayer` Lick Mode UI.
 
 use super::*;
-use crate::audio_io::AudioPlayback;
 use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::lick_library::{
     Lick, LickFilter, LickInstrument, LickMetadataPatch, LickPreviewEvent, LickSession, LickSort,
@@ -93,7 +92,7 @@ pub(super) struct LickModeState {
 }
 
 impl LickModeState {
-    pub(super) fn new(_playback: Arc<dyn AudioPlayback>) -> (Self, LickSession) {
+    pub(super) fn new() -> (Self, LickSession) {
         let licks_dir = crate::util::licks_dir_path();
         let licks_json_path = crate::util::licks_file_path();
         let (session, error_msg) =
@@ -528,19 +527,33 @@ fn execute_delete_lick(app: &Rc<RefCell<App>>, lick_id: &str) {
     if app.borrow().lick_preview().active_lick_id() == Some(lick_id) {
         dispatch_playback(app, PlaybackIntent::StopLickPreview);
     }
-    let res = {
+    let (res, exit_opt) = {
         let mut a = app.borrow_mut();
-        let r = a.core.licks.delete(lick_id);
-        if r.is_ok() {
-            if a.licks.expanded_edit_id.as_deref() == Some(lick_id) {
-                a.licks.expanded_edit_id = None;
+        match a.core.delete_lick(lick_id) {
+            Ok((removed, exit)) => {
+                if a.licks.expanded_edit_id.as_deref() == Some(lick_id) {
+                    a.licks.expanded_edit_id = None;
+                }
+                a.licks.set_error(None);
+                (Ok(removed), exit)
             }
-            a.licks.set_error(None);
+            Err(e) => (Err(e), None),
         }
-        r
     };
     if let Err(e) = res {
         app.borrow_mut().licks.set_error(Some(e));
+    }
+    if let Some(exit) = exit_opt {
+        if let Some(ref outcome) = exit.playback {
+            apply_playback_outcome(app, outcome);
+        }
+        if exit.restored_song {
+            dispatch_midi(exit.setup_plan.midi_switch, send_target);
+        }
+        let mut a = app.borrow_mut();
+        apply_lick_mode_chrome(&mut a);
+        update_loop_controls(&a);
+        refresh_player_widgets(&a);
     }
     rebuild_lick_rows(app);
 }
@@ -1167,29 +1180,25 @@ fn refresh_after_lick_ab(
 }
 
 pub(super) fn lick_set_loop_a(app: &Rc<RefCell<App>>) {
-    let (in_lick, outcome) = {
+    let outcome = {
         let mut a = app.borrow_mut();
         if !a.core.in_lick_mode() {
             return;
         }
-        (true, a.core.lick_set_loop_a())
+        a.core.lick_set_loop_a()
     };
-    if in_lick {
-        refresh_after_lick_ab(app, outcome);
-    }
+    refresh_after_lick_ab(app, outcome);
 }
 
 pub(super) fn lick_set_loop_b(app: &Rc<RefCell<App>>) {
-    let (in_lick, outcome) = {
+    let outcome = {
         let mut a = app.borrow_mut();
         if !a.core.in_lick_mode() {
             return;
         }
-        (true, a.core.lick_set_loop_b())
+        a.core.lick_set_loop_b()
     };
-    if in_lick {
-        refresh_after_lick_ab(app, outcome);
-    }
+    refresh_after_lick_ab(app, outcome);
 }
 
 pub(super) fn lick_clear_loop(app: &Rc<RefCell<App>>) {
@@ -1707,13 +1716,13 @@ mod tests {
                 settings.clone(),
                 None,
             ),
-            (
-                crate::lick_library::LickPreviewController::new(
+            playback_adapters::AppPlaybackExtras {
+                lick_preview: crate::lick_library::LickPreviewController::new(
                     Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
                     fake_io.clone(),
                 ),
-                crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
-            ),
+                recall_audition: crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
+            },
             settings,
         );
         let _ = rt.handle(PlaybackIntent::SwitchSong {

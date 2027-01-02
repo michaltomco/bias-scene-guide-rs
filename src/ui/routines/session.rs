@@ -242,6 +242,9 @@ fn load_routine_item_paused(
         update_loop_controls(&a);
         refresh_player_widgets(&a);
     }
+    if let Some(missing_id) = out.missing_lick_id {
+        app.borrow_mut().routines.notice_msg = Some(format!("Missing Lick: {missing_id}"));
+    }
     apply_playback_outcome(app, &out.playback);
 }
 

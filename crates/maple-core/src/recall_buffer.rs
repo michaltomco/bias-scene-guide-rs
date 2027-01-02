@@ -1192,12 +1192,7 @@ impl RecallSession {
         }
     }
 
-    pub fn open_snapshot(&mut self, waveform_bins: usize) {
-        self.snapshot = Some(self.engine.take_snapshot(waveform_bins));
-        self.sync_audition_bounds();
-    }
-
-    pub fn refresh_snapshot(&mut self, waveform_bins: usize) {
+    pub fn take_snapshot(&mut self, waveform_bins: usize) {
         self.snapshot = Some(self.engine.take_snapshot(waveform_bins));
         self.sync_audition_bounds();
     }
@@ -1217,12 +1212,15 @@ impl RecallSession {
         self.snapshot.as_ref().map(|s| s.slice_samples().to_vec())
     }
 
-    pub fn configure(&mut self, enabled: bool, duration_mins: u16) {
-        let dur_norm = normalize_recall_duration_mins(duration_mins);
+    pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
-        self.duration_mins = dur_norm;
         self.engine.set_enabled(enabled);
-        let _ = self.engine.set_duration_mins(dur_norm);
+    }
+
+    pub fn set_duration_mins(&mut self, mins: u16) -> u16 {
+        let norm = self.engine.set_duration_mins(mins);
+        self.duration_mins = norm;
+        norm
     }
 
     pub fn clear_buffer(&mut self) {
@@ -1717,7 +1715,7 @@ mod tests {
         assert_eq!(session.duration_mins, 2);
         assert!(session.snapshot.is_none());
 
-        session.open_snapshot(120);
+        session.take_snapshot(120);
         assert!(session.snapshot.is_some());
         session.set_audition_loop(true);
         assert!(session.audition_loop);

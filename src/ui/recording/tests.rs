@@ -174,8 +174,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         inst_audio.clone(),
     );
     shell::install_ui_runtime(Rc::new(RefCell::new(shell::UiRuntime::new(main_loop))));
-    let (licks, lick_session) =
-        LickModeState::new(Arc::new(crate::audio_io::FakeAudioIo::ready_bias()));
+    let (licks, lick_session) = LickModeState::new();
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(tmp_dir.join("songs.json"), tmp_dir.join("songs")),
         bias_library: maple_core::app_state::BiasLibrarySnapshot::default(),
@@ -197,13 +196,13 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
             &Default::default(),
             None,
             rec_controller,
-            (
-                crate::lick_library::LickPreviewController::new(
+            playback_adapters::AppPlaybackExtras {
+                lick_preview: crate::lick_library::LickPreviewController::new(
                     Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
                     fake_io.clone(),
                 ),
-                crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
-            ),
+                recall_audition: crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
+            },
             audio_settings.clone(),
         ),
         licks: lick_session,

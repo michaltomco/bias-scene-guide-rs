@@ -132,7 +132,9 @@ pub fn run(
         bias_output_sink_shared.clone(),
         init_tuner.bias_mute_suppressed_flag(),
         move |snap| {
-            route_tx.send(snap);
+            if !is_capture_for_hp {
+                route_tx.send(snap);
+            }
         },
         move || {
             if !is_capture_for_hp {
@@ -141,7 +143,7 @@ pub fn run(
         },
     );
 
-    let (init_licks, init_lick_session) = LickModeState::new(practice_audio_io.clone());
+    let (init_licks, init_lick_session) = LickModeState::new();
     let (init_routine_stores, init_routine_err) =
         maple_core::practice_routine::PracticeSessionStores::load(
             crate::util::routines_file_path(),
@@ -195,13 +197,15 @@ pub fn run(
                 None,
                 Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
             ),
-            (
-                crate::lick_library::LickPreviewController::new(
+            playback_adapters::AppPlaybackExtras {
+                lick_preview: crate::lick_library::LickPreviewController::new(
                     Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
                     practice_audio_io.clone(),
                 ),
-                crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
-            ),
+                recall_audition: crate::recall_buffer::RecallAuditionPlayer::new(
+                    practice_audio_io.clone(),
+                ),
+            },
             audio_settings.clone(),
         ),
         licks: init_lick_session,
@@ -1196,7 +1200,6 @@ pub fn run(
         }
     }
     refresh_instrument_detection_ui(&app);
-    app.borrow().inst_audio.request_refresh();
     app.borrow().bias_route_worker.request_refresh();
     win.present();
 

@@ -1926,6 +1926,7 @@ fn headless_lick_mode_enter_exit_clear_and_ephemeral_loop() {
     // Enter Lick Mode loads single-track audio and updates all state projections.
     let _lick = enter_test_lick(&mut state, "riff-1", "riff-1.wav");
     assert!(state.in_lick_mode());
+    assert!(state.loaded_song.is_none());
     assert!(state.setup_session.in_lick_mode());
     assert!(state.playback.state().lick_mode);
     assert!(player_log(&state).contains(&"load(lick:riff-1)".to_string()));
@@ -1977,12 +1978,71 @@ fn headless_lick_mode_enter_exit_clear_and_ephemeral_loop() {
                 >= 2
     );
 
-    // Clear Lick Mode clears both LickSession and SetupSession.
+    // Clear Lick Mode clears LickSession, SetupSession, and PlaybackState.
     let _ = enter_test_lick(&mut state, "riff-2", "riff-2.wav");
     assert!(state.in_lick_mode());
     let _ = state.clear_lick_mode();
     assert!(!state.in_lick_mode());
     assert!(!state.setup_session.in_lick_mode());
+    assert!(!state.playback.state().lick_mode);
+}
+
+#[test]
+fn headless_jump_to_repertoire_loop_avoids_toggle_off_and_preserves_count_in() {
+    let root = TempDir::new("rep-jump-toggle");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = state.catalog.add_song_loop(
+        "song-a",
+        crate::song_catalog::SavedLoop {
+            id: "lp-1".to_string(),
+            label: "Verse".to_string(),
+            start_s: 5.0,
+            end_s: 15.0,
+            start_coord: None,
+            end_coord: None,
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
+        },
+    );
+    let _ = activate_song_default(&mut state, "song-a");
+
+    // First jump selects & enables loop and starts playback.
+    let _ = state.jump_to_repertoire_loop("song-a", "lp-1", 5.0);
+    assert!(state.playback.state().loop_enabled);
+    assert_eq!(
+        state.playback.state().selected_loop_id.as_deref(),
+        Some("lp-1")
+    );
+    assert!(state.playback.state().playing);
+
+    // Pause, then jump to the SAME loop again: must NOT toggle the loop off!
+    let _ = state.playback.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert!(!state.playback.state().playing);
+    let _ = state.jump_to_repertoire_loop("song-a", "lp-1", 5.0);
+    assert!(
+        state.playback.state().loop_enabled,
+        "jumping to the already-selected loop must not toggle it off"
+    );
+    assert_eq!(
+        state.playback.state().selected_loop_id.as_deref(),
+        Some("lp-1")
+    );
+    assert!(state.playback.state().playing);
+
+    // With Count-In enabled, RuntimeOutcome::merge preserves start_count_in_at.
+    let _ = state.playback.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    let _ = state.playback.handle(PlaybackIntent::ToggleCountIn);
+    let ci_jump = state.jump_to_repertoire_loop("song-a", "lp-1", 5.0);
+    assert!(
+        ci_jump.playback.start_count_in_at.is_some(),
+        "RuntimeOutcome::merge must preserve start_count_in_at"
+    );
 }
 
 #[test]
@@ -2237,4 +2297,31 @@ fn headless_tabs_import_offset_part_and_remove_through_app_state() {
         .expect("active song");
     assert!(rm_plan.refresh_play_canvas_data || rm_plan.refresh_play_canvas_pos);
     assert!(state.catalog.song_tabs_cfg("song-a").file.is_empty());
+
+    // Unified convertible tab import via AppState::import_tab_file + FakeTabConverter.
+    struct FakeTabConverter;
+    impl crate::tabs_sourcing::ExternalTabConverter for FakeTabConverter {
+        fn converter_name(&self) -> &str {
+            "fake"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn convert_to_gp(
+            &self,
+            _src_path: &std::path::Path,
+            out_dir: &std::path::Path,
+        ) -> Result<std::path::PathBuf, crate::tabs_sourcing::TabConvertError> {
+            let out = out_dir.join("converted.gp");
+            crate::tabs_session::write_minimal_gp_fixture(&out);
+            Ok(out)
+        }
+    }
+    let fake_src = root.0.join("song.ptb");
+    fs::write(&fake_src, b"stub").unwrap();
+    state.tab_converter = Arc::new(FakeTabConverter);
+    let _conv_plan = state
+        .import_tab_file("song-a", &fake_src)
+        .expect("convertible import via FakeTabConverter");
+    assert!(!state.catalog.song_tabs_cfg("song-a").file.is_empty());
 }

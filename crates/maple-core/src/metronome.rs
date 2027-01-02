@@ -826,6 +826,7 @@ impl PlayMetronome {
             let mut clock_rate = 1.0f64;
             let mut next_pre_roll_beat = 0;
             let mut seen_ci_gen: Option<u64> = None;
+            let mut last_emitted_beat: Option<usize> = None;
             let mut sample_buf = Vec::with_capacity(METRO_CHUNK_FRAMES * 2);
             let chunk_s = METRO_CHUNK_FRAMES as f64 / SR as f64;
 
@@ -846,6 +847,7 @@ impl PlayMetronome {
                         clock_rate = 1.0;
                         next_pre_roll_beat = 0;
                         seen_ci_gen = Some(ci_gen);
+                        last_emitted_beat = None;
                     }
 
                     let cur_sound = audio_settings.metronome_sound();
@@ -910,7 +912,11 @@ impl PlayMetronome {
                                 break;
                             }
                         } else {
-                            emit(CountInEvent::BeatTick);
+                            let cur_beat = plan.beat_number_at(win_end);
+                            if cur_beat.is_some() && cur_beat != last_emitted_beat {
+                                last_emitted_beat = cur_beat;
+                                emit(CountInEvent::BeatTick);
+                            }
                         }
                         continue;
                     }
@@ -951,7 +957,12 @@ impl PlayMetronome {
                         }
                         continue;
                     }
-                    emit(CountInEvent::BeatTick);
+                    let elapsed = (audio_now - plan.pre_roll_start_s).max(0.0);
+                    let cur_beat = plan.beat_number_at(elapsed);
+                    if cur_beat.is_some() && cur_beat != last_emitted_beat {
+                        last_emitted_beat = cur_beat;
+                        emit(CountInEvent::BeatTick);
+                    }
 
                     let target_pos = audio_now + LOOKAHEAD_S * speed;
                     let active_beats =

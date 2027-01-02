@@ -101,13 +101,18 @@ impl PlayModePlayerAdapter for MpvPlayerAdapter {
 
 pub(super) type AppPlaybackRuntime = PlaybackRuntime<MpvPlayerAdapter>;
 
+pub(super) struct AppPlaybackExtras {
+    pub(super) lick_preview: LickPreviewController,
+    pub(super) recall_audition: RecallAuditionPlayer,
+}
+
 pub(super) fn new_app_playback_runtime(
     player: MpvPlayer,
     metro: PlayMetronome,
     prefs: &UserPrefs,
     practice: Option<crate::practice_rec::PracticeRecEngine>,
     rec_controller: RecordingController,
-    extras: (LickPreviewController, RecallAuditionPlayer),
+    extras: AppPlaybackExtras,
     audio_settings: Arc<AudioMixSettings>,
 ) -> AppPlaybackRuntime {
     PlaybackRuntime::with_prefs(
@@ -116,8 +121,8 @@ pub(super) fn new_app_playback_runtime(
             metronome: metro,
             practice,
             recording: rec_controller,
-            lick_preview: extras.0,
-            recall_audition: extras.1,
+            lick_preview: extras.lick_preview,
+            recall_audition: extras.recall_audition,
         },
         audio_settings,
         prefs.loop_count_in,

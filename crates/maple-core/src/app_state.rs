@@ -485,6 +485,27 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         self.tab_converter.clone()
     }
 
+    /// Import either a native `.gp*` file or a convertible notation file
+    /// (`.ptb`, `.tg`, `.xml`, `.mxl`, `.mid`, `.midi`) through the injected
+    /// [`ExternalTabConverter`], refresh `SetupSession` if active, and
+    /// force-reload `TabsSession`.
+    pub fn import_tab_file(
+        &mut self,
+        slug: &str,
+        src_path: &std::path::Path,
+    ) -> Result<TabsUpdatePlan, crate::tabs_sourcing::TabImportError> {
+        let _cfg = crate::tabs_sourcing::import_tab_candidate(
+            &mut self.catalog,
+            slug,
+            src_path,
+            self.tab_converter.as_ref(),
+        )?;
+        if self.setup_session.song().is_some_and(|s| s.slug == slug) {
+            self.setup_session.refresh_active_song_tabs(&self.catalog);
+        }
+        Ok(self.load_song_tabs(true, true))
+    }
+
     /// Import a native `.gp*` file into `SongCatalog`, refresh `SetupSession`
     /// if active, and force-reload `TabsSession`.
     pub fn import_native_tab(
@@ -1008,7 +1029,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         let transpose = self.playback.handle(PlaybackIntent::SetTranspose {
             semitones: crate::mpv::DEFAULT_TRANSPOSE,
         });
-        playback.dirty |= transpose.dirty;
+        playback.merge(transpose);
 
         // Teardown of the previous Song's engines. `PlayMetronome::stop` also
         // cancels any pending or running Count-In.
@@ -1036,7 +1057,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                     loops: self.resolve_loop_specs(&song.loops),
                     seek_to_start: false,
                 });
-                playback.dirty |= sync.dirty;
+                playback.merge(sync);
             }
         }
         self.mix_inst = pick_default_mix_instrument(&song.default_inst, &song.tracks);
@@ -1529,20 +1550,20 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             let out = self
                 .playback
                 .handle(PlaybackIntent::SetLoopEnabled { enabled: false });
-            playback.dirty |= out.dirty;
+            playback.merge(out);
         }
         if reset_transpose {
             let out = self.playback.handle(PlaybackIntent::SetTranspose {
                 semitones: crate::mpv::DEFAULT_TRANSPOSE,
             });
-            playback.dirty |= out.dirty;
+            playback.merge(out);
         }
         if reset_speed {
             let out = self.playback.handle(PlaybackIntent::SetLoopSpeed {
                 speed: 1.0,
                 source: crate::playback_coordinator::SpeedChangeSource::Reset,
             });
-            playback.dirty |= out.dirty;
+            playback.merge(out);
         }
         if preserve_audio_mix && !prev_mode.is_empty() {
             let has_mode = self
@@ -1557,17 +1578,17 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             let out = self
                 .playback
                 .handle(PlaybackIntent::SetAudioMix { mix_mode: mode });
-            playback.dirty |= out.dirty;
+            playback.merge(out);
         }
         let seek_out = self
             .playback
             .handle(PlaybackIntent::SeekTo { target_s: 0.0 });
-        playback.dirty |= seek_out.dirty;
+        playback.merge(seek_out);
         if !self.playback.state().playing {
             let play_out = self.playback.handle(PlaybackIntent::TogglePlay {
                 practice_popover_open: false,
             });
-            playback.dirty |= play_out.dirty;
+            playback.merge(play_out);
         }
         PlaylistLoadOutcome {
             switch_plan,
@@ -1609,17 +1630,17 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                 let lo = self
                     .playback
                     .handle(PlaybackIntent::SetLoopEnabled { enabled: false });
-                playback.dirty |= lo.dirty;
+                playback.merge(lo);
                 if self.playback.state().playing {
                     let p = self.playback.handle(PlaybackIntent::TogglePlay {
                         practice_popover_open: false,
                     });
-                    playback.dirty |= p.dirty;
+                    playback.merge(p);
                 }
                 let s = self
                     .playback
                     .handle(PlaybackIntent::SeekTo { target_s: 0.0 });
-                playback.dirty |= s.dirty;
+                playback.merge(s);
             }
             RoutineItemTarget::Loop {
                 song_slug,
@@ -1633,19 +1654,23 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                     skip_if_same,
                     true,
                 ));
-                let lo = self
-                    .playback
-                    .handle(PlaybackIntent::SetLoopEnabled { enabled: true });
-                playback.dirty |= lo.dirty;
-                let sel = self.playback.handle(PlaybackIntent::SelectLoop {
-                    loop_id: loop_id.clone(),
-                });
-                playback.dirty |= sel.dirty;
+                if !self.playback.state().loop_enabled {
+                    let lo = self
+                        .playback
+                        .handle(PlaybackIntent::SetLoopEnabled { enabled: true });
+                    playback.merge(lo);
+                }
+                if self.playback.state().selected_loop_id.as_deref() != Some(loop_id.as_str()) {
+                    let sel = self.playback.handle(PlaybackIntent::SelectLoop {
+                        loop_id: loop_id.clone(),
+                    });
+                    playback.merge(sel);
+                }
                 if self.playback.state().playing {
                     let p = self.playback.handle(PlaybackIntent::TogglePlay {
                         practice_popover_open: false,
                     });
-                    playback.dirty |= p.dirty;
+                    playback.merge(p);
                 }
             }
             RoutineItemTarget::Lick { lick_id } => {
@@ -1659,13 +1684,13 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                 if let Some(l) = lick {
                     match self.enter_lick_mode(&l) {
                         Ok(out) => {
-                            playback.dirty |= out.playback.dirty;
+                            playback.merge(out.playback.clone());
                             enter_lick = Some(out);
                             if self.playback.state().playing {
                                 let p = self.playback.handle(PlaybackIntent::TogglePlay {
                                     practice_popover_open: false,
                                 });
-                                playback.dirty |= p.dirty;
+                                playback.merge(p);
                             }
                         }
                         Err(e) => {
@@ -1700,6 +1725,8 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             apply_out_of_band_navigation(&mut self.session_mgr, slug, Some(loop_id));
         let active_slug = self.setup_session.song().map(|s| s.slug.as_str());
         let reload_song = self.in_lick_mode() || active_slug != Some(slug);
+        let already_selected =
+            !reload_song && self.playback.state().selected_loop_id.as_deref() == Some(loop_id);
         let switch_plan = reload_song.then(|| {
             self.switch_song(
                 slug,
@@ -1712,24 +1739,30 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             )
         });
         let mut playback = RuntimeOutcome::default();
-        let lo = self
-            .playback
-            .handle(PlaybackIntent::SetLoopEnabled { enabled: true });
-        playback.dirty |= lo.dirty;
-        let sel = self.playback.handle(PlaybackIntent::SelectLoop {
-            loop_id: loop_id.to_string(),
-        });
-        playback.dirty |= sel.dirty;
-        if !self.playback.engines().metronome.is_count_in_active() {
+        if reload_song || !self.playback.state().loop_enabled {
+            let lo = self
+                .playback
+                .handle(PlaybackIntent::SetLoopEnabled { enabled: true });
+            playback.merge(lo);
+        }
+        if reload_song || !already_selected {
+            let sel = self.playback.handle(PlaybackIntent::SelectLoop {
+                loop_id: loop_id.to_string(),
+            });
+            playback.merge(sel);
+        }
+        if playback.start_count_in_at.is_none()
+            && !self.playback.engines().metronome.is_count_in_active()
+        {
             let s = self
                 .playback
                 .handle(PlaybackIntent::SeekTo { target_s: start_s });
-            playback.dirty |= s.dirty;
+            playback.merge(s);
             if !self.playback.state().playing {
                 let p = self.playback.handle(PlaybackIntent::TogglePlay {
                     practice_popover_open: false,
                 });
-                playback.dirty |= p.dirty;
+                playback.merge(p);
             }
         }
         RepertoireJumpOutcome {
@@ -1935,6 +1968,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         );
         let dur = lick.duration_s.max(0.1);
         let lick_slug = format!("lick:{}", lick.id);
+        self.loaded_song = None;
         self.licks.set_active_lick(lick.clone());
         self.licks.ephemeral_loop_draft_mut().clear();
 
@@ -1943,7 +1977,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             duration_s: dur,
         });
         let clear = self.playback.handle(PlaybackIntent::ClearLickEphemeralLoop);
-        playback.dirty |= clear.dirty;
+        playback.merge(clear);
 
         let mut tracks = BTreeMap::new();
         tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
@@ -2016,7 +2050,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             mix_mode: restored_mix,
             position_s: clamped_pos,
         });
-        playback.dirty |= stop_preview.dirty;
+        playback.merge(stop_preview);
         ExitLickOutcome {
             setup_plan,
             playback: Some(playback),
@@ -2028,9 +2062,27 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
     /// switching directly to another **Song**).
     pub fn clear_lick_mode(&mut self) -> RuntimeOutcome {
         let outcome = self.playback.handle(PlaybackIntent::StopLickPreview);
+        self.playback.clear_lick_mode();
         self.setup_session.clear_lick_mode();
         self.licks.clear_mode_state();
         outcome
+    }
+
+    /// Delete a **Lick** from the **Lick Library**; if it is currently active
+    /// in **Lick** mode, exit **Lick** mode cleanly back to the return **Song**
+    /// before deleting so no mode flag drifts.
+    pub fn delete_lick(
+        &mut self,
+        lick_id: &str,
+    ) -> Result<(Lick, Option<ExitLickOutcome>), String> {
+        let was_active = self.licks.active_lick().is_some_and(|l| l.id == lick_id);
+        let exit = if was_active {
+            Some(self.exit_lick_mode_to_return_song())
+        } else {
+            None
+        };
+        let removed = self.licks.delete(lick_id)?;
+        Ok((removed, exit))
     }
 
     fn apply_lick_ab_command(&mut self, cmd: LickAbCommand) -> Option<RuntimeOutcome> {

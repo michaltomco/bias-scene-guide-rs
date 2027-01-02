@@ -628,7 +628,10 @@ mod tests {
             },
             None,
             rec_controller,
-            (lick_preview, recall_audition),
+            playback_adapters::AppPlaybackExtras {
+                lick_preview,
+                recall_audition,
+            },
             settings,
         );
         assert!(rt.state().loop_count_in && rt.state().loop_silent_count_in);

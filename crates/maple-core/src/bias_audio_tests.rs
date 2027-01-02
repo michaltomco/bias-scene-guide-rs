@@ -392,12 +392,15 @@ fn bias_route_worker_reports_unsupported_switch_when_link_routing_disabled() {
         is_default: true,
     }]);
     let (tx, rx) = std::sync::mpsc::channel();
-    let worker = BiasRouteWorker::with_adapter(
+    let worker = BiasAudioCoordinator::with_adapter(
         Arc::new(NonGraphFake { inner: fake }),
         Arc::new(Mutex::new(String::new())),
+        Arc::new(Mutex::new(String::new())),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
         move |snap| {
-            let _ = tx.send(snap);
+            let _ = tx.send(snap.route);
         },
+        || {},
     );
 
     worker.request_switch_output("Speakers".to_string(), true, true);
@@ -607,14 +610,24 @@ fn worker_reports_unavailable_when_bias_missing_on_mute() {
 
 #[test]
 fn bias_audio_coordinator_emits_unified_snapshot_and_joins_on_drop() {
+    struct ExitFlag(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for ExitFlag {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sentinel = ExitFlag(exited.clone());
     let fake = Arc::new(FakeAudioIo::ready_bias());
     let (tx, rx) = std::sync::mpsc::channel();
     let coord = BiasAudioCoordinator::with_adapter(
-        fake,
+        fake.clone(),
         Arc::new(Mutex::new(String::new())),
         Arc::new(Mutex::new(String::new())),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         move |snap| {
+            let _keep = &sentinel;
             let _ = tx.send(snap);
         },
         || {},
@@ -624,7 +637,25 @@ fn bias_audio_coordinator_emits_unified_snapshot_and_joins_on_drop() {
         .recv_timeout(Duration::from_secs(2))
         .expect("unified snapshot");
     assert!(!snap.route.status.reamp_active);
+    assert!(!exited.load(std::sync::atomic::Ordering::Acquire));
     drop(coord);
+    assert!(
+        exited.load(std::sync::atomic::Ordering::Acquire),
+        "BiasAudioCoordinator::drop must join worker thread and drop closure"
+    );
+
+    // Also verify InstrumentAudioWorker joins cleanly on Drop.
+    let inst_exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inst_sentinel = ExitFlag(inst_exited.clone());
+    let inst_worker = InstrumentAudioWorker::with_adapter(fake, move |_st| {
+        let _keep = &inst_sentinel;
+    });
+    assert!(!inst_exited.load(std::sync::atomic::Ordering::Acquire));
+    drop(inst_worker);
+    assert!(
+        inst_exited.load(std::sync::atomic::Ordering::Acquire),
+        "InstrumentAudioWorker::drop must join worker thread and drop closure"
+    );
 }
 
 #[test]

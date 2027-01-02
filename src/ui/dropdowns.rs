@@ -502,7 +502,6 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
             rebuild_bias_presets(app);
             {
                 let a = app.borrow();
-                a.inst_audio.request_refresh();
                 a.bias_route_worker.request_refresh();
             }
             show_toolbar_dropdown(app, which, true);

@@ -278,10 +278,7 @@ impl RecallUiState {
     }
 
     pub(super) fn sync_audition_bounds(&self) {
-        if let Some(ref snap) = self.session.snapshot {
-            let range = snap.trim_frame_range();
-            *self.session.audition_bounds.lock().unwrap() = range;
-        }
+        self.session.sync_audition_bounds();
     }
 
     pub(super) fn shutdown(&mut self) {
@@ -849,7 +846,7 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
                     return;
                 }
                 a.recall.session.enabled = on;
-                a.recall.session.engine.set_enabled(on);
+                a.recall.session.set_enabled(on);
                 !on && a.core.dropdowns.is_open(OverlayId::Recall)
             };
             if should_close {
@@ -875,7 +872,7 @@ pub(super) fn append_recall_settings_section(app: &Rc<RefCell<App>>, container: 
         move |mins| {
             {
                 let mut a = app_db.borrow_mut();
-                let norm = a.recall.session.engine.set_duration_mins(mins);
+                let norm = a.recall.session.set_duration_mins(mins);
                 a.recall.session.duration_mins = norm;
             }
             refresh_recall_ui(&app_db.borrow());
@@ -1135,9 +1132,7 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
     let (file_entry, default_stem, title_entry, default_title, tags_entry) = {
         let mut a = app.borrow_mut();
         a.recall.cancel_clear_confirm();
-        let snap = a.recall.session.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
-        a.recall.session.snapshot = Some(snap);
-        a.recall.sync_audition_bounds();
+        a.recall.session.take_snapshot(DEFAULT_WAVEFORM_BINS);
         let ts = local_timestamp_ymd_hm();
         let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let stem = default_export_stem(slug, &ts);
@@ -1187,9 +1182,7 @@ fn refresh_recall_snapshot(app: &Rc<RefCell<App>>) {
     dispatch_playback(app, PlaybackIntent::StopRecallAudition);
     {
         let mut a = app.borrow_mut();
-        let snap = a.recall.session.engine.take_snapshot(DEFAULT_WAVEFORM_BINS);
-        a.recall.session.snapshot = Some(snap);
-        a.recall.sync_audition_bounds();
+        a.recall.session.take_snapshot(DEFAULT_WAVEFORM_BINS);
     }
     refresh_recall_ui(&app.borrow());
 }

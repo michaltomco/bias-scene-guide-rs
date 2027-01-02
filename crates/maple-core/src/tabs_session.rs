@@ -166,27 +166,27 @@ pub fn resolve_preferred_part_idx_for_instrument(
     let matched = if target == "bass" {
         parts
             .iter()
-            .find(|p| p.name.to_ascii_lowercase().contains("bass"))
-            .or_else(|| {
-                parts.iter().find(|p| {
-                    crate::tab_sync::classify_part_role(p) == crate::tab_sync::PartRole::Bass
-                })
+            .find(|p| {
+                !p.is_percussion
+                    && crate::tab_sync::classify_part_role(p) == crate::tab_sync::PartRole::Bass
             })
             .map(|p| p.index)
     } else if target == "guitar" {
         parts
             .iter()
             .find(|p| {
-                let low = p.name.to_ascii_lowercase();
-                (low.contains("guitar") || low.contains("gtr")) && !low.contains("bass")
+                !p.is_percussion
+                    && crate::tab_sync::classify_part_role(p) == crate::tab_sync::PartRole::Guitar
+                    && {
+                        let low = p.name.to_ascii_lowercase();
+                        low.contains("guitar") || low.contains("gtr")
+                    }
             })
             .or_else(|| {
                 parts.iter().find(|p| {
-                    let low = p.name.to_ascii_lowercase();
                     p.is_fretted
-                        && !p.is_percussion
-                        && !low.contains("bass")
-                        && (6..=7).contains(&p.tuning_midi.len())
+                        && crate::tab_sync::classify_part_role(p)
+                            == crate::tab_sync::PartRole::Guitar
                 })
             })
             .map(|p| p.index)
