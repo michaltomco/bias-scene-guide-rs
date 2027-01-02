@@ -614,8 +614,16 @@ fn restore_inner(ctx: &SyncContext) -> Result<(), String> {
     Ok(())
 }
 
+pub fn restore_with_notifier(ctx: &SyncContext, notify_reload: &dyn Fn(Option<&str>)) -> i32 {
+    let rc = run_sync_cmd(restore_inner(ctx));
+    if rc == 0 {
+        notify_reload(None);
+    }
+    rc
+}
+
 pub fn restore(ctx: &SyncContext) -> i32 {
-    run_sync_cmd(restore_inner(ctx))
+    restore_with_notifier(ctx, &crate::ctl_ipc::notify_reload_best_effort)
 }
 
 pub fn cmd_restore(repo_dir: &Path) -> i32 {

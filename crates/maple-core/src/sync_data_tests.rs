@@ -498,12 +498,19 @@ fn test_restore_symlink_backups_merge_preserving_factory_and_favorites() {
     );
 
     // Second restore is idempotent (symlink already points to repo/data/songs.json)
-    assert_eq!(restore(&ctx), 0);
+    let notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
+    assert_eq!(
+        restore_with_notifier(&ctx, &|slug| {
+            notified.borrow_mut().push(slug.map(str::to_string));
+        }),
+        0
+    );
+    assert_eq!(*notified.borrow(), vec![None]);
 }
 
 #[test]
 fn test_restore_aborts_on_corrupt_bank_json_or_banks_json_or_backup_failure() {
-    // 1. Corrupt live bank.json -> exits 1 without overwriting
+    // 1. Corrupt live bank.json -> exits 1 without overwriting or notifying
     let d1 = TestDir::new("restore_corrupt_live_bank");
     let c1 = d1.ctx(false);
     d1.write(
@@ -512,7 +519,14 @@ fn test_restore_aborts_on_corrupt_bank_json_or_banks_json_or_backup_failure() {
     );
     d1.write("repo/data/presets/c1/preset.json", r#"{"LivePresets":[]}"#);
     d1.write("live/BIAS_FX2/GlobalPresets/bank.json", "{corrupt live");
-    assert_eq!(restore(&c1), 1);
+    let notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
+    assert_eq!(
+        restore_with_notifier(&c1, &|slug| {
+            notified.borrow_mut().push(slug.map(str::to_string));
+        }),
+        1
+    );
+    assert!(notified.borrow().is_empty());
     assert_eq!(
         fs::read_to_string(c1.bias_lib.global_presets_dir().join("bank.json")).unwrap(),
         "{corrupt live"

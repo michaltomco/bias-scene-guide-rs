@@ -477,6 +477,8 @@ pub fn build_command(spec: &StemJobSpec, with_progress: bool) -> Result<Command,
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeparateCliArgs {
     pub python_args: Vec<String>,
+    pub register: bool,
+    pub wants_help: bool,
     pub export_portable: bool,
     pub portable_format: BundleFormat,
     pub slug: Option<String>,
@@ -485,8 +487,10 @@ pub struct SeparateCliArgs {
 
 /// Intercepts and strips `--export-portable` and `--portable-format` before
 /// forwarding the remaining arguments untouched to `stems/separate_song.py`.
+/// Also records `--register` and `-h`/`--help` while still forwarding them.
 pub fn parse_separate_cli_args(raw_args: &[String]) -> Result<SeparateCliArgs, String> {
     let mut python_args = Vec::with_capacity(raw_args.len());
+    let mut register = false;
     let mut export_portable = false;
     let mut portable_format = BundleFormat::default();
     let mut slug: Option<String> = None;
@@ -498,6 +502,9 @@ pub fn parse_separate_cli_args(raw_args: &[String]) -> Result<SeparateCliArgs, S
         let arg = raw_args[i].as_str();
         if matches!(arg, "-h" | "--help") {
             wants_help = true;
+            python_args.push(raw_args[i].clone());
+        } else if arg == "--register" {
+            register = true;
             python_args.push(raw_args[i].clone());
         } else if arg == "--export-portable" {
             export_portable = true;
@@ -545,6 +552,8 @@ pub fn parse_separate_cli_args(raw_args: &[String]) -> Result<SeparateCliArgs, S
 
     Ok(SeparateCliArgs {
         python_args,
+        register,
+        wants_help,
         export_portable,
         portable_format,
         slug,
@@ -591,68 +600,60 @@ fn run_post_separate_export_with(
     )
 }
 
-pub fn cmd_separate(raw_args: &[String]) -> i32 {
+fn run_separate_with_deps(
+    raw_args: &[String],
+    run_separator: &dyn Fn(&[String]) -> Result<i32, String>,
+    export_bundle: &dyn Fn(&str, BundleFormat, &Path) -> Result<ExportResult, String>,
+    notify_reload: &dyn Fn(Option<&str>),
+    stdout: &mut dyn std::io::Write,
+    stderr: &mut dyn std::io::Write,
+) -> i32 {
     let parsed = match parse_separate_cli_args(raw_args) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("error: {e}");
+            let _ = writeln!(stderr, "error: {e}");
             return 2;
         }
     };
-    let script = match resolve_separator_script() {
-        Ok(p) => p,
+    let exit_code = match run_separator(&parsed.python_args) {
+        Ok(code) => code,
         Err(e) => {
-            eprintln!("error: {e}");
+            let _ = writeln!(stderr, "error: {e}");
             return 1;
         }
     };
-    let py = resolve_python_bin();
-    let mut cmd = Command::new(py);
-    cmd.arg(script)
-        .args(&parsed.python_args)
-        .env("PYTHONUNBUFFERED", "1")
-        .env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    crate::util::configure_parent_death_sigterm(&mut cmd);
-    let status = cmd.status();
-    let exit_code = match status {
-        Ok(s) => s.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("error: failed to launch separator: {e}");
-            return 1;
-        }
-    };
-    if exit_code != 0 || !parsed.export_portable {
+    if exit_code != 0 {
+        return exit_code;
+    }
+    if parsed.register && !parsed.wants_help {
+        notify_reload(parsed.slug.as_deref());
+    }
+    if !parsed.export_portable {
         return exit_code;
     }
 
     let Some(raw_slug) = parsed.slug.as_deref() else {
-        eprintln!("error: lossless separation succeeded, but --export-portable requires --slug.");
+        let _ = writeln!(
+            stderr,
+            "error: lossless separation succeeded, but --export-portable requires --slug."
+        );
         return 1;
     };
     let slug = match validate_slug(raw_slug) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: lossless separation succeeded, but Song Bundle export failed: {e}");
+            let _ = writeln!(
+                stderr,
+                "error: lossless separation succeeded, but Song Bundle export failed: {e}"
+            );
             return 1;
         }
     };
     let songs_dir = parsed.out_dir.unwrap_or_else(util::songs_dir_path);
-    let progress = |step: usize, total: usize, msg: &str| {
-        eprintln!("[{step}/{total}] {msg}");
-    };
-    match run_post_separate_export_with(
-        &slug,
-        parsed.portable_format,
-        &songs_dir,
-        &util::exports_dir_path(),
-        &FfmpegBundleTranscoder,
-        Some(&progress),
-    ) {
+    match export_bundle(&slug, parsed.portable_format, &songs_dir) {
         Ok(res) => {
-            println!(
+            let _ = writeln!(
+                stdout,
                 "Exported Song Bundle '{}' ({} Audio Mix{}) to {}",
                 res.slug,
                 res.exported_mixes.len(),
@@ -666,13 +667,59 @@ pub fn cmd_separate(raw_args: &[String]) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!(
+            let _ = writeln!(
+                stderr,
                 "error: lossless Audio Mix separation succeeded for '{slug}' (FLAC files kept intact), \
                  but Song Bundle export failed: {e}"
             );
             1
         }
     }
+}
+
+pub fn cmd_separate(raw_args: &[String]) -> i32 {
+    let stdout = std::io::stdout();
+    let stderr = std::io::stderr();
+    let mut out_lock = stdout.lock();
+    let mut err_lock = stderr.lock();
+    let run_separator = |python_args: &[String]| -> Result<i32, String> {
+        let script = resolve_separator_script()?;
+        let py = resolve_python_bin();
+        let mut cmd = Command::new(py);
+        cmd.arg(script)
+            .args(python_args)
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        crate::util::configure_parent_death_sigterm(&mut cmd);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("failed to launch separator: {e}"))?;
+        Ok(status.code().unwrap_or(1))
+    };
+    let export_bundle = |slug: &str, format: BundleFormat, songs_dir: &Path| {
+        let progress = |step: usize, total: usize, msg: &str| {
+            eprintln!("[{step}/{total}] {msg}");
+        };
+        run_post_separate_export_with(
+            slug,
+            format,
+            songs_dir,
+            &util::exports_dir_path(),
+            &FfmpegBundleTranscoder,
+            Some(&progress),
+        )
+    };
+    run_separate_with_deps(
+        raw_args,
+        &run_separator,
+        &export_bundle,
+        &crate::ctl_ipc::notify_reload_best_effort,
+        &mut out_lock,
+        &mut err_lock,
+    )
 }
 
 struct RunningStemJob {
