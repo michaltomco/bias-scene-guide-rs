@@ -314,10 +314,6 @@ impl RecordingController {
             .send(RecCommand::SetMixBackingPreview { enabled });
     }
 
-    pub fn set_metronome_sound(&self, sound: MetronomeSound) {
-        let _ = self.cmd_tx.send(RecCommand::SetMetronomeSound { sound });
-    }
-
     pub fn start_backing_preview(&self) -> Result<(), String> {
         let (reply, rx) = mpsc::channel();
         self.cmd_tx

@@ -71,13 +71,16 @@ pub fn run(
         recall_emit,
     );
 
-    let rec_input_port_shared = Arc::new(Mutex::new(prefs.rec_input_port.clone()));
-    let bias_output_sink_shared = Arc::new(Mutex::new(prefs.bias_output_sink.clone()));
+    let devices = maple_core::app_state::DeviceConfig::new(
+        prefs.rec_input_port.clone(),
+        prefs.bias_output_sink.clone(),
+        prefs.midi_output_port.clone(),
+    );
     crate::midi::set_midi_output_port(prefs.midi_output_port.clone());
     let dry_di_hub = crate::audio_io::DryDiHub::new(
         practice_audio_io.clone(),
         crate::audio_io::CHUNK_FRAMES,
-        rec_input_port_shared.clone(),
+        devices.rec_input_port_handle(),
     );
     let (det_ch, det_tx) = MainThreadChannel::<crate::instrument_detector::DetectorEvent>::new();
     let (cal_ch, cal_tx) = MainThreadChannel::<crate::instrument_detector::CalibrationEvent>::new();
@@ -128,8 +131,8 @@ pub fn run(
     let det_for_hp = init_detector.clone();
     let init_bias_route_worker = BiasAudioCoordinator::with_adapter(
         practice_audio_io.clone(),
-        rec_input_port_shared.clone(),
-        bias_output_sink_shared.clone(),
+        devices.rec_input_port_handle(),
+        devices.bias_output_sink_handle(),
         init_tuner.bias_mute_suppressed_flag(),
         move |snap| {
             if !is_capture_for_hp {
@@ -212,6 +215,7 @@ pub fn run(
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
         routines: init_routine_stores,
         audio_settings: audio_settings.clone(),
+        devices,
         codec: init_codec,
         tab_converter: Arc::new(crate::tabs_converter::SystemTabConverter::new()),
     });
@@ -241,9 +245,6 @@ pub fn run(
         syncing_loop_speed: Cell::new(false),
         editing_loop_id: None,
         anim_active: false,
-        bias_output_sink: prefs.bias_output_sink.clone(),
-        bias_output_sink_shared: bias_output_sink_shared.clone(),
-        midi_output_port: prefs.midi_output_port.clone(),
         bias_route_worker: init_bias_route_worker,
         bias_route_status: BiasRouteStatus::default(),
         bias_sinks: Vec::new(),
@@ -274,12 +275,7 @@ pub fn run(
             ui.cal_emit = Some(cal_emit);
             ui
         },
-        rec_input_port: prefs.rec_input_port.clone(),
-        rec_input_port_shared,
         rec_dry_monitor: prefs.rec_dry_monitor,
-        metronome_volume: prefs.metronome_volume,
-        metronome_sound: prefs.metronome_sound,
-        metronome_offset_ms: prefs.metronome_offset_ms,
         rec_explicit_dir: None,
         rec_tabs_visible: true,
         rec_play_pos_s: None,
@@ -769,11 +765,8 @@ pub fn run(
         CtlIpcCommand::Record(req) => apply_record_launch_request(&app_i, req),
         CtlIpcCommand::BiasOutput { sink } => {
             {
-                let mut a = app_i.borrow_mut();
-                a.bias_output_sink = sink.clone();
-                if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
-                    *shared = sink;
-                }
+                let a = app_i.borrow_mut();
+                a.core.set_bias_output_sink(sink);
                 a.bias_route_worker.request_refresh();
             }
             schedule_prefs_save(&app_i, true);

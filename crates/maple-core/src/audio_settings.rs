@@ -80,9 +80,27 @@ impl AudioMixSettings {
         }
     }
 
+    pub fn click_volume_pct(&self) -> f32 {
+        let gain = f32::from_bits(self.click_gain_bits.load(Ordering::Relaxed));
+        ((gain / 6.0) * 100.0).clamp(0.0, 100.0)
+    }
+
     pub fn set_click_volume_pct(&self, pct: f32) {
         self.click_gain_bits
             .store(pct_to_click_gain(pct).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Update metronome click volume (`0.0..=100.0`) and auto-unmute when raised above `0.5%`.
+    pub fn set_click_volume_pct_with_auto_unmute(&self, pct: f32) {
+        let clamped = if pct.is_finite() {
+            pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        self.set_click_volume_pct(clamped);
+        if clamped > 0.5 && self.is_click_muted() {
+            self.set_click_muted(false);
+        }
     }
 
     pub fn is_click_muted(&self) -> bool {
@@ -211,5 +229,34 @@ mod tests {
         assert_eq!(eff_vol, 0.0);
         assert!((click_gain - 4.5).abs() < 1e-5);
         assert_eq!(sound, MetronomeSound::Cowbell);
+    }
+
+    #[test]
+    fn test_click_volume_pct_getter_and_auto_unmute() {
+        let settings = AudioMixSettings::new(0.5, 60.0, false);
+        assert!((settings.click_volume_pct() - 60.0).abs() < 1e-4);
+
+        settings.set_click_volume_pct(0.0);
+        assert_eq!(settings.click_volume_pct(), 0.0);
+        settings.set_click_muted(true);
+
+        // At or below 0.5%, click remains muted.
+        settings.set_click_volume_pct_with_auto_unmute(0.5);
+        assert!(settings.is_click_muted());
+        assert_eq!(settings.effective_click_gain(), 0.0);
+
+        // Above 0.5%, click auto-unmutes and updates gain.
+        settings.set_click_volume_pct_with_auto_unmute(35.0);
+        assert!(!settings.is_click_muted());
+        assert!((settings.click_volume_pct() - 35.0).abs() < 1e-4);
+        assert!((settings.effective_click_gain() - 2.1).abs() < 1e-5);
+
+        // Out-of-range and NaN inputs clamp safely.
+        settings.set_click_volume_pct_with_auto_unmute(140.0);
+        assert!((settings.click_volume_pct() - 100.0).abs() < 1e-4);
+        settings.set_click_muted(true);
+        settings.set_click_volume_pct_with_auto_unmute(f32::NAN);
+        assert_eq!(settings.click_volume_pct(), 0.0);
+        assert!(settings.is_click_muted());
     }
 }

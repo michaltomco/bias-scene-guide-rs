@@ -45,9 +45,6 @@ pub(super) enum RecCommand {
     SetMixBackingPreview {
         enabled: bool,
     },
-    SetMetronomeSound {
-        sound: MetronomeSound,
-    },
     StartBackingPreview {
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -538,12 +535,6 @@ impl ControllerWorker {
             }
             RecCommand::SetMixBackingPreview { enabled } => {
                 self.mix_backing_preview = enabled;
-                self.publish_snapshot();
-            }
-            RecCommand::SetMetronomeSound { sound } => {
-                // LiveClickPlayer reads audio_settings.metronome_sound() on every audio chunk,
-                // so no overlay rebuild or backing cache invalidation is required.
-                self.audio_settings.set_metronome_sound(sound);
                 self.publish_snapshot();
             }
             RecCommand::StartBackingPreview { reply } => {

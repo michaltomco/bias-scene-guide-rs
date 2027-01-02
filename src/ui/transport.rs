@@ -396,13 +396,14 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
         kit::set_state(
             &m.vol_row,
             kit::UiState::Muted,
-            !on || a.core.audio_settings.is_click_muted() || a.metronome_volume <= 0,
+            !on || a.core.audio_settings.is_click_muted() || a.core.metronome_volume() <= 0,
         );
         kit::set_state(&m.power_btn, kit::UiState::Active, on);
         m.power_icon.set_active(on);
         m.mute_icon.queue_draw();
+        let active_sound = a.core.audio_settings.metronome_sound();
         for (sound, btn, icon) in &m.preset_btns {
-            kit::set_state(btn, kit::UiState::Active, *sound == a.metronome_sound);
+            kit::set_state(btn, kit::UiState::Active, *sound == active_sound);
             icon.queue_draw();
         }
         if let Some(sh) = shell::try_ui_shell()
@@ -412,7 +413,7 @@ pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
                 .unwrap_or(true)
         {
             m.offset_entry
-                .set_text(&fmt_offset(a.metronome_offset_ms as f64 / 1000.0));
+                .set_text(&fmt_offset(a.core.audio_settings.metronome_offset_s()));
         }
     }
     refresh_compact_overflow_widgets(a);
@@ -423,8 +424,7 @@ pub(super) const METRO_OFFSET_STEP_MS: i32 = 10;
 pub(super) fn set_metronome_offset_ms(app: &Rc<RefCell<App>>, ms: i32) {
     let clamped = crate::audio_settings::clamp_metronome_offset_ms(ms);
     {
-        let mut a = app.borrow_mut();
-        a.metronome_offset_ms = clamped;
+        let a = app.borrow_mut();
         a.core.audio_settings.set_metronome_offset_ms(clamped);
     }
     if let Some(views) = shell::try_ui_shell() {
@@ -438,7 +438,7 @@ pub(super) fn set_metronome_offset_ms(app: &Rc<RefCell<App>>, ms: i32) {
 }
 
 pub(super) fn nudge_metronome_offset(app: &Rc<RefCell<App>>, delta_ms: i32) {
-    let next = app.borrow().metronome_offset_ms + delta_ms;
+    let next = app.borrow().core.audio_settings.metronome_offset_ms() + delta_ms;
     set_metronome_offset_ms(app, next);
 }
 
@@ -446,7 +446,7 @@ pub(super) fn commit_metronome_offset(app: &Rc<RefCell<App>>, raw: &str) {
     if let Some(sec) = parse_offset(raw) {
         set_metronome_offset_ms(app, (sec * 1000.0).round() as i32);
     } else if let Some(views) = shell::try_ui_shell() {
-        let ms = app.borrow().metronome_offset_ms;
+        let ms = app.borrow().core.audio_settings.metronome_offset_ms();
         views
             .transport
             .metro
@@ -459,7 +459,11 @@ pub(super) fn anchor_metronome_offset_at_playhead(app: &Rc<RefCell<App>>) {
     let next_opt = {
         let a = app.borrow();
         let beats = a.play_metro().current_beats();
-        metronome::snap_metronome_offset_ms(a.metronome_offset_ms, a.display_pos(), &beats)
+        metronome::snap_metronome_offset_ms(
+            a.core.audio_settings.metronome_offset_ms(),
+            a.display_pos(),
+            &beats,
+        )
     };
     if let Some(next_ms) = next_opt {
         set_metronome_offset_ms(app, next_ms);
@@ -468,12 +472,10 @@ pub(super) fn anchor_metronome_offset_at_playhead(app: &Rc<RefCell<App>>) {
 
 pub(super) fn select_metronome_sound(app: &Rc<RefCell<App>>, sound: click_audio::MetronomeSound) {
     let vol = {
-        let mut a = app.borrow_mut();
-        a.metronome_sound = sound;
+        let a = app.borrow_mut();
         a.core.audio_settings.set_metronome_sound(sound);
-        a.rec_controller().set_metronome_sound(sound);
         refresh_metro_dropdown_widgets(&a);
-        a.metronome_volume
+        a.core.metronome_volume()
     };
     schedule_prefs_save(app, false);
     crate::metronome::play_click_preview(sound, vol as f32);

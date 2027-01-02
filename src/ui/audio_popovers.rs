@@ -764,11 +764,8 @@ pub(super) fn build_bias_popover(
     let app_bfx = app.clone();
     fix_btn.connect_clicked(move |_| {
         {
-            let mut a = app_bfx.borrow_mut();
-            a.bias_output_sink.clear();
-            if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
-                shared.clear();
-            }
+            let a = app_bfx.borrow_mut();
+            a.core.set_bias_output_sink(String::new());
             a.bias_route_worker.request_restore_focusrite();
         }
         schedule_prefs_save(&app_bfx, true);
@@ -863,9 +860,9 @@ pub(super) fn build_metronome_popover(
         let a = app.borrow();
         (
             a.pb().metronome_enabled,
-            a.metronome_volume,
-            a.metronome_sound,
-            a.metronome_offset_ms,
+            a.core.metronome_volume(),
+            a.core.audio_settings.metronome_sound(),
+            a.core.audio_settings.metronome_offset_ms(),
         )
     };
     let (btn, icon) = make_themed_icon_btn(
@@ -916,8 +913,8 @@ pub(super) fn build_metronome_popover(
         |a| {
             (
                 UiIcon::Volume {
-                    vol: a.metronome_volume.clamp(0, 100) as u8,
-                    muted: a.core.audio_settings.is_click_muted() || a.metronome_volume <= 0,
+                    vol: a.core.metronome_volume().clamp(0, 100) as u8,
+                    muted: a.core.audio_settings.is_click_muted() || a.core.metronome_volume() <= 0,
                 },
                 false,
             )
@@ -946,12 +943,8 @@ pub(super) fn build_metronome_popover(
         let v = sc.value().round().clamp(0.0, 100.0);
         mp_c.set_text(&format!("{}%", v as i32));
         {
-            let mut a = app_mv.borrow_mut();
-            a.metronome_volume = v as i32;
-            a.core.audio_settings.set_click_volume_pct(v as f32);
-            if v > 0.5 && a.core.audio_settings.is_click_muted() {
-                a.core.audio_settings.set_click_muted(false);
-            }
+            let a = app_mv.borrow_mut();
+            a.core.set_metronome_volume_pct(v as f32);
             refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_mv, false);
@@ -1003,7 +996,7 @@ pub(super) fn build_metronome_popover(
                 h as f64,
                 UiIcon::MetronomeSound(sound),
                 &pal,
-                a.metronome_sound == sound,
+                a.core.audio_settings.metronome_sound() == sound,
             );
         });
         ctx.registry.register_area(&si);
