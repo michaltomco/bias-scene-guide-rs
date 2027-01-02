@@ -1036,6 +1036,37 @@ impl<'a> BinReader<'a> {
     }
 }
 
+fn skip_gp45_new_chord_body(r: &mut BinReader<'_>) -> Result<(), String> {
+    let _ = r.read(16)?;
+    let _ = r.byte_size_str(20)?;
+    let _ = r.read(2 + 3 + 4 + 7 * 4 + 1 + 5 * 3 + 7 + 1 + 7 + 1)?;
+    Ok(())
+}
+
+fn skip_legacy_chord_diagram(r: &mut BinReader<'_>, ver: (i32, i32)) -> Result<(), String> {
+    let header = r.u8()?;
+    if ver >= (5, 0) {
+        return skip_gp45_new_chord_body(r);
+    }
+    if header & 0x01 != 0 {
+        if ver >= (4, 0) {
+            return skip_gp45_new_chord_body(r);
+        }
+        // GP3 new format (125 bytes total including header byte)
+        let _ = r.read(1 + 3 + 5 * 4 + 1)?;
+        let _ = r.byte_size_str(20)?;
+        let _ = r.read(2 + 3 * 4 + 4 + 6 * 4 + 4 + 2 * 4 + 2 * 4 + 2 * 4 + 7 + 1)?;
+        return Ok(());
+    }
+    // GP3/GP4 old format
+    let _ = r.int_byte_size_str()?;
+    let first_fret = r.i32()?;
+    if first_fret != 0 {
+        let _ = r.read(6 * 4)?;
+    }
+    Ok(())
+}
+
 fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
     let mut r = BinReader::new(raw);
     let ver_str = r.byte_size_str(30)?;
@@ -1394,15 +1425,7 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                         };
                     }
                     if b_flags & 0x02 != 0 {
-                        if ver >= (5, 0) {
-                            r.skip(17);
-                            let _ = r.byte_size_str(20)?;
-                            r.skip(2 + 3 + 4 + 7 * 4 + 1 + 5 * 3 + 7 + 1 + 7 + 1);
-                        } else {
-                            return Err(
-                                "GP3/4 chord diagrams not supported in legacy parser".to_string()
-                            );
-                        }
+                        skip_legacy_chord_diagram(&mut r, ver)?;
                     }
                     let b_text = if b_flags & 0x04 != 0 {
                         r.int_byte_size_str()?
