@@ -256,6 +256,12 @@ pub struct CatalogReloadPlan {
     pub active_song_removed: bool,
     /// `true` when the player's audio tracks or duration changed and were reloaded.
     pub audio_reloaded: bool,
+    /// `true` when the active **Song** reload was deferred because a live
+    /// **Recording Session** (or practice capture) is actively capturing.
+    pub deferred_for_recording: bool,
+    /// `true` when an audio-mix reload (`player.load_song`) was deferred because
+    /// playback is actively running; non-disruptive metadata/tabs still refreshed.
+    pub deferred_audio_reload: bool,
     /// Setup reconciliation plan (**Preset** / **Preset Set** / **Scene Change Timestamps**).
     pub setup_plan: Option<SetupPlan>,
     /// Force-reloaded **Tabs** / **Sync Anchors** / **Part** selection plan.
@@ -304,6 +310,15 @@ pub struct HeadlessAppDeps<P> {
     pub auto_switch: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PendingCatalogReload {
+    /// Scoped target slug, or `None` when a catalog-wide / multi-slug reload is pending.
+    slug: Option<String>,
+    /// `true` when only a disruptive audio-mix reload was deferred during playback.
+    /// `false` when a full active-**Song** reload was deferred during recording.
+    audio_reload_only: bool,
+}
+
 /// Pure-Rust, GTK-free application state owning core domain coordinators and
 /// `PlaybackRuntime<P>`.
 pub struct AppState<P: PlayModePlayerAdapter> {
@@ -322,6 +337,7 @@ pub struct AppState<P: PlayModePlayerAdapter> {
     pub in_lick_mode: bool,
     pub session_mgr: PracticeSessionManager,
     pub audio_settings: Arc<AudioMixSettings>,
+    pending_catalog_reload: Option<PendingCatalogReload>,
 }
 
 /// Resolve a Lick target from a `LickCatalog` for routine/playlist stepping.
@@ -363,6 +379,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             in_lick_mode: false,
             session_mgr: parts.session_mgr,
             audio_settings: parts.audio_settings,
+            pending_catalog_reload: None,
         }
     }
 
@@ -982,18 +999,76 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         self.playback.handle(PlaybackIntent::StopRecordingPreview)
     }
 
+    /// Returns `true` when a catalog or audio-mix reload is deferred waiting
+    /// for recording and/or playback to stop.
+    pub fn has_pending_catalog_reload(&self) -> bool {
+        self.pending_catalog_reload.is_some()
+    }
+
+    fn queue_pending_catalog_reload(&mut self, slug: Option<&str>, audio_reload_only: bool) {
+        let incoming_slug = slug.map(str::to_string);
+        match self.pending_catalog_reload.as_mut() {
+            Some(existing) => {
+                if existing.slug != incoming_slug {
+                    existing.slug = None;
+                }
+                existing.audio_reload_only = existing.audio_reload_only && audio_reload_only;
+            }
+            None => {
+                self.pending_catalog_reload = Some(PendingCatalogReload {
+                    slug: incoming_slug,
+                    audio_reload_only,
+                });
+            }
+        }
+    }
+
     /// Core transition 5: refresh `SongCatalog` from disk and plan live UI updates.
+    ///
+    /// Thin wrapper around [`AppState::reload_catalog_with`] with
+    /// `practice_capturing = false`.
+    pub fn reload_catalog(&mut self, target_slug: Option<&str>) -> CatalogReloadPlan {
+        self.reload_catalog_with(target_slug, false)
+    }
+
+    /// Refresh `SongCatalog` from disk while respecting active playback and
+    /// live **Recording Session** (including in-player practice capture) safety:
     ///
     /// - On `songs.json` read/parse error, preserves all in-memory state and
     ///   returns a no-op plan carrying `catalog_error`.
-    /// - Always marks catalog-wide **Songs** / **Repertoire** / **Playlists**
-    ///   views for refresh on a valid catalog refresh.
-    /// - When an active **Song** is loaded (not in **Lick** mode) and
-    ///   `target_slug` is `None`/empty or matches the active **Song**'s slug,
-    ///   reconciles **Preset** / **Preset Set** setups, **Scene Change Timestamps**,
-    ///   **Tabs** / **Sync Anchors** / preferred **Part**, **Loops**, and (if
-    ///   tracks or duration changed) reloads the player tracks.
-    pub fn reload_catalog(&mut self, target_slug: Option<&str>) -> CatalogReloadPlan {
+    /// - When recording is active, defers the active-**Song** reload in
+    ///   `pending_catalog_reload` without disturbing capture, tabs, setup, or
+    ///   playback state.
+    /// - When playback is active (and not recording), refreshes non-disruptive
+    ///   catalog and metadata views immediately (`sync_loop_player = false`,
+    ///   `seek_to_start = false`) and defers `player.load_song` if audio tracks
+    ///   or duration changed.
+    pub fn reload_catalog_with(
+        &mut self,
+        target_slug: Option<&str>,
+        practice_capturing: bool,
+    ) -> CatalogReloadPlan {
+        let recording_active =
+            self.playback.engines().recording.snapshot().is_capturing || practice_capturing;
+        let playback_active = self.playback.state().playing;
+        let normalized_slug = target_slug.map(str::trim).filter(|s| !s.is_empty());
+
+        if recording_active {
+            self.queue_pending_catalog_reload(normalized_slug, false);
+            if let Err(err) = self.catalog.try_refresh() {
+                return CatalogReloadPlan {
+                    catalog_error: Some(err),
+                    deferred_for_recording: true,
+                    ..CatalogReloadPlan::default()
+                };
+            }
+            return CatalogReloadPlan {
+                refresh_songs_dialog: true,
+                deferred_for_recording: true,
+                ..CatalogReloadPlan::default()
+            };
+        }
+
         if let Err(err) = self.catalog.try_refresh() {
             return CatalogReloadPlan {
                 catalog_error: Some(err),
@@ -1001,7 +1076,6 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             };
         }
 
-        let normalized_slug = target_slug.map(str::trim).filter(|s| !s.is_empty());
         let active_slug = if self.in_lick_mode {
             None
         } else {
@@ -1031,7 +1105,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             };
         };
 
-        let audio_reloaded = self.loaded_song.as_ref().is_none_or(|cur| {
+        let needs_audio_reload = self.loaded_song.as_ref().is_none_or(|cur| {
             cur.slug != refreshed_song.slug
                 || (cur.duration - refreshed_song.duration).abs() > f64::EPSILON
                 || cur.tracks != refreshed_song.tracks
@@ -1050,18 +1124,30 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             times: marker_times,
         });
 
-        if audio_reloaded {
-            self.playback.engines_mut().player.load_song(
-                &refreshed_song.slug,
-                refreshed_song.tracks.clone(),
-                refreshed_song.duration,
-            );
-            self.loaded_song = Some(LoadedSongState::from_song(&refreshed_song));
-        } else if let Some(loaded) = self.loaded_song.as_mut() {
-            loaded.title = refreshed_song.title.clone();
-        }
+        let (audio_reloaded, deferred_audio_reload) = if needs_audio_reload {
+            if playback_active {
+                if let Some(loaded) = self.loaded_song.as_mut() {
+                    loaded.title = refreshed_song.title.clone();
+                }
+                self.queue_pending_catalog_reload(normalized_slug, true);
+                (false, true)
+            } else {
+                self.playback.engines_mut().player.load_song(
+                    &refreshed_song.slug,
+                    refreshed_song.tracks.clone(),
+                    refreshed_song.duration,
+                );
+                self.loaded_song = Some(LoadedSongState::from_song(&refreshed_song));
+                (true, false)
+            }
+        } else {
+            if let Some(loaded) = self.loaded_song.as_mut() {
+                loaded.title = refreshed_song.title.clone();
+            }
+            (false, false)
+        };
 
-        let tabs_plan = self.load_song_tabs(true, true);
+        let tabs_plan = self.load_song_tabs(true, !playback_active);
 
         let has_coord_loops = refreshed_song
             .loops
@@ -1096,6 +1182,8 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             active_song_reloaded: true,
             active_song_removed: false,
             audio_reloaded,
+            deferred_for_recording: false,
+            deferred_audio_reload,
             setup_plan: Some(setup_plan),
             tabs_plan: Some(tabs_plan),
             playback: Some(playback),
@@ -1105,6 +1193,23 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             refresh_player_widgets: true,
             auto_btn_sensitive,
         }
+    }
+
+    /// Flush any deferred catalog or audio-mix reload once recording and (for
+    /// audio-only deferrals) playback have stopped.
+    pub fn flush_deferred_catalog_reload(
+        &mut self,
+        practice_capturing: bool,
+    ) -> Option<CatalogReloadPlan> {
+        let pending = self.pending_catalog_reload.as_ref()?;
+        let recording_active =
+            self.playback.engines().recording.snapshot().is_capturing || practice_capturing;
+        let playback_active = self.playback.state().playing;
+        if recording_active || (pending.audio_reload_only && playback_active) {
+            return None;
+        }
+        let pending = self.pending_catalog_reload.take()?;
+        Some(self.reload_catalog_with(pending.slug.as_deref(), practice_capturing))
     }
 }
 

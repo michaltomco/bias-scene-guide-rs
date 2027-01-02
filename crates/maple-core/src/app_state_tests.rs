@@ -1465,3 +1465,219 @@ fn headless_reload_catalog_reloads_audio_when_duration_changes() {
     assert_eq!(player_load_count(&state), loads_before + 1);
     assert!((state.loaded_song.as_ref().unwrap().duration - 245.5).abs() < 1e-6);
 }
+
+#[test]
+fn headless_reload_catalog_defers_during_practice_recording_and_flushes_on_stop() {
+    let root = TempDir::new("reload-defer-rec");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    let loads_before = player_load_count(&state);
+    assert!(!state.has_pending_catalog_reload());
+
+    // Update song-a markers, loops, and duration on disk.
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    json["songs"][0]["duration"] = serde_json::json!(210.0);
+    json["songs"][0]["timelines"] = serde_json::json!({
+        "bass": [{ "time": 15.0, "scene": 2, "label": "Verse" }],
+        "guitar": []
+    });
+    json["songs"][0]["loops"] = serde_json::json!([
+        { "id": "rec-loop", "name": "Verse", "start_s": 10.0, "end_s": 20.0 }
+    ]);
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+
+    // Incoming reload while practice capture is active must defer without disturbing active song.
+    let deferred = state.reload_catalog_with(Some("song-a"), true);
+    assert!(deferred.catalog_error.is_none());
+    assert!(deferred.refresh_songs_dialog);
+    assert!(deferred.deferred_for_recording);
+    assert!(!deferred.active_song_reloaded);
+    assert!(!deferred.audio_reloaded);
+    assert!(deferred.tabs_plan.is_none());
+    assert!(deferred.playback.is_none());
+    assert!(state.has_pending_catalog_reload());
+    assert_eq!(player_load_count(&state), loads_before);
+    assert!(state.setup_session.markers().is_empty());
+    assert!(state.playback.state().loops.is_empty());
+
+    // Flush while still capturing must remain pending and return None.
+    assert!(state.flush_deferred_catalog_reload(true).is_none());
+    assert!(state.has_pending_catalog_reload());
+
+    // Once recording stops, flush applies the deferred reload including audio.
+    let flushed = state
+        .flush_deferred_catalog_reload(false)
+        .expect("deferred reload should flush when recording stops");
+    assert!(!flushed.deferred_for_recording);
+    assert!(flushed.active_song_reloaded);
+    assert!(flushed.audio_reloaded);
+    assert!(!state.has_pending_catalog_reload());
+    assert_eq!(player_load_count(&state), loads_before + 1);
+    assert_eq!(state.setup_session.markers().len(), 1);
+    assert!((state.setup_session.markers()[0].time - 15.0).abs() < 1e-6);
+    assert_eq!(state.playback.state().loops.len(), 1);
+    assert_eq!(state.playback.state().loops[0].id, "rec-loop");
+    assert!((state.loaded_song.as_ref().unwrap().duration - 210.0).abs() < 1e-6);
+
+    // Subsequent flush is a no-op.
+    assert!(state.flush_deferred_catalog_reload(false).is_none());
+}
+
+#[test]
+fn headless_reload_catalog_merges_multiple_deferred_slugs_safely() {
+    let root = TempDir::new("reload-merge-slugs");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+
+    // 1. Two reloads with the same slug stay scoped to that slug.
+    let _ = state.reload_catalog_with(Some("song-b"), true);
+    let _ = state.reload_catalog_with(Some("song-b"), true);
+    let flushed_scoped = state
+        .flush_deferred_catalog_reload(false)
+        .expect("same-slug deferred reload should flush");
+    assert!(!flushed_scoped.active_song_reloaded);
+    assert!(flushed_scoped.refresh_songs_dialog);
+
+    // 2. Two reloads with different slugs widen to None (reloads active song-a).
+    let _ = state.reload_catalog_with(Some("song-b"), true);
+    let _ = state.reload_catalog_with(Some("song-a"), true);
+    let flushed_widened = state
+        .flush_deferred_catalog_reload(false)
+        .expect("differing-slug deferred reload should flush");
+    assert!(flushed_widened.active_song_reloaded);
+
+    // 3. A None reload combined with a scoped slug widens to None.
+    let _ = state.reload_catalog_with(Some("song-b"), true);
+    let _ = state.reload_catalog_with(None, true);
+    let flushed_none = state
+        .flush_deferred_catalog_reload(false)
+        .expect("None-widened deferred reload should flush");
+    assert!(flushed_none.active_song_reloaded);
+}
+
+#[test]
+fn headless_reload_catalog_during_playback_preserves_audio_and_defers_audio_reload() {
+    let root = TempDir::new("reload-during-playback");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+
+    // Start playback and advance playhead so we can assert continuity.
+    let _ = state
+        .playback
+        .handle(PlaybackIntent::SeekTo { target_s: 42.5 });
+    let _ = state.playback.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert!(state.playback.state().playing);
+    let loads_before = player_load_count(&state);
+    let pos_before = state.playback.engines().player.runtime_snapshot().pos_s;
+
+    // Modify metadata (markers, loops) AND audio-affecting field (duration).
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    json["songs"][0]["duration"] = serde_json::json!(260.0);
+    json["songs"][0]["timelines"] = serde_json::json!({
+        "bass": [{ "time": 20.0, "scene": 2, "label": "Solo" }],
+        "guitar": []
+    });
+    json["songs"][0]["loops"] = serde_json::json!([
+        { "id": "pb-loop", "name": "Solo", "start_s": 18.0, "end_s": 30.0 }
+    ]);
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+
+    // Reload during playback refreshes non-disruptive metadata immediately,
+    // keeps playing and playhead intact, and defers player.load_song.
+    let plan = state.reload_catalog_with(Some("song-a"), false);
+    assert!(plan.catalog_error.is_none());
+    assert!(plan.refresh_songs_dialog);
+    assert!(plan.active_song_reloaded);
+    assert!(!plan.deferred_for_recording);
+    assert!(!plan.audio_reloaded);
+    assert!(plan.deferred_audio_reload);
+    assert!(plan.tabs_plan.is_some());
+    assert!(plan.playback.is_some());
+    assert_eq!(player_load_count(&state), loads_before);
+    assert!(state.playback.state().playing);
+    assert!((state.playback.engines().player.runtime_snapshot().pos_s - pos_before).abs() < 1e-6);
+    assert_eq!(state.setup_session.markers().len(), 1);
+    assert!((state.setup_session.markers()[0].time - 20.0).abs() < 1e-6);
+    assert_eq!(state.playback.state().loops.len(), 1);
+    assert_eq!(state.playback.state().loops[0].id, "pb-loop");
+    assert!(state.has_pending_catalog_reload());
+
+    // Flushing while still playing must keep the audio reload deferred.
+    assert!(state.flush_deferred_catalog_reload(false).is_none());
+    assert_eq!(player_load_count(&state), loads_before);
+    assert!(state.has_pending_catalog_reload());
+
+    // Stop playback and flush -> deferred audio reload executes now.
+    let _ = state.playback.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert!(!state.playback.state().playing);
+    let flushed = state
+        .flush_deferred_catalog_reload(false)
+        .expect("deferred audio reload should flush when playback stops");
+    assert!(flushed.audio_reloaded);
+    assert!(!flushed.deferred_audio_reload);
+    assert!(!state.has_pending_catalog_reload());
+    assert_eq!(player_load_count(&state), loads_before + 1);
+    assert!((state.loaded_song.as_ref().unwrap().duration - 260.0).abs() < 1e-6);
+}
+
+#[test]
+fn headless_reload_catalog_deleted_active_song_preserves_playback_and_recording() {
+    let root = TempDir::new("reload-deleted-live");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    let _ = state.playback.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert!(state.playback.state().playing);
+    let loads_before = player_load_count(&state);
+
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    json["songs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["slug"] != "song-a");
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    fs::remove_dir_all(root.0.join("songs/song-a")).unwrap();
+
+    // 1. Deleted during active playback: no panic, playback stays running, catalog refreshed.
+    let pb_del = state.reload_catalog_with(None, false);
+    assert!(pb_del.catalog_error.is_none());
+    assert!(pb_del.refresh_songs_dialog);
+    assert!(!pb_del.active_song_reloaded);
+    assert!(pb_del.active_song_removed);
+    assert!(state.playback.state().playing);
+    assert_eq!(player_load_count(&state), loads_before);
+    assert_eq!(
+        state.setup_session.song().map(|s| s.slug.as_str()),
+        Some("song-a")
+    );
+
+    // 2. Deleted during live recording session: deferred safely, then handled gracefully on flush.
+    let rec_del = state.reload_catalog_with(None, true);
+    assert!(rec_del.catalog_error.is_none());
+    assert!(rec_del.refresh_songs_dialog);
+    assert!(rec_del.deferred_for_recording);
+    assert!(!rec_del.active_song_reloaded);
+    assert!(state.playback.state().playing);
+
+    let flushed = state
+        .flush_deferred_catalog_reload(false)
+        .expect("deferred reload after recording should flush");
+    assert!(flushed.active_song_removed);
+    assert!(!flushed.active_song_reloaded);
+    assert!(state.playback.state().playing);
+    assert_eq!(
+        state.setup_session.song().map(|s| s.slug.as_str()),
+        Some("song-a")
+    );
+}

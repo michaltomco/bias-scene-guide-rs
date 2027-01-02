@@ -82,6 +82,7 @@ pub(in crate::ui) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingContr
                 wf.set_playhead(None, WaveformPlayMode::Idle);
             }
             dispatch_playback(app, PlaybackIntent::RecordingCaptureEnded);
+            flush_deferred_catalog_reload(app);
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
         }
