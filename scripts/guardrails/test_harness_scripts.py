@@ -197,6 +197,164 @@ exit 0
         self.assertIn("xvfb-run", proc.stderr)
         self.assertIn("xorg-server-xvfb", proc.stderr)
 
+    def test_cargo_nextest_autodetection_opt_out_and_scope_passthrough(self) -> None:
+        nextest_bin = self.tmpdir / "nextest-bin"
+        write_file(nextest_bin / "cargo-nextest", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+
+        xvfb_bin = self.tmpdir / "nextest-xvfb-bin"
+        write_file(xvfb_bin / "xvfb-run", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+
+        # 1. --print-test-cmd auto-detects cargo-nextest (quiet uses --cargo-quiet --status-level fail, not -q)
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-test-cmd"],
+            env=base_env("WAYLAND_DISPLAY", "MAPLE_USE_CARGO_TEST", DISPLAY=":0", PATH=f"{nextest_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "cargo nextest run --locked --cargo-quiet --status-level fail")
+
+        # 2. Fallback to cargo test --locked -q when cargo-nextest is absent
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-test-cmd"],
+            env=base_env("WAYLAND_DISPLAY", "MAPLE_USE_CARGO_TEST", DISPLAY=":0", PATH=str(self.empty_bin)),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "cargo test --locked -q")
+
+        # 3. Opt-out env var forces cargo test --locked even when cargo-nextest is on PATH
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-test-cmd"],
+            env=base_env(
+                "WAYLAND_DISPLAY",
+                DISPLAY=":0",
+                MAPLE_USE_CARGO_TEST="1",
+                PATH=f"{nextest_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "cargo test --locked -q")
+
+        # 4. Headless xvfb-run -a wrapping for both cargo-nextest and cargo test
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-test-cmd"],
+            env=base_env("DISPLAY", "WAYLAND_DISPLAY", "MAPLE_USE_CARGO_TEST", PATH=f"{xvfb_bin}:{nextest_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "xvfb-run -a cargo nextest run --locked --cargo-quiet --status-level fail")
+
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--print-test-cmd"],
+            env=base_env("DISPLAY", "WAYLAND_DISPLAY", MAPLE_USE_CARGO_TEST="1", PATH=f"{xvfb_bin}:{nextest_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "xvfb-run -a cargo test --locked -q")
+
+        # 5. Verbose --test with nextest omits quiet flags and forwards -p <pkg> and filter
+        cargo_log = self.tmpdir / "nextest-cargo.log"
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--test", "-p", "maple-core", "my_filter"],
+            env=base_env(
+                "WAYLAND_DISPLAY",
+                "MAPLE_USE_CARGO_TEST",
+                DISPLAY=":0",
+                CARGO_LOG=str(cargo_log),
+                PATH=f"{self.cargo_stub_bin}:{nextest_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "nextest run --locked -p maple-core my_filter")
+
+        # --test with nextest and -p <pkg> without filter
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--test", "-p", "maple-core"],
+            env=base_env(
+                "WAYLAND_DISPLAY",
+                "MAPLE_USE_CARGO_TEST",
+                DISPLAY=":0",
+                CARGO_LOG=str(cargo_log),
+                PATH=f"{self.cargo_stub_bin}:{nextest_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "nextest run --locked -p maple-core")
+
+        # --test with opt-out forces cargo test --locked -p <pkg> filter
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--test", "-p", "maple-core", "my_filter"],
+            env=base_env(
+                "WAYLAND_DISPLAY",
+                DISPLAY=":0",
+                MAPLE_USE_CARGO_TEST="1",
+                CARGO_LOG=str(cargo_log),
+                PATH=f"{self.cargo_stub_bin}:{nextest_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "test --locked -p maple-core my_filter")
+
+        # 6. Full default run uses nextest quiet flags when available
+        check_repo = self._make_stub_check_repo("check-nextest-default")
+        py_ok_bin = self.tmpdir / "nextest-py-ok-bin"
+        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [check_repo / "scripts/check"],
+            env=base_env(
+                "CI",
+                "WAYLAND_DISPLAY",
+                "MAPLE_USE_CARGO_TEST",
+                "RUSTC_WRAPPER",
+                "CARGO_BUILD_RUSTC_WRAPPER",
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_TARGET_DIR",
+                HOME=str(self.no_venv_home),
+                DISPLAY=":0",
+                CARGO_LOG=str(cargo_log),
+                PATH=f"{self.cargo_stub_bin}:{nextest_bin}:{py_ok_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            "nextest run --locked --cargo-quiet --status-level fail",
+            cargo_log.read_text(encoding="utf-8").splitlines(),
+        )
+
+        # 7. --check and --fast forward -p <pkg> (in --fast, BEFORE -- -D warnings)
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--check", "-p", "maple-core"],
+            env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", CARGO_LOG=str(cargo_log), PATH=f"{self.cargo_stub_bin}:{self.empty_bin}"),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "check --locked --all-targets -p maple-core")
+
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [check_repo / "scripts/check", "--fast", "-p", "maple-core"],
+            env=base_env(
+                "CI",
+                "DISPLAY",
+                "WAYLAND_DISPLAY",
+                "RUSTC_WRAPPER",
+                "CARGO_BUILD_RUSTC_WRAPPER",
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_TARGET_DIR",
+                HOME=str(self.no_venv_home),
+                CARGO_LOG=str(cargo_log),
+                PATH=f"{self.cargo_stub_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            cargo_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "fmt --check",
+                "clippy --locked --all-targets -p maple-core -- -D warnings",
+            ],
+        )
+
     def test_default_check_and_targeted_flags(self) -> None:
         check_repo = self._make_stub_check_repo("check-default-run")
         py_ok_bin = self.tmpdir / "default-py-ok-bin"
