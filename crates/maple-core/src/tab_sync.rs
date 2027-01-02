@@ -1916,6 +1916,7 @@ fn finalize_calibration(
     catalog: &mut SongCatalog,
     target: &CalibrationTarget<'_>,
     cal: &CalibrationReport,
+    notify_reload: &dyn Fn(Option<&str>),
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
@@ -1958,6 +1959,7 @@ fn finalize_calibration(
             );
             return 2;
         }
+        notify_reload(Some(&opts.slug));
         if forced {
             let _ = writeln!(
                 stderr,
@@ -2038,6 +2040,7 @@ fn run_tab_sync_with_deps(
     args: &[String],
     codec: &dyn AudioCodec,
     load_presets: &dyn Fn() -> Vec<PresetInfo>,
+    notify_reload: &dyn Fn(Option<&str>),
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
@@ -2124,7 +2127,15 @@ fn run_tab_sync_with_deps(
             resolved_part,
             load_presets,
         };
-        return finalize_calibration(&opts, &mut catalog, &target, &cal, stdout, stderr);
+        return finalize_calibration(
+            &opts,
+            &mut catalog,
+            &target,
+            &cal,
+            notify_reload,
+            stdout,
+            stderr,
+        );
     }
 
     let report = verify_sync(&audio, &score, &raw, init_offset, &init_anchors);
@@ -2155,6 +2166,7 @@ pub fn cmd_tab_sync(args: &[String]) -> i32 {
         args,
         &crate::ffmpeg_decoder::SystemAudioCodec,
         &|| BiasLibrary::global().list_presets(),
+        &crate::ctl_ipc::notify_reload_best_effort,
         &mut out_lock,
         &mut err_lock,
     )

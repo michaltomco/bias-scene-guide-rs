@@ -649,24 +649,46 @@ fn cli_runners_export_and_import_return_expected_exit_codes() {
         .join("pneuma-portable.zip")
         .to_string_lossy()
         .to_string();
+    let notified = std::cell::RefCell::new(Vec::<Option<String>>::new());
+    let record = |slug: Option<&str>| notified.borrow_mut().push(slug.map(str::to_string));
+
     assert_eq!(
-        run_import_cli(&s(&["--help"]), &dst_songs, &mut dst_catalog),
+        run_import_cli_with_notifier(&s(&["--help"]), &dst_songs, &mut dst_catalog, &record),
         0
     );
+    assert!(notified.borrow().is_empty());
+
     assert_eq!(
-        run_import_cli(&s(&[&zip_arg]), &dst_songs, &mut dst_catalog),
+        run_import_cli_with_notifier(&s(&[]), &dst_songs, &mut dst_catalog, &record),
+        2
+    );
+    assert!(notified.borrow().is_empty());
+
+    assert_eq!(
+        run_import_cli_with_notifier(&s(&[&zip_arg]), &dst_songs, &mut dst_catalog, &record),
         0
     );
-    // Second import without --force fails with exit code 1.
+    assert_eq!(*notified.borrow(), vec![Some("pneuma".to_string())]);
+
+    // Second import without --force fails with exit code 1 and does not notify.
+    notified.borrow_mut().clear();
     assert_eq!(
-        run_import_cli(&s(&[&zip_arg]), &dst_songs, &mut dst_catalog),
+        run_import_cli_with_notifier(&s(&[&zip_arg]), &dst_songs, &mut dst_catalog, &record),
         1
     );
-    // With --force succeeds.
+    assert!(notified.borrow().is_empty());
+
+    // With --force succeeds and notifies with imported slug.
     assert_eq!(
-        run_import_cli(&s(&[&zip_arg, "--force"]), &dst_songs, &mut dst_catalog),
+        run_import_cli_with_notifier(
+            &s(&[&zip_arg, "--force"]),
+            &dst_songs,
+            &mut dst_catalog,
+            &record
+        ),
         0
     );
+    assert_eq!(*notified.borrow(), vec![Some("pneuma".to_string())]);
 
     let _ = fs::remove_dir_all(&dir);
 }

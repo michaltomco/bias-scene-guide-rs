@@ -268,12 +268,15 @@ fn test_parse_separate_cli_args_extracts_and_strips_portable_flags() {
         "opus",
     ]))
     .expect("valid separate args");
+    assert!(parsed.register);
+    assert!(!parsed.wants_help);
     assert!(parsed.export_portable);
     assert_eq!(parsed.portable_format, BundleFormat::Opus);
     assert_eq!(parsed.slug.as_deref(), Some("pneuma"));
     assert_eq!(parsed.out_dir, Some(songs_dir));
     assert!(!parsed.python_args.iter().any(|a| a == "--export-portable"));
     assert!(!parsed.python_args.iter().any(|a| a == "--portable-format"));
+    assert!(parsed.python_args.iter().any(|a| a == "--register"));
     assert!(parsed.python_args.iter().any(|a| a == "--force-lossy"));
     assert!(parsed.python_args.iter().any(|a| a == "--reseparate"));
     assert!(parsed.python_args.iter().any(|a| a == "--slug"));
@@ -596,4 +599,142 @@ fn test_scale_separation_progress_and_post_separate_export_success_and_non_fatal
     assert_eq!(std::fs::read(&full_flac).unwrap(), b"lossless-flac");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_run_separate_with_deps_notifies_only_on_registered_success() {
+    use std::cell::RefCell;
+
+    let dummy_export = |slug: &str, _fmt: BundleFormat, dir: &Path| {
+        Ok(ExportResult {
+            slug: slug.to_string(),
+            title: slug.to_string(),
+            output_path: dir.join(format!("{slug}-portable.zip")),
+            exported_mixes: vec!["full".to_string()],
+            included_tab: None,
+            zipped: true,
+        })
+    };
+    let failing_export =
+        |_slug: &str, _fmt: BundleFormat, _dir: &Path| Err("export failed".to_string());
+
+    // 1. --register --slug pneuma exit 0 -> notifies Some("pneuma"), clean stdout/stderr.
+    let notified = RefCell::new(Vec::<Option<String>>::new());
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--slug", "pneuma", "--register"]),
+        &|_| Ok(0),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(*notified.borrow(), vec![Some("pneuma".to_string())]);
+    assert!(out.is_empty());
+    assert!(err.is_empty());
+
+    // 2. --register without --slug exit 0 -> notifies None.
+    notified.borrow_mut().clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--register"]),
+        &|_| Ok(0),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(*notified.borrow(), vec![None]);
+    assert!(out.is_empty());
+    assert!(err.is_empty());
+
+    // 3. --register --slug pneuma --export-portable exit 0 -> notifies Some("pneuma") and prints export.
+    notified.borrow_mut().clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--slug", "pneuma", "--register", "--export-portable"]),
+        &|_| Ok(0),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(*notified.borrow(), vec![Some("pneuma".to_string())]);
+    assert!(
+        String::from_utf8(out.clone())
+            .unwrap()
+            .contains("Exported Song Bundle 'pneuma'")
+    );
+    assert!(err.is_empty());
+
+    // 4. --register with failing export still notifies because registration succeeded.
+    notified.borrow_mut().clear();
+    out.clear();
+    err.clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--slug", "pneuma", "--register", "--export-portable"]),
+        &|_| Ok(0),
+        &failing_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 1);
+    assert_eq!(*notified.borrow(), vec![Some("pneuma".to_string())]);
+
+    // 5. --help -> never notifies.
+    notified.borrow_mut().clear();
+    out.clear();
+    err.clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--slug", "pneuma", "--register", "--help"]),
+        &|_| Ok(0),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 0);
+    assert!(notified.borrow().is_empty());
+
+    // 6. Non-zero separator exit -> never notifies.
+    notified.borrow_mut().clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--slug", "pneuma", "--register"]),
+        &|_| Ok(1),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 1);
+    assert!(notified.borrow().is_empty());
+
+    // 7. Missing --register -> never notifies.
+    notified.borrow_mut().clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--slug", "pneuma"]),
+        &|_| Ok(0),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 0);
+    assert!(notified.borrow().is_empty());
+
+    // 8. Arg parse error -> exit 2, never notifies.
+    notified.borrow_mut().clear();
+    let rc = run_separate_with_deps(
+        &str_vec(&["--export-portable"]),
+        &|_| Ok(0),
+        &dummy_export,
+        &|slug| notified.borrow_mut().push(slug.map(str::to_string)),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(rc, 2);
+    assert!(notified.borrow().is_empty());
 }
