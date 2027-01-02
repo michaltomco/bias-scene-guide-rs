@@ -5,6 +5,7 @@ mod audio_settings;
 mod bias_audio;
 mod bias_library;
 mod click_audio;
+mod count_in;
 mod ffmpeg_decoder;
 mod focusrite_control;
 mod gp_parser;
@@ -35,6 +36,7 @@ mod stems;
 mod sync_data;
 mod tab_info;
 mod tab_sync;
+pub mod tab_timing;
 mod tab_view;
 mod tabs_converter;
 mod tabs_session;
@@ -514,8 +516,8 @@ mod tests {
                 .find(|p| p.name.to_ascii_lowercase().contains("bass"))
                 .unwrap();
             assert_eq!(bass.tuning_midi, vec![43, 38, 33, 26]);
-            let slots = gp_parser::build_playback_slots(&sc);
-            assert!(slots.len() > 200);
+            let timing = tab_timing::TabTimingMap::raw(&sc);
+            assert!(timing.slots().len() > 200);
         }
         let gp = Path::new("/home/mito/Documents/BIAS-FX2/songs/pneuma/tab.gp");
         if gp.is_file() {

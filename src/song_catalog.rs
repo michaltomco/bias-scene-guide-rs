@@ -1,5 +1,6 @@
 use crate::bias_library::{PresetInfo, ai_bank_instrument};
-use crate::gp_parser::{self, SyncAnchor};
+use crate::gp_parser;
+use crate::tab_timing::{SyncAnchor, normalize_anchor_pass, normalize_anchors};
 use crate::util::{FileFingerprint, atomic_write_json, norm};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -1441,29 +1442,16 @@ impl SongCatalog {
 
     #[allow(dead_code)] // Retained for sync-anchor/unroll persistence and calibration tests.
     pub fn upsert_sync_anchor(&mut self, slug: &str, anchor: SyncAnchor) -> io::Result<TabsCfg> {
-        let normalized = SyncAnchor {
-            bar: anchor.bar,
-            pass: anchor.pass.max(1),
-            time: (anchor.time * 100.0).round() / 100.0,
-        };
         self.mutate_tabs(slug, |tc| {
-            if let Some(existing) = tc
-                .sync_anchors
-                .iter_mut()
-                .find(|a| a.bar == normalized.bar && a.pass == normalized.pass)
-            {
-                *existing = normalized;
-            } else {
-                tc.sync_anchors.push(normalized);
-            }
-            tc.sync_anchors.sort_by_key(|a| (a.bar, a.pass));
+            tc.sync_anchors.push(anchor);
+            tc.sync_anchors = normalize_anchors(&tc.sync_anchors);
             true
         })
     }
 
     #[allow(dead_code)] // Retained for sync-anchor/unroll persistence and calibration tests.
     pub fn remove_sync_anchor(&mut self, slug: &str, bar: i32, pass: i32) -> io::Result<TabsCfg> {
-        let target_pass = pass.max(1);
+        let target_pass = normalize_anchor_pass(pass);
         self.mutate_tabs(slug, |tc| {
             let before = tc.sync_anchors.len();
             tc.sync_anchors
@@ -1631,19 +1619,7 @@ impl SongCatalog {
         preset_parts: Option<PresetPartSync<'_>>,
     ) -> io::Result<TabsCfg> {
         let off = (offset * 100.0).round() / 100.0;
-        let mut dedup: BTreeMap<(i32, i32), SyncAnchor> = BTreeMap::new();
-        for a in sync_anchors {
-            if !a.time.is_finite() {
-                continue;
-            }
-            let norm_a = SyncAnchor {
-                bar: a.bar,
-                pass: a.pass.max(1),
-                time: (a.time * 100.0).round() / 100.0,
-            };
-            dedup.insert((norm_a.bar, norm_a.pass), norm_a);
-        }
-        let normalized: Vec<SyncAnchor> = dedup.into_values().collect();
+        let normalized = normalize_anchors(&sync_anchors);
         self.mutate(false, |catalog| {
             let target_keys = match (default_part, preset_parts.as_ref()) {
                 (Some(_), Some(sync)) => {
@@ -1661,7 +1637,7 @@ impl SongCatalog {
                 dirty = true;
             }
             if tc.sync_anchors != normalized {
-                tc.sync_anchors = normalized.clone();
+                tc.sync_anchors = normalized;
                 dirty = true;
             }
             if let Some(dp) = default_part
@@ -1854,15 +1830,10 @@ fn parse_tabs_from_entry(entry: &SongEntry) -> TabsCfg {
             ) else {
                 continue;
             };
-            let pass_num = item
-                .get("pass")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1)
-                .max(1) as i32;
             anchors.push(SyncAnchor {
                 bar: bar as i32,
-                pass: pass_num,
-                time: (t_val * 100.0).round() / 100.0,
+                pass: item.get("pass").and_then(Value::as_i64).unwrap_or(1) as i32,
+                time: t_val,
             });
         }
     }
@@ -1871,7 +1842,7 @@ fn parse_tabs_from_entry(entry: &SongEntry) -> TabsCfg {
         default_part: raw.default_part,
         offset: (raw.offset.unwrap_or(0.0) * 100.0).round() / 100.0,
         unroll_repeats: raw.unroll_repeats.unwrap_or(false),
-        sync_anchors: anchors,
+        sync_anchors: normalize_anchors(&anchors),
         songsterr_url: raw
             .songsterr_url
             .as_deref()
@@ -1894,23 +1865,13 @@ fn parse_song_tabs_cfg(catalog: &CatalogFile, slug: &str) -> TabsCfg {
 fn write_tabs_into_song_entry(entry: &mut SongEntry, tcfg: &TabsCfg) {
     let extra = entry.tabs.take().map(|t| t.extra).unwrap_or_default();
     let off = (tcfg.offset * 100.0).round() / 100.0;
+    let anchors = normalize_anchors(&tcfg.sync_anchors);
     let next = TabsEntry {
         file: (!tcfg.file.is_empty()).then(|| tcfg.file.clone()),
         default_part: tcfg.default_part,
         offset: (off.abs() >= 1e-4).then_some(off),
         unroll_repeats: tcfg.unroll_repeats.then_some(true),
-        sync_anchors: (!tcfg.sync_anchors.is_empty()).then(|| {
-            tcfg.sync_anchors
-                .iter()
-                .map(|a| {
-                    json!({
-                        "bar": a.bar,
-                        "pass": a.pass.max(1),
-                        "time": (a.time * 100.0).round() / 100.0,
-                    })
-                })
-                .collect()
-        }),
+        sync_anchors: (!anchors.is_empty()).then(|| anchors.iter().map(|a| json!(a)).collect()),
         songsterr_url: {
             let trimmed = tcfg.songsterr_url.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -3561,6 +3522,39 @@ mod tests {
     }
 
     #[test]
+    fn catalog_reads_the_last_sync_anchor_per_bar_and_pass() {
+        let dir = mk_temp_dir("read_sync_anchors");
+        let file = dir.join("songs.json");
+        let raw = json!({"songs": [{
+            "slug": "schism",
+            "tabs": {"sync_anchors": [
+                {"bar": 4, "pass": 2, "time": 8.127},
+                {"bar": 4, "time": 1.0},
+                {"bar": 4, "pass": 0, "time": 2.344},
+                {"bar": 4, "time": null}
+            ]}
+        }]});
+        atomic_write_json(&file, &raw).unwrap();
+        let catalog = SongCatalog::new(file, dir.clone());
+        assert_eq!(
+            catalog.song_tabs_cfg("schism").sync_anchors,
+            [
+                SyncAnchor {
+                    bar: 4,
+                    pass: 1,
+                    time: 2.34
+                },
+                SyncAnchor {
+                    bar: 4,
+                    pass: 2,
+                    time: 8.13
+                },
+            ]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_catalog_sync_anchor_upsert_and_remove() {
         let dir = mk_temp_dir("sync_anchors");
         let (songs_file, songs_dir) = seed_catalog(&dir);
@@ -3673,9 +3667,21 @@ mod tests {
             ]
         );
 
-        // Remove existing anchor
+        let after_invalid = catalog
+            .upsert_sync_anchor(
+                "schism",
+                SyncAnchor {
+                    bar: 4,
+                    pass: 1,
+                    time: f64::NAN,
+                },
+            )
+            .expect("ignore non-finite replacement");
+        assert_eq!(after_invalid.sync_anchors, after_replace.sync_anchors);
+
+        // Remove existing anchor using the same pass floor as insertion
         let after_rm = catalog
-            .remove_sync_anchor("schism", 4, 1)
+            .remove_sync_anchor("schism", 4, 0)
             .expect("remove bar 4");
         assert_eq!(
             after_rm.sync_anchors,
@@ -6343,11 +6349,18 @@ mod tests {
                 default_part: Some(2),
                 offset: 0.25,
                 unroll_repeats: true,
-                sync_anchors: vec![SyncAnchor {
-                    bar: 1,
-                    pass: 1,
-                    time: 1.5,
-                }],
+                sync_anchors: vec![
+                    SyncAnchor {
+                        bar: 1,
+                        pass: 1,
+                        time: 1.5,
+                    },
+                    SyncAnchor {
+                        bar: 1,
+                        pass: 0,
+                        time: 1.537,
+                    },
+                ],
                 songsterr_url: "https://www.songsterr.com/test".to_string(),
             }),
             loops: Some(vec![
@@ -6398,6 +6411,10 @@ mod tests {
         assert_eq!(s0["tracks"]["full"], "pneuma/full.m4a");
         assert_eq!(s0["tracks"]["vocals"], "pneuma/vocals.flac");
         assert_eq!(s0["tabs"]["file"], "pneuma/tab.gp");
+        assert_eq!(
+            s0["tabs"]["sync_anchors"],
+            json!([{"bar": 1, "pass": 1, "time": 1.54}])
+        );
         assert_eq!(s0["timelines"]["bass"][0]["scene"], 3);
 
         let loops = catalog.song_loops("pneuma");

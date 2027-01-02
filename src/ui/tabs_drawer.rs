@@ -86,7 +86,7 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
         if let Some(s) = shell::try_ui_shell() {
             let tc = &s.tabs.canvas;
             let part = a.core.tabs_session.active_part_rc();
-            let slots = a.core.tabs_session.timed_slots().to_vec();
+            let timing = a.core.tabs_session.timing().clone();
             let retune_state = match a.core.tabs_session.active_retune_cfg() {
                 Some(cfg) => TabRetuneVisualState {
                     active: true,
@@ -98,7 +98,7 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
             };
             tc.set_transpose(a.pb().transpose);
             tc.set_retune_state(retune_state);
-            tc.set_data_rc(part, slots, unroll);
+            tc.set_data_rc(part, timing, unroll);
             tc.set_state(a.pb().position_s);
         }
     } else if plan.refresh_play_canvas_pos

@@ -4,12 +4,12 @@
 //! **Scene** switching.
 
 use crate::bias_library::PresetInfo;
-use crate::gp_parser::PlaybackSlot;
 use crate::lick_library::{LickPresetTracker, LickReturnContext, enter_lick_mode_context};
 use crate::midi::SwitchTarget;
 use crate::prefs::UserPrefs;
 use crate::rec_store::RecordingSeedInput;
 use crate::song_catalog::{self, Marker, PresetSet, SongCatalog, SongInfo, TIMELINE_INST_KEYS};
+use crate::tab_timing::TabTimingMap;
 use std::path::PathBuf;
 
 pub type AutoSwitchKey = (String, i32, i32);
@@ -638,7 +638,7 @@ impl SetupSession {
 
     pub fn build_recording_seed_input(
         &self,
-        tab_slots: &[PlaybackSlot],
+        tab_timing: &TabTimingMap,
         loop_range: Option<(f64, f64)>,
         max_scenes: Option<i32>,
         explicit_dir: Option<PathBuf>,
@@ -652,7 +652,7 @@ impl SetupSession {
                 self.active_setup.preset_set(),
                 &self.timeline_inst,
             ),
-            tab_slots: tab_slots.to_vec(),
+            tab_timing: tab_timing.clone(),
             loop_range,
             max_scenes,
             explicit_dir,
@@ -2584,7 +2584,7 @@ pub(crate) mod tests {
         );
 
         let seed = session
-            .build_recording_seed_input(&[], Some((0.0, 20.0)), Some(8), None)
+            .build_recording_seed_input(&TabTimingMap::default(), Some((0.0, 20.0)), Some(8), None)
             .expect("seed input");
         assert_eq!(seed.slug, "pneuma");
         assert_eq!(seed.duration_s, 700.0);

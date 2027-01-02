@@ -14,10 +14,11 @@ use crate::audio_settings::AudioMixSettings;
 use crate::click_audio::{
     ACCENT_BEAT_GAIN, ClickMixer, MetronomeSound, REGULAR_BEAT_GAIN, SOFT_CLAMP_LIMIT,
 };
-use crate::gp_parser::PlaybackSlot;
+use crate::count_in::{BeatSource, CountInMode};
 use crate::rec_store::{
     LoopTakesSummary, RecordingLoop, RecordingSeedInput, RecordingSession, TakeRecord,
 };
+use crate::tab_timing::{DEFAULT_TEMPO, TabTimingMap, normalize_tempo};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,7 @@ pub struct PreparedSlotLayout {
     pub orig_entry_s: f64,
     pub prefix_s: f64,
     pub total_s: f64,
+    pub count_in_mode: CountInMode,
     pub countin_times: Vec<f64>,
     pub riff_beat_times: Vec<f64>,
 }
@@ -162,7 +164,7 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     let hop = 240usize; // 5 ms
     let n_hops = n_frames / hop;
     if n_hops < 200 {
-        return (0.0, 110.0);
+        return (0.0, DEFAULT_TEMPO);
     }
     let mut mono = Vec::with_capacity(n_hops * hop);
     for i in 0..(n_hops * hop) {
@@ -209,12 +211,12 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     let start_h = start_h.min(da.len().saturating_sub(1));
     let seg = &da[start_h..];
     if seg.len() < ((2.0 * SR as f64) / hop as f64) as usize {
-        return (((entry_s * 1000.0).round() / 1000.0), 110.0);
+        return (((entry_s * 1000.0).round() / 1000.0), DEFAULT_TEMPO);
     }
     let lo = ((0.35 * SR as f64) / hop as f64) as usize;
     let hi = (((0.85 * SR as f64) / hop as f64) as usize).min(seg.len().saturating_sub(1));
     if hi <= lo {
-        return (((entry_s * 1000.0).round() / 1000.0), 110.0);
+        return (((entry_s * 1000.0).round() / 1000.0), DEFAULT_TEMPO);
     }
     let mut best_lag = lo;
     let mut best_ac = f32::NEG_INFINITY;
@@ -230,49 +232,97 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
         }
     }
     let bpm = (60.0 / ((best_lag * hop) as f64 / SR as f64) * 10.0).round() / 10.0;
-    (
-        ((entry_s * 1000.0).round() / 1000.0),
-        bpm.clamp(50.0, 220.0),
-    )
+    (((entry_s * 1000.0).round() / 1000.0), normalize_tempo(bpm))
 }
 
-fn prepare_slot_timing(
+struct SlotTimingInput<'a> {
     raw_frames: usize,
     orig_entry_s: f64,
     bpm: f64,
     count_in_beats: usize,
     sound: MetronomeSound,
-) -> PreparedSlotLayout {
-    let bpm = bpm.clamp(30.0, 260.0);
-    let beat_s = 60.0 / bpm;
-    let orig_entry_s = orig_entry_s.max(0.0);
-    let need_lead_s = count_in_beats as f64 * beat_s + 0.04;
-    let prefix_s = (need_lead_s - orig_entry_s).max(0.0);
-    let prefix_frames = (prefix_s * SR as f64).round() as usize;
-    let total_frames = raw_frames.saturating_add(prefix_frames).max(1);
-    let entry_frame = ((orig_entry_s + prefix_s) * SR as f64)
-        .round()
-        .clamp(0.0, (total_frames - 1) as f64) as usize;
-    let entry_s = entry_frame as f64 / SR as f64;
-    let total_s = total_frames as f64 / SR as f64;
+    song_start_s: Option<f64>,
+    tab_timing: &'a TabTimingMap,
+    silent_count_in: bool,
+}
 
+fn prepare_slot_timing(input: SlotTimingInput<'_>) -> PreparedSlotLayout {
+    let SlotTimingInput {
+        raw_frames,
+        orig_entry_s,
+        bpm,
+        count_in_beats,
+        sound,
+        song_start_s,
+        tab_timing,
+        silent_count_in,
+    } = input;
+    let orig_entry_s = orig_entry_s.max(0.0);
     let max_click_len = crate::click_audio::make_click(sound, true, 1.0)
         .len()
         .max(crate::click_audio::make_click(sound, false, 1.0).len());
 
-    let mut countin_times = Vec::new();
-    for k in (-(count_in_beats as isize))..0 {
-        let ts = entry_s + k as f64 * beat_s;
-        let idx = (ts * SR as f64).round() as isize;
-        let clk_len = if k == -(count_in_beats as isize) {
-            crate::click_audio::make_click(sound, true, 1.0).len()
+    let (prefix_frames, total_frames, entry_frame, countin_times, count_in_mode, beat_s) =
+        if count_in_beats > 0 {
+            let (source, target_s) = match song_start_s {
+                Some(ss)
+                    if !tab_timing.slots().is_empty()
+                        && (normalize_tempo(bpm) - tab_timing.tempo_at(ss + orig_entry_s))
+                            .abs()
+                            < 0.5 =>
+                {
+                    (BeatSource::from_timing(tab_timing, bpm), ss + orig_entry_s)
+                }
+                _ => (BeatSource::common_time(bpm), orig_entry_s),
+            };
+            let plan = source.plan(
+                target_s,
+                orig_entry_s,
+                silent_count_in,
+                1.0,
+                Some(count_in_beats),
+            );
+            let orig_entry_frame = (orig_entry_s * SR as f64).round() as usize;
+            let prefix_frames = plan.total_frames.saturating_sub(orig_entry_frame);
+            let total_frames = raw_frames.saturating_add(prefix_frames).max(1);
+            let entry_frame = orig_entry_frame
+                .saturating_add(prefix_frames)
+                .min(total_frames - 1);
+            let count_in_start_frame = entry_frame.saturating_sub(plan.total_frames);
+            let countin_times = plan
+                .beat_frames
+                .iter()
+                .filter_map(|&bf| {
+                    let f = count_in_start_frame.saturating_add(bf);
+                    (f < total_frames).then_some(f as f64 / SR as f64)
+                })
+                .collect();
+            let beat_s = plan.duration_song_s / plan.beats.len() as f64;
+            (
+                prefix_frames,
+                total_frames,
+                entry_frame,
+                countin_times,
+                plan.mode,
+                beat_s,
+            )
         } else {
-            crate::click_audio::make_click(sound, false, 1.0).len()
+            let total_frames = raw_frames.max(1);
+            let entry_frame = ((orig_entry_s * SR as f64).round() as usize).min(total_frames - 1);
+            let beat_s = 60.0 / normalize_tempo(bpm);
+            (
+                0,
+                total_frames,
+                entry_frame,
+                Vec::new(),
+                CountInMode::PreRoll,
+                beat_s,
+            )
         };
-        if idx >= 0 && (idx as usize) + clk_len < total_frames {
-            countin_times.push(ts);
-        }
-    }
+
+    let entry_s = entry_frame as f64 / SR as f64;
+    let prefix_s = prefix_frames as f64 / SR as f64;
+    let total_s = total_frames as f64 / SR as f64;
 
     let mut riff_beat_times = Vec::new();
     let mut k = 0usize;
@@ -294,8 +344,27 @@ fn prepare_slot_timing(
         orig_entry_s,
         prefix_s,
         total_s,
+        count_in_mode,
         countin_times,
         riff_beat_times,
+    }
+}
+
+fn backing_sample(
+    backing: &[f32],
+    frame: usize,
+    vol: f32,
+    use_ci: bool,
+    layout: &PreparedSlotLayout,
+) -> (f32, f32) {
+    if use_ci && layout.count_in_mode == CountInMode::Silent && frame < layout.entry_frame {
+        return (0.0, 0.0);
+    }
+    let o = frame * 2;
+    if o + 1 < backing.len() {
+        (backing[o] * vol, backing[o + 1] * vol)
+    } else {
+        (0.0, 0.0)
     }
 }
 
@@ -627,12 +696,7 @@ impl PreviewPlayer {
                 let click_sound = live.settings.metronome_sound();
 
                 for f in pos..end {
-                    let o = f * 2;
-                    let (mut l, mut r) = if o + 1 < backing.len() {
-                        (backing[o] * vol, backing[o + 1] * vol)
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let (mut l, mut r) = backing_sample(&backing, f, vol, use_ci, &layout);
                     let c = live_clicks.next_sample(f, click_sound, use_ci, use_rf, click_gain);
                     l += c;
                     r += c;
@@ -829,12 +893,8 @@ impl LoopRecorderEngine {
                             let avail = total_frames - pos;
                             let take = avail.min(REC_CHUNK_FRAMES - written);
                             for f in pos..(pos + take) {
-                                let o = f * 2;
-                                let (mut l, mut r) = if o + 1 < backing.len() {
-                                    (backing[o] * vol, backing[o + 1] * vol)
-                                } else {
-                                    (0.0, 0.0)
-                                };
+                                let (mut l, mut r) =
+                                    backing_sample(&backing, f, vol, use_ci, &layout_play);
                                 let c = live_clicks.next_sample(
                                     f,
                                     click_sound,
@@ -998,7 +1058,7 @@ impl Default for RecordingSnapshot {
             count_in_enabled: true,
             riff_click_enabled: false,
             status_text: "Ready".to_string(),
-            fallback_bpm: 120.0,
+            fallback_bpm: DEFAULT_TEMPO,
         }
     }
 }
@@ -1043,6 +1103,7 @@ struct PreparedCacheKey {
     recording_start_bits: u64,
     bpm_bits: u64,
     count_in_beats: usize,
+    silent_count_in: bool,
 }
 
 type PreparedBundle = (Arc<PreparedSlotLayout>, Arc<Vec<f32>>, Arc<WaveformPeaks>);
@@ -1064,6 +1125,9 @@ enum RecCommand {
         mix_mode: String,
     },
     SetCountInEnabled {
+        enabled: bool,
+    },
+    SetSilentCountIn {
         enabled: bool,
     },
     SetRiffClickEnabled {
@@ -1112,7 +1176,7 @@ enum RecCommand {
     AddLoop {
         start_s: f64,
         song_dur_s: f64,
-        tab_slots: Vec<PlaybackSlot>,
+        tab_timing: TabTimingMap,
         reply: mpsc::Sender<Result<RecordingLoop, String>>,
     },
     GroupLoops {
@@ -1216,6 +1280,8 @@ struct ControllerWorker {
     failed_saves: usize,
     last_save_error: Option<String>,
     fallback_bpm: f64,
+    tab_timing: TabTimingMap,
+    silent_count_in: bool,
 }
 
 impl ControllerWorker {
@@ -1292,6 +1358,7 @@ impl ControllerWorker {
             recording_start_bits: lp.recording_start_s.to_bits(),
             bpm_bits: lp.bpm.to_bits(),
             count_in_beats: lp.count_in_beats,
+            silent_count_in: self.silent_count_in,
         }
     }
 
@@ -1344,6 +1411,8 @@ impl ControllerWorker {
         let count_in_beats = lp.count_in_beats;
         let song_start_s = lp.song_start_s;
         let duration_s = lp.duration_s;
+        let tab_timing = self.tab_timing.clone();
+        let silent_count_in = self.silent_count_in;
         let tx = self.cmd_tx.clone();
 
         self.is_decoding = true;
@@ -1392,13 +1461,16 @@ impl ControllerWorker {
                 match raw_res {
                     Ok(raw) => {
                         let raw_frames = raw.len() / 2;
-                        let layout = Arc::new(prepare_slot_timing(
+                        let layout = Arc::new(prepare_slot_timing(SlotTimingInput {
                             raw_frames,
-                            rec_start_s,
+                            orig_entry_s: rec_start_s,
                             bpm,
                             count_in_beats,
                             sound,
-                        ));
+                            song_start_s,
+                            tab_timing: &tab_timing,
+                            silent_count_in,
+                        }));
                         let padded = Arc::new(pad_backing_with_prefix(
                             &raw,
                             layout.prefix_frames,
@@ -1456,11 +1528,12 @@ impl ControllerWorker {
                 self.active_mix_mode = req.mix_mode;
                 self.failed_saves = 0;
                 self.last_save_error = None;
+                self.tab_timing = req.seed.tab_timing.clone();
 
                 match RecordingSession::open(req.seed) {
                     Ok(session) => {
                         let has_loops = !session.loops().is_empty();
-                        self.fallback_bpm = session.fallback_bpm().unwrap_or(120.0);
+                        self.fallback_bpm = session.fallback_bpm().unwrap_or(DEFAULT_TEMPO);
                         self.session = Some(session);
                         if !has_loops {
                             self.status_text = "Ready".to_string();
@@ -1473,7 +1546,7 @@ impl ControllerWorker {
                     }
                     Err(e) => {
                         self.session = None;
-                        self.fallback_bpm = 120.0;
+                        self.fallback_bpm = DEFAULT_TEMPO;
                         self.is_decoding = false;
                         self.record_error("Failed to open Recording Session", &e);
                         let _ = reply.send(Err(e));
@@ -1494,6 +1567,7 @@ impl ControllerWorker {
                 self.padded_peaks = None;
                 self.raw_cache.clear();
                 self.prepared_cache.clear();
+                self.tab_timing = TabTimingMap::default();
                 self.is_decoding = false;
                 self.status_text = "Ready".to_string();
                 self.publish_snapshot();
@@ -1536,6 +1610,16 @@ impl ControllerWorker {
             RecCommand::SetCountInEnabled { enabled } => {
                 self.live.count_in_enabled.store(enabled, Ordering::Relaxed);
                 self.publish_snapshot();
+            }
+            RecCommand::SetSilentCountIn { enabled } => {
+                if self.silent_count_in != enabled {
+                    self.silent_count_in = enabled;
+                    if self.session.is_some() && self.active_loop().is_some() {
+                        self.request_prepare_active_loop(true);
+                    } else {
+                        self.publish_snapshot();
+                    }
+                }
             }
             RecCommand::SetRiffClickEnabled { enabled } => {
                 self.live
@@ -1830,7 +1914,7 @@ impl ControllerWorker {
             RecCommand::AddLoop {
                 start_s,
                 song_dur_s,
-                tab_slots,
+                tab_timing,
                 reply,
             } => {
                 if self.recorder.is_running() {
@@ -1841,8 +1925,14 @@ impl ControllerWorker {
                     let _ = reply.send(Err("No active Recording Session".to_string()));
                     return true;
                 };
-                match session.add_loop(start_s, song_dur_s, &tab_slots) {
+                match session.add_loop(start_s, song_dur_s, &tab_timing) {
                     Ok(added) => {
+                        if !tab_timing.slots().is_empty()
+                            && !self.tab_timing.same_timing(&tab_timing)
+                        {
+                            self.tab_timing = tab_timing;
+                            self.prepared_cache.clear();
+                        }
                         let new_idx = session
                             .loops()
                             .iter()
@@ -2210,7 +2300,9 @@ impl RecordingController {
             status_text: "Ready".to_string(),
             failed_saves: 0,
             last_save_error: None,
-            fallback_bpm: 120.0,
+            fallback_bpm: DEFAULT_TEMPO,
+            tab_timing: TabTimingMap::default(),
+            silent_count_in: false,
         };
 
         let join = thread::Builder::new()
@@ -2294,6 +2386,10 @@ impl RecordingController {
 
     pub fn set_count_in_enabled(&self, enabled: bool) {
         let _ = self.cmd_tx.send(RecCommand::SetCountInEnabled { enabled });
+    }
+
+    pub fn set_silent_count_in(&self, enabled: bool) {
+        let _ = self.cmd_tx.send(RecCommand::SetSilentCountIn { enabled });
     }
 
     pub fn set_riff_click_enabled(&self, enabled: bool) {
@@ -2409,14 +2505,14 @@ impl RecordingController {
         &self,
         start_s: f64,
         song_dur_s: f64,
-        tab_slots: Vec<PlaybackSlot>,
+        tab_timing: TabTimingMap,
     ) -> Result<RecordingLoop, String> {
         let (reply, rx) = mpsc::channel();
         self.cmd_tx
             .send(RecCommand::AddLoop {
                 start_s,
                 song_dur_s,
-                tab_slots,
+                tab_timing,
                 reply,
             })
             .map_err(|_| "Recording controller stopped".to_string())?;
@@ -2575,7 +2671,7 @@ mod tests {
                     label: "Verse".to_string(),
                 },
             ],
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(4),
             explicit_dir: Some(dir.to_path_buf()),
@@ -2611,7 +2707,7 @@ mod tests {
                 slug: slug.to_string(),
                 duration_s,
                 markers,
-                tab_slots: Vec::new(),
+                tab_timing: Default::default(),
                 loop_range: None,
                 max_scenes: Some(4),
                 explicit_dir: Some(dir.to_path_buf()),
@@ -2673,10 +2769,20 @@ mod tests {
 
     #[test]
     fn test_prefix_padding_timing() {
-        // At 120 BPM (0.5s/beat), 4 beats need 2.04s Count-In; Recording Start at 0.5s requires ~1.54s prefix
+        // At 120 BPM (0.5s/beat), 4 beats need 2.0s Count-In; Recording Start at 0.5s requires exact 1.5s prefix
         let raw_frames = SR as usize * 10;
-        let layout = prepare_slot_timing(raw_frames, 0.5, 120.0, 4, MetronomeSound::Woodblock);
-        assert!(layout.prefix_s > 1.5 && layout.prefix_s < 1.6);
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames,
+            orig_entry_s: 0.5,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
+        assert_eq!(layout.prefix_frames, (1.5 * SR as f64).round() as usize);
+        assert!((layout.prefix_s - 1.5).abs() < 1e-9);
         assert_eq!(layout.countin_times.len(), 4);
         assert_eq!(layout.total_frames, raw_frames + layout.prefix_frames);
         let raw = vec![0.25f32; raw_frames * 2];
@@ -2684,6 +2790,121 @@ mod tests {
         assert_eq!(padded.len(), layout.total_frames * 2);
         assert_eq!(padded[0], 0.0);
         assert!((padded[layout.prefix_frames * 2] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_prepare_slot_timing_uses_tabs_meter_with_count_in_override() {
+        let timing = crate::tab_timing::test_timing(0.0, &[(1, 4, 4), (2, 6, 8), (3, 4, 4)]);
+        // Bar 2 starts at 2.0s in 6/8 at 120 BPM -> eighth-note interval = 0.25s.
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames: SR as usize * 6,
+            orig_entry_s: 2.0,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: Some(0.0),
+            tab_timing: &timing,
+            silent_count_in: false,
+        });
+        assert_eq!(layout.countin_times.len(), 4);
+        assert_eq!(layout.count_in_mode, CountInMode::PreRoll);
+        assert_eq!(layout.prefix_frames, 0);
+        assert!((layout.countin_times[1] - layout.countin_times[0] - 0.25).abs() < 1e-6);
+        assert!((layout.riff_beat_times[1] - layout.riff_beat_times[0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_prepare_slot_timing_preroll_and_silent_modes() {
+        let raw_frames = SR as usize * 6;
+        // PreRoll when orig_entry_s (2.0s) >= count-in duration (2.0s at 120 BPM, 4 beats)
+        let preroll = prepare_slot_timing(SlotTimingInput {
+            raw_frames,
+            orig_entry_s: 2.0,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
+        assert_eq!(preroll.count_in_mode, CountInMode::PreRoll);
+        assert_eq!(preroll.prefix_frames, 0);
+        let backing = vec![0.4f32; preroll.total_frames * 2];
+        assert_eq!(backing_sample(&backing, 0, 1.0, true, &preroll), (0.4, 0.4));
+
+        // Automatic Silent fallback when orig_entry_s (0.5s) < count-in duration (2.0s)
+        let fallback = prepare_slot_timing(SlotTimingInput {
+            raw_frames,
+            orig_entry_s: 0.5,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
+        assert_eq!(fallback.count_in_mode, CountInMode::Silent);
+        assert_eq!(
+            backing_sample(&backing, 0, 1.0, true, &fallback),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            backing_sample(&backing, fallback.entry_frame, 1.0, true, &fallback),
+            (0.4, 0.4)
+        );
+        // Explicit silent_count_in = true mutes backing before entry_frame even with enough lead-in
+        let explicit_silent = prepare_slot_timing(SlotTimingInput {
+            raw_frames,
+            orig_entry_s: 2.0,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: true,
+        });
+        assert_eq!(explicit_silent.count_in_mode, CountInMode::Silent);
+        assert_eq!(
+            backing_sample(&backing, 0, 1.0, true, &explicit_silent),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            backing_sample(
+                &backing,
+                explicit_silent.entry_frame,
+                1.0,
+                true,
+                &explicit_silent
+            ),
+            (0.4, 0.4)
+        );
+        // Clicks remain audible during Silent Count-In
+        let mut clicks = LiveClickPlayer::new(&explicit_silent);
+        let has_click = (0..explicit_silent.entry_frame).any(|f| {
+            clicks
+                .next_sample(f, MetronomeSound::Woodblock, true, false, 1.0)
+                .abs()
+                > 0.01
+        });
+        assert!(has_click);
+    }
+
+    #[test]
+    fn test_prepare_slot_timing_manual_bpm_overrides_tab_tempo() {
+        let timing = crate::tab_timing::test_timing(0.0, &[(1, 4, 4), (2, 6, 8), (3, 4, 4)]);
+        // Tab tempo at 2.0s is 120 BPM (6/8 -> 0.25s). Manual BPM 90 overrides to common-time 60/90s.
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames: SR as usize * 6,
+            orig_entry_s: 2.0,
+            bpm: 90.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: Some(0.0),
+            tab_timing: &timing,
+            silent_count_in: false,
+        });
+        assert_eq!(layout.countin_times.len(), 4);
+        assert!((layout.countin_times[1] - layout.countin_times[0] - (60.0 / 90.0)).abs() < 1e-4);
     }
 
     #[test]
@@ -2733,7 +2954,16 @@ mod tests {
 
     #[test]
     fn test_live_click_player_switches_sound_in_place() {
-        let layout = prepare_slot_timing(SR as usize * 4, 0.5, 120.0, 4, MetronomeSound::Woodblock);
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames: SR as usize * 4,
+            orig_entry_s: 0.5,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
         let render = |sound: MetronomeSound| {
             let mut player = LiveClickPlayer::new(&layout);
             (0..layout.total_frames)
@@ -2899,7 +3129,9 @@ mod tests {
         let reset = ctrl.reset_defaults().expect("reset defaults");
         assert!(reset.recording_start_s >= 0.0);
 
-        let added = ctrl.add_loop(10.0, 20.0, Vec::new()).expect("add loop");
+        let added = ctrl
+            .add_loop(10.0, 20.0, TabTimingMap::default())
+            .expect("add loop");
         assert_eq!(ctrl.snapshot().loops.len(), 3);
         assert_eq!(ctrl.snapshot().selected_loop.unwrap().key, added.key);
 

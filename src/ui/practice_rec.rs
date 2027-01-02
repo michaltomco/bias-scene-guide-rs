@@ -188,44 +188,6 @@ pub(super) fn viewport_frac_to_full_frac(local_frac: f64, vp: &GrooveViewport) -
     (r.start_frac + local_frac.clamp(0.0, 1.0) * (r.end_frac - r.start_frac)).clamp(0.0, 1.0)
 }
 
-/// Derive 4-beat count-in `(count_in_frames, count_in_beat_frames)` from the
-/// active song's BeatGrid intervals at the locked playback speed, falling back
-/// to 120 BPM (`0.5 s` per beat) only when no valid BeatGrid gap exists.
-pub(super) fn compute_practice_count_in_frames(
-    enabled: bool,
-    beat_times_song_s: &[f64],
-    speed: f64,
-    sample_rate: u32,
-) -> (usize, usize) {
-    let mut gaps: Vec<f64> = beat_times_song_s
-        .windows(2)
-        .filter_map(|w| {
-            let d = w[1] - w[0];
-            (d.is_finite() && d > 0.05 && d < 5.0).then_some(d)
-        })
-        .collect();
-    let beat_song_s = if gaps.is_empty() {
-        0.5 // 120 BPM fallback
-    } else {
-        gaps.sort_by(|a, b| a.total_cmp(b));
-        let mid = gaps.len() / 2;
-        if gaps.len() % 2 == 1 {
-            gaps[mid]
-        } else {
-            0.5 * (gaps[mid - 1] + gaps[mid])
-        }
-    };
-    let safe_speed = if speed.is_finite() {
-        speed.clamp(0.25, 1.50)
-    } else {
-        1.0
-    };
-    let beat_wall_s = beat_song_s / safe_speed;
-    let beat_frames = ((beat_wall_s * sample_rate as f64).round() as usize).max(1);
-    let total_frames = if enabled { beat_frames * 4 } else { 0 };
-    (total_frames, beat_frames)
-}
-
 // ---------------------------------------------------------------------------
 // Engine creation & App state helpers
 // ---------------------------------------------------------------------------
@@ -378,8 +340,13 @@ pub(super) fn fold_practice_events(events: &[PracticeEvent]) -> PracticeEventEff
                 eff.banner_override = Some(message.clone().filter(|m| !m.is_empty()));
                 eff.need_refresh = true;
             }
-            PracticeEvent::CountInTick { beat_index, .. } => {
-                eff.count_in_text = Some(Some(format!("Count-in {}/4", beat_index + 1)));
+            PracticeEvent::CountInTick {
+                beat_index,
+                total_beats,
+                ..
+            } => {
+                eff.count_in_text =
+                    Some(Some(format!("Count-In {}/{}", beat_index + 1, total_beats)));
                 eff.need_refresh = true;
             }
             PracticeEvent::CountInComplete => {
@@ -512,13 +479,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         let mix_mode = a.pb().mix_mode.clone();
         let latency_offset_ms = a.practice_latency_ms;
         let beat_times_song_s = current_practice_beat_times(&a);
-        let (count_in_frames, count_in_beat_frames) = compute_practice_count_in_frames(
-            a.pb().loop_count_in,
-            &beat_times_song_s,
-            speed,
-            crate::audio_io::SAMPLE_RATE,
-        );
-        let silent_count_in = a.pb().loop_silent_count_in;
+        let count_in = a.core.plan_practice_count_in(scope.start_s(), speed);
         let cfg = CaptureConfig {
             song_slug: slug,
             song_duration_s: dur,
@@ -528,9 +489,7 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
             mix_mode,
             latency_offset_ms,
             beat_times_song_s,
-            count_in_frames,
-            count_in_beat_frames,
-            silent_count_in,
+            count_in,
             metronome_enabled: a.pb().metronome_enabled,
         };
         let outcome = dispatch_playback_borrowed(
@@ -1677,36 +1636,21 @@ mod tests {
     }
 
     #[test]
-    fn compute_practice_count_in_frames_uses_beat_grid_tempo_and_speed() {
-        let sr = 48_000;
-        // Disabled -> 0 total frames, beat_frames still derived
-        let beats_60bpm = vec![0.0, 1.0, 2.0, 3.0];
-        assert_eq!(
-            compute_practice_count_in_frames(false, &beats_60bpm, 1.0, sr),
-            (0, 48_000)
-        );
-        // 60 BPM @ 1.0x -> 1.0s/beat, 4.0s total
-        assert_eq!(
-            compute_practice_count_in_frames(true, &beats_60bpm, 1.0, sr),
-            (4 * 48_000, 48_000)
-        );
-        // 60 BPM @ 0.5x -> 2.0s/beat, 8.0s total
-        assert_eq!(
-            compute_practice_count_in_frames(true, &beats_60bpm, 0.5, sr),
-            (4 * 96_000, 96_000)
-        );
-        // Fallback to 120 BPM (0.5s/beat) when no BeatGrid available
-        assert_eq!(
-            compute_practice_count_in_frames(true, &[], 1.0, sr),
-            (4 * 24_000, 24_000)
-        );
-    }
-
-    #[test]
     fn fold_practice_events_coalesces_playhead_and_preserves_state_transitions() {
         use crate::practice_rec::{CaptureStopReason, PassStorageKind};
 
         assert_eq!(fold_practice_events(&[]), PracticeEventEffects::default());
+
+        let waltz_tick = fold_practice_events(&[PracticeEvent::CountInTick {
+            beat_index: 0,
+            total_beats: 3,
+            accent: true,
+            silent: false,
+        }]);
+        assert_eq!(
+            waltz_tick.count_in_text,
+            Some(Some("Count-In 1/3".to_string()))
+        );
 
         let events = vec![
             PracticeEvent::Playhead {
@@ -1715,6 +1659,7 @@ mod tests {
             },
             PracticeEvent::CountInTick {
                 beat_index: 2,
+                total_beats: 4,
                 accent: false,
                 silent: false,
             },

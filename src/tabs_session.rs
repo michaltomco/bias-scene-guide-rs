@@ -4,10 +4,10 @@
 //!
 //! Zero `gtk4`, `libc`, or subprocess dependencies (enforced by `scripts/check-guardrails`).
 
-use crate::gp_parser::{self, PlaybackSlot, TabPart, TabScore};
-use crate::metronome::{self, BeatGrid};
+use crate::gp_parser::{self, TabPart, TabScore};
 use crate::retune::{PartRetuneCfg, RetuneReport, RetuneRequest, is_valid_tuning, retune_part};
 use crate::song_catalog::TabsCfg;
+use crate::tab_timing::{BeatGrid, TabTimingMap, build_empty_tab_score, normalize_tempo};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -66,7 +66,7 @@ pub struct TabLoopPickUiState {
 #[derive(Clone, Debug)]
 pub struct RecordTabSlice {
     pub part: TabPart,
-    pub slots: Vec<PlaybackSlot>,
+    pub timing: TabTimingMap,
 }
 
 /// Declarative UI update plan emitted by `TabsSession` transitions.
@@ -321,8 +321,7 @@ pub struct TabsSession {
     score: Option<TabScore>,
     is_synthetic: bool,
     score_key: Option<TabsScoreKey>,
-    base_slots: Vec<PlaybackSlot>,
-    timed_slots: Vec<PlaybackSlot>,
+    timing: TabTimingMap,
     part_idx: usize,
     transpose: i32,
     instrument_tuning: Option<PartRetuneCfg>,
@@ -500,8 +499,8 @@ impl TabsSession {
         self.part_idx
     }
 
-    pub fn timed_slots(&self) -> &[PlaybackSlot] {
-        &self.timed_slots
+    pub fn timing(&self) -> &TabTimingMap {
+        &self.timing
     }
 
     pub fn view_sig(&self) -> Option<&str> {
@@ -541,8 +540,7 @@ impl TabsSession {
     }
 
     pub fn beat_grid(&mut self, duration_s: f64) -> Option<&BeatGrid> {
-        let score = self.score.as_ref()?;
-        if self.timed_slots.is_empty() {
+        if self.timing.slots().is_empty() {
             return None;
         }
         let sig = self.view_sig.as_deref().unwrap_or("");
@@ -552,12 +550,7 @@ impl TabsSession {
             .as_ref()
             .is_some_and(|(s, d, _)| s == sig && *d == dur_bits);
         if !cache_hit {
-            let grid = metronome::build_beat_grid_from_tabs(
-                score,
-                &self.timed_slots,
-                self.part_idx,
-                duration_s,
-            );
+            let grid = self.timing.beat_grid(duration_s);
             self.cached_beat_grid = Some((sig.to_string(), dur_bits, grid));
         }
         self.cached_beat_grid.as_ref().map(|(_, _, g)| g)
@@ -580,8 +573,7 @@ impl TabsSession {
         self.score = None;
         self.is_synthetic = false;
         self.score_key = cached_key;
-        self.base_slots.clear();
-        self.timed_slots.clear();
+        self.timing = TabTimingMap::default();
         self.part_idx = 0;
         self.cached_play_part = None;
         self.view_sig = None;
@@ -630,7 +622,7 @@ impl TabsSession {
                 }
                 match gp_parser::parse_tab_file(&tab_path) {
                     Ok(score) => {
-                        let base_slots = gp_parser::build_playback_slots(&score);
+                        let timing = TabTimingMap::raw(&score);
                         let part_idx = resolve_preferred_part_idx(
                             &score.parts,
                             req.preset_part_pref,
@@ -639,7 +631,7 @@ impl TabsSession {
                         self.score = Some(score);
                         self.is_synthetic = false;
                         self.score_key = Some(next_key);
-                        self.base_slots = base_slots;
+                        self.timing = timing;
                         self.part_idx = part_idx;
                         self.cached_play_part = None;
                         self.refresh_play_retune_cache();
@@ -672,11 +664,7 @@ impl TabsSession {
         sync_loop_player: bool,
         force_reload: bool,
     ) -> TabsUpdatePlan {
-        let eff_bpm = if bpm.is_finite() && bpm > 0.0 {
-            bpm.clamp(40.0, 240.0)
-        } else {
-            120.0
-        };
+        let eff_bpm = normalize_tempo(bpm);
         let next_key = TabsScoreKey {
             song_slug: song_slug.to_string(),
             path: PathBuf::from(format!(
@@ -692,13 +680,12 @@ impl TabsSession {
                 self.recompute_timings(tabs_cfg, duration_s, sync_loop_player)
             }
             TabsLoadAction::ParseFile => {
-                let score =
-                    gp_parser::build_empty_tab_score(title, duration_s, eff_bpm, default_inst);
-                let base_slots = gp_parser::build_playback_slots(&score);
+                let score = build_empty_tab_score(title, duration_s, eff_bpm, default_inst);
+                let timing = TabTimingMap::raw(&score);
                 self.score = Some(score);
                 self.is_synthetic = true;
                 self.score_key = Some(next_key);
-                self.base_slots = base_slots;
+                self.timing = timing;
                 self.part_idx = 0;
                 self.cached_play_part = None;
                 self.refresh_play_retune_cache();
@@ -719,7 +706,7 @@ impl TabsSession {
         sync_loop_player: bool,
     ) -> TabsUpdatePlan {
         let Some(ref score) = self.score else {
-            self.timed_slots.clear();
+            self.timing = TabTimingMap::default();
             self.view_sig = None;
             self.cached_beat_grid = None;
             return TabsUpdatePlan::default();
@@ -731,7 +718,7 @@ impl TabsSession {
             "{:?}|{}|{:.2}|{}|{:?}",
             self.score_key, p_idx, tabs_cfg.offset, tabs_cfg.unroll_repeats, tabs_cfg.sync_anchors
         );
-        if self.view_sig.as_deref() == Some(sig.as_str()) && !self.timed_slots.is_empty() {
+        if self.view_sig.as_deref() == Some(sig.as_str()) && !self.timing.slots().is_empty() {
             let _ = self.beat_grid(duration_s);
             return TabsUpdatePlan {
                 refresh_play_canvas_pos: true,
@@ -739,12 +726,7 @@ impl TabsSession {
                 ..TabsUpdatePlan::default()
             };
         }
-        let slots = gp_parser::compute_slot_timings(
-            &self.base_slots,
-            &tabs_cfg.sync_anchors,
-            tabs_cfg.offset,
-        );
-        self.timed_slots = slots;
+        self.timing = self.timing.synced(&tabs_cfg.sync_anchors, tabs_cfg.offset);
         self.view_sig = Some(sig);
         self.cached_beat_grid = None;
         let _ = self.beat_grid(duration_s);
@@ -906,8 +888,8 @@ impl TabsSession {
 
     pub fn record_window_slice(&self, start_s: f64, end_s: f64) -> Option<RecordTabSlice> {
         let orig = self.original_active_part()?;
-        let slots = slice_slots_for_window(&self.timed_slots, start_s, end_s);
-        if slots.is_empty() {
+        let timing = self.timing.record_window(start_s, end_s);
+        if timing.slots().is_empty() {
             return None;
         }
         let part = if let Some(cfg) = self.active_retune_cfg() {
@@ -932,25 +914,8 @@ impl TabsSession {
         } else {
             orig.clone()
         };
-        Some(RecordTabSlice { part, slots })
+        Some(RecordTabSlice { part, timing })
     }
-}
-
-pub fn slice_slots_for_window(
-    slots: &[PlaybackSlot],
-    start_s: f64,
-    end_s: f64,
-) -> Vec<PlaybackSlot> {
-    slots
-        .iter()
-        .filter(|s| s.end_time > start_s + 0.05 && s.start_time < end_s - 0.05)
-        .enumerate()
-        .map(|(i, s)| {
-            let mut c = s.clone();
-            c.slot_idx = i;
-            c
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -1011,7 +976,7 @@ pub(crate) fn write_minimal_gp_fixture(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gp_parser::SyncAnchor;
+    use crate::tab_timing::SyncAnchor;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1157,15 +1122,15 @@ mod tests {
         assert!(p3.refresh_record_canvas);
         assert!(p3.refresh_metronome_beats);
         assert!(p3.sync_loop_bounds_to_playback);
-        let shifted_start = sess.timed_slots()[0].start_time;
+        let shifted_start = sess.timing().slots()[0].start_time;
         assert!((shifted_start - 1.5).abs() < 1e-4);
         assert!((shifted_start - orig_start).abs() > 0.5);
 
         let slice = sess
             .record_window_slice(1.5, 5.5)
             .expect("expected recording window slice");
-        assert!(!slice.slots.is_empty());
-        assert!((slice.slots[0].start_time - 1.5).abs() < 1e-4);
+        assert!(!slice.timing.slots().is_empty());
+        assert!((slice.timing.slots()[0].start_time - 1.5).abs() < 1e-4);
         assert_eq!(slice.part.index, sess.part_idx());
         assert!(sess.record_window_slice(100.0, 104.0).is_none());
 
@@ -1223,7 +1188,7 @@ mod tests {
         assert_eq!(sess.score().unwrap().parts.len(), 1);
         assert_eq!(sess.score().unwrap().parts[0].string_count, 4);
         assert_eq!(sess.score().unwrap().bar_count, 8);
-        assert!(!sess.timed_slots().is_empty());
+        assert!(!sess.timing().slots().is_empty());
 
         let _ = sess.toggle_loop_pick();
         let beat = BeatPick {
@@ -1333,32 +1298,6 @@ mod tests {
     }
 
     #[test]
-    fn test_slice_slots_for_window() {
-        let mk = |idx, s, e| PlaybackSlot {
-            slot_idx: idx,
-            measure_idx: idx,
-            bar_number: (idx + 1) as i32,
-            pass_num: 1,
-            beat_quarters: 4.0,
-            nominal_duration: 2.0,
-            start_time: s,
-            end_time: e,
-        };
-        let slots = vec![
-            mk(0, 0.0, 2.0),
-            mk(1, 2.0, 4.0),
-            mk(2, 4.0, 6.0),
-            mk(3, 6.0, 8.0),
-        ];
-        let sliced = slice_slots_for_window(&slots, 2.0, 6.0);
-        assert_eq!(sliced.len(), 2);
-        assert_eq!(sliced[0].slot_idx, 0);
-        assert_eq!(sliced[0].bar_number, 2);
-        assert_eq!(sliced[1].slot_idx, 1);
-        assert_eq!(sliced[1].bar_number, 3);
-    }
-
-    #[test]
     fn tabs_session_retune_play_cache_transpose_and_record_slice_uses_zero_transpose() {
         use crate::gp_parser::{RetuneNoteStatus, TabBeat, TabMeasure, TabNote};
         let mut sess = TabsSession::new();
@@ -1429,8 +1368,7 @@ mod tests {
         // Loading a real score automatically retunes to the active global instrument tuning.
         sess.score = Some(score);
         sess.is_synthetic = false;
-        sess.base_slots = gp_parser::build_playback_slots(sess.score.as_ref().unwrap());
-        sess.timed_slots = gp_parser::compute_slot_timings(&sess.base_slots, &[], 0.0);
+        sess.timing = TabTimingMap::raw(sess.score.as_ref().unwrap());
         sess.part_idx = 0;
         sess.refresh_play_retune_cache();
 

@@ -5,7 +5,7 @@ use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
     PlayModePlayerAdapter, PlaybackEngines, PlaybackRuntime, PlayerRuntimeSnapshot,
 };
-use crate::practice_rec::PracticeRecEngine;
+use crate::prefs::UserPrefs;
 use crate::rec_controller::RecordingController;
 use crate::recall_buffer::RecallAuditionPlayer;
 use std::sync::Arc;
@@ -104,7 +104,7 @@ pub(super) type AppPlaybackRuntime = PlaybackRuntime<MpvPlayerAdapter>;
 pub(super) fn new_app_playback_runtime(
     player: MpvPlayer,
     metro: PlayMetronome,
-    practice_engine: Option<PracticeRecEngine>,
+    prefs: &UserPrefs,
     rec_controller: RecordingController,
     lick_preview: LickPreviewController,
     recall_audition: RecallAuditionPlayer,
@@ -114,13 +114,13 @@ pub(super) fn new_app_playback_runtime(
         PlaybackEngines {
             player: MpvPlayerAdapter::new(player),
             metronome: metro,
-            practice: practice_engine,
+            practice: None,
             recording: rec_controller,
             lick_preview,
             recall_audition,
         },
         audio_settings,
-        false,
-        false,
+        prefs.loop_count_in,
+        prefs.loop_silent_count_in,
     )
 }

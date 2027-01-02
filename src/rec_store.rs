@@ -1,7 +1,7 @@
 use crate::audio_codec::{decode_wav_stereo_f32, probe_wav_duration_s};
-use crate::gp_parser::PlaybackSlot;
 use crate::rec_controller::{detect_entry_and_bpm, save_mono_f32_and_wav};
 use crate::song_catalog::MAX_SCENES;
+use crate::tab_timing::{DEFAULT_TEMPO, TabTimingMap, normalize_tempo};
 use crate::util::{atomic_write_json, playalong_dir_path};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -62,35 +62,8 @@ fn now_hms() -> String {
     crate::util::local_timestamp_hms()
 }
 
-pub fn estimate_bpm_from_tab_slots(tab_slots: &[PlaybackSlot], t: f64) -> Option<f64> {
-    let slot = tab_slots
-        .iter()
-        .find(|s| s.start_time <= t && t < s.end_time)
-        .or_else(|| tab_slots.iter().find(|s| s.end_time > t))?;
-    if slot.nominal_duration <= 0.05 || slot.beat_quarters <= 0.0 {
-        return None;
-    }
-    let bpm = 60.0 * slot.beat_quarters / slot.nominal_duration;
-    if bpm.is_finite() && (40.0..=240.0).contains(&bpm) {
-        Some((bpm * 10.0).round() / 10.0)
-    } else {
-        None
-    }
-}
-
-/// Extend a Recording Loop end timestamp to finish the tab bar it lands inside.
-/// Leaves ends already at (or within 50 ms after) a bar start unchanged.
-pub fn snap_end_to_bar_end(
-    tab_slots: &[PlaybackSlot],
-    start_s: f64,
-    raw_end_s: f64,
-    max_dur_s: f64,
-) -> f64 {
-    let snapped = tab_slots
-        .iter()
-        .find(|s| s.start_time + 0.05 < raw_end_s && raw_end_s <= s.end_time)
-        .map(|s| s.end_time)
-        .unwrap_or(raw_end_s);
+fn recording_loop_end(timing: &TabTimingMap, start_s: f64, raw_end_s: f64, max_dur_s: f64) -> f64 {
+    let snapped = timing.snap_bar_end(raw_end_s);
     let clamped = if max_dur_s > 0.0 {
         snapped.min(max_dur_s)
     } else {
@@ -113,10 +86,6 @@ fn r1(v: f64) -> f64 {
 
 fn loop_key_for_num(num: i32) -> String {
     format!("scene_{:02}", num)
-}
-
-fn is_valid_fallback_bpm(bpm: f64) -> bool {
-    bpm.is_finite() && (40.0..=240.0).contains(&bpm)
 }
 
 fn clear_main_fields(entry: &mut serde_json::Map<String, Value>) {
@@ -170,7 +139,7 @@ pub struct RecordingSeedInput {
     pub slug: String,
     pub duration_s: f64,
     pub markers: Vec<crate::song_catalog::Marker>,
-    pub tab_slots: Vec<PlaybackSlot>,
+    pub tab_timing: TabTimingMap,
     pub loop_range: Option<(f64, f64)>,
     pub max_scenes: Option<i32>,
     pub explicit_dir: Option<PathBuf>,
@@ -290,9 +259,9 @@ fn seed_loops_from_input(seed: &RecordingSeedInput) -> Vec<RecordingLoop> {
             seen_scenes[mk.scene as usize] = true;
             let t = mk.time.max(0.0);
             let start = (t - 2.0).max(0.0);
-            let end = snap_end_to_bar_end(&seed.tab_slots, start, t + 18.0, seed.duration_s);
+            let end = recording_loop_end(&seed.tab_timing, start, t + 18.0, seed.duration_s);
             let entry = (t - start).clamp(0.0, (end - start - 0.5).max(0.0));
-            let bpm = r1(estimate_bpm_from_tab_slots(&seed.tab_slots, t).unwrap_or(110.0));
+            let bpm = r1(seed.tab_timing.tempo_at(t));
             seeded.push(RecordingLoop {
                 key: loop_key_for_num(mk.scene),
                 num: mk.scene,
@@ -328,8 +297,8 @@ fn seed_loops_from_input(seed: &RecordingSeedInput) -> Vec<RecordingLoop> {
                 (0.0, d.max(2.0))
             }
         };
-        let end = snap_end_to_bar_end(&seed.tab_slots, start, raw_end, seed.duration_s);
-        let bpm = r1(estimate_bpm_from_tab_slots(&seed.tab_slots, start).unwrap_or(110.0));
+        let end = recording_loop_end(&seed.tab_timing, start, raw_end, seed.duration_s);
+        let bpm = r1(seed.tab_timing.tempo_at(start));
         let entry = (2.0f64).min((end - start) * 0.25);
         seeded.push(RecordingLoop {
             key: loop_key_for_num(1),
@@ -497,7 +466,10 @@ impl RecordingSession {
                     duration_s,
                 ) = if let Some(m) = mc {
                     let e = m.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let b = m.get("bpm").and_then(|v| v.as_f64()).unwrap_or(110.0);
+                    let b = m
+                        .get("bpm")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(DEFAULT_TEMPO);
                     let de = m
                         .get("default_entry_s")
                         .and_then(|v| v.as_f64())
@@ -519,7 +491,7 @@ impl RecordingSession {
                         .as_ref()
                         .and_then(|p| decode_wav_stereo_f32(p).ok())
                         .map(|arr| detect_entry_and_bpm(&arr))
-                        .unwrap_or((2.0, 110.0));
+                        .unwrap_or((2.0, DEFAULT_TEMPO));
                     (e, b, e, b, 4, None, wav_dur.unwrap_or(20.0).max(1.0))
                 };
 
@@ -539,9 +511,9 @@ impl RecordingSession {
                     song_start_s: song_start_s.map(r3),
                     duration_s: r3(duration_s),
                     recording_start_s: r3(recording_start_s),
-                    bpm: r1(bpm),
+                    bpm: r1(normalize_tempo(bpm)),
                     default_recording_start_s: r3(default_recording_start_s),
-                    default_bpm: r1(default_bpm),
+                    default_bpm: r1(normalize_tempo(default_bpm)),
                     count_in_beats,
                     persisted: mc.is_some(),
                 });
@@ -918,7 +890,7 @@ impl RecordingSession {
             return Err("BPM must be finite".to_string());
         }
         let (_, lp) = self.mutate_loop_by_key(loop_key, |lp| {
-            lp.bpm = r1(bpm.clamp(50.0, 220.0));
+            lp.bpm = r1(normalize_tempo(bpm));
             true
         })?;
         Ok(lp)
@@ -939,7 +911,7 @@ impl RecordingSession {
         &self,
         start_s: f64,
         song_dur_s: f64,
-        tab_slots: &[PlaybackSlot],
+        tab_timing: &TabTimingMap,
     ) -> Result<RecordingLoop, String> {
         if !start_s.is_finite() || !song_dur_s.is_finite() {
             return Err("Recording Loop bounds must be finite".to_string());
@@ -957,8 +929,8 @@ impl RecordingSession {
         } else {
             start + 20.0
         };
-        let end = snap_end_to_bar_end(tab_slots, start, start + 20.0, dur);
-        let bpm = r1(estimate_bpm_from_tab_slots(tab_slots, start).unwrap_or(110.0));
+        let end = recording_loop_end(tab_timing, start, start + 20.0, dur);
+        let bpm = r1(tab_timing.tempo_at(start));
         let entry = r3((2.0f64).min((end - start) * 0.25));
         let key = loop_key_for_num(next_num);
         let new_loop = RecordingLoop {
@@ -1263,7 +1235,11 @@ impl RecordingSession {
                 .and_then(|v| v.as_f64())
                 .unwrap_or(0.0),
             recording_start_s: eo.get("entry_s").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            bpm: eo.get("bpm").and_then(|v| v.as_f64()).unwrap_or(110.0),
+            bpm: eo
+                .get("bpm")
+                .and_then(|v| v.as_f64())
+                .map(normalize_tempo)
+                .unwrap_or(DEFAULT_TEMPO),
             takes,
             skipped,
             main_take: eo
@@ -1699,12 +1675,7 @@ impl RecordingSession {
 
     pub fn fallback_bpm(&self) -> Option<f64> {
         let inner = self.inner.lock().unwrap();
-        inner
-            .loops
-            .iter()
-            .filter(|l| is_valid_fallback_bpm(l.bpm))
-            .min_by_key(|l| l.num)
-            .map(|l| l.bpm)
+        inner.loops.iter().min_by_key(|l| l.num).map(|l| l.bpm)
     }
 }
 
@@ -1740,7 +1711,7 @@ pub fn resolve_fallback_bpm(
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     for (_, _, v) in entries {
         if let Some(bpm) = v.get("bpm").and_then(|x| x.as_f64())
-            && is_valid_fallback_bpm(bpm)
+            && normalize_tempo(bpm) == bpm
         {
             return Some(bpm);
         }
@@ -1753,53 +1724,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_estimate_bpm_from_tab_slots() {
-        let mk = |idx, s, e, quarters| PlaybackSlot {
-            slot_idx: idx,
-            measure_idx: idx,
-            bar_number: (idx + 1) as i32,
-            pass_num: 1,
-            beat_quarters: quarters,
-            nominal_duration: e - s,
-            start_time: s,
-            end_time: e,
-        };
-        let bars = vec![
-            mk(0, 10.0, 12.0, 4.0),  // 120.0 BPM
-            mk(1, 12.0, 13.81, 4.0), // 132.596... -> 132.6 BPM
-            mk(2, 14.0, 22.0, 4.0),  // 30.0 BPM (out of 40..=240 range)
-            mk(3, 22.0, 22.04, 4.0), // nominal_duration <= 0.05
-        ];
-        assert_eq!(estimate_bpm_from_tab_slots(&bars, 10.5), Some(120.0));
-        assert_eq!(estimate_bpm_from_tab_slots(&bars, 0.0), Some(120.0));
-        assert_eq!(estimate_bpm_from_tab_slots(&bars, 12.1), Some(132.6));
-        assert_eq!(estimate_bpm_from_tab_slots(&bars, 15.0), None);
-        assert_eq!(estimate_bpm_from_tab_slots(&bars, 22.01), None);
-        assert_eq!(estimate_bpm_from_tab_slots(&bars, 50.0), None);
-        assert_eq!(estimate_bpm_from_tab_slots(&[], 10.0), None);
-    }
+    fn recording_loops_follow_stretched_bars_and_stop_at_song_end() {
+        use crate::tab_timing::SyncAnchor;
 
-    #[test]
-    fn test_snap_end_to_bar_end() {
-        let mk = |idx, s, e| PlaybackSlot {
-            slot_idx: idx,
-            measure_idx: idx,
-            bar_number: (idx + 1) as i32,
-            pass_num: 1,
-            beat_quarters: 4.0,
-            nominal_duration: e - s,
-            start_time: s,
-            end_time: e,
-        };
-        let bars = vec![mk(0, 10.0, 13.5), mk(1, 13.5, 17.0), mk(2, 17.0, 20.2)];
-        // Mid-bar end extends to finish the bar
-        assert!((snap_end_to_bar_end(&bars, 0.0, 18.5, 100.0) - 20.2).abs() < 1e-6);
-        // Right at a bar start stays put instead of adding a whole extra bar
-        assert!((snap_end_to_bar_end(&bars, 0.0, 17.0, 100.0) - 17.0).abs() < 1e-6);
-        // Clamps to max_dur_s
-        assert!((snap_end_to_bar_end(&bars, 0.0, 18.5, 19.5) - 19.5).abs() < 1e-6);
-        // Empty tab_slots falls back to raw_end_s
-        assert!((snap_end_to_bar_end(&[], 0.0, 18.5, 100.0) - 18.5).abs() < 1e-6);
+        let dir = mk_temp_dir("synced_loop");
+        let score = crate::tab_timing::build_empty_tab_score("Stretch", 14.0, 120.0, "Bass");
+        let timing = TabTimingMap::raw(&score).synced(
+            &[
+                SyncAnchor {
+                    bar: 1,
+                    pass: 1,
+                    time: 0.0,
+                },
+                SyncAnchor {
+                    bar: 7,
+                    pass: 1,
+                    time: 24.0,
+                },
+            ],
+            0.0,
+        );
+        let session = RecordingSession::open(RecordingSeedInput {
+            duration_s: 23.0,
+            markers: vec![mk_marker(2.5, 1, "Intro")],
+            tab_timing: timing.clone(),
+            ..seed_four_markers(&dir)
+        })
+        .unwrap();
+        let seeded = session.get_loop("scene_01").unwrap();
+        assert_eq!((seeded.bpm, seeded.default_bpm), (60.0, 60.0));
+        assert_eq!((seeded.song_start_s, seeded.duration_s), (Some(0.5), 22.5));
+        let added = session.add_loop(1.0, 26.0, &timing).unwrap();
+        assert_eq!((added.bpm, added.duration_s), (60.0, 23.0));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn mk_temp_dir(name: &str) -> PathBuf {
@@ -1856,7 +1813,7 @@ mod tests {
                 mk_marker(30.0, 3, "Chorus"),
                 mk_marker(50.0, 5, "Verse B"),
             ],
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(8),
             explicit_dir: Some(dir.clone()),
@@ -1902,7 +1859,7 @@ mod tests {
             slug: "test-16".to_string(),
             duration_s: 600.0,
             markers: markers.clone(),
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: None,
             explicit_dir: Some(dir.clone()),
@@ -1930,7 +1887,7 @@ mod tests {
             slug: "test-8".to_string(),
             duration_s: 600.0,
             markers,
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(8),
             explicit_dir: Some(dir.clone()),
@@ -1947,7 +1904,7 @@ mod tests {
             slug: "test-range".to_string(),
             duration_s: 120.0,
             markers: Vec::new(),
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: Some((12.0, 28.0)),
             max_scenes: Some(4),
             explicit_dir: Some(dir.clone()),
@@ -1987,7 +1944,7 @@ mod tests {
             slug: "wav-song".to_string(),
             duration_s: 120.0,
             markers: Vec::new(),
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: None,
             explicit_dir: Some(wav_dir.clone()),
@@ -2021,7 +1978,7 @@ mod tests {
             slug: "legacy-4".to_string(),
             duration_s: 200.0,
             markers: Vec::new(),
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(2),
             explicit_dir: Some(legacy_dir.clone()),
@@ -2053,7 +2010,7 @@ mod tests {
             slug: "corrupt".to_string(),
             duration_s: 120.0,
             markers: vec![mk_marker(10.0, 1, "Intro")],
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(4),
             explicit_dir: Some(dir.clone()),
@@ -2129,7 +2086,7 @@ mod tests {
             slug: "nested-bad".to_string(),
             duration_s: 120.0,
             markers: vec![mk_marker(10.0, 1, "Intro")],
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(4),
             explicit_dir: Some(dir.clone()),
@@ -2166,7 +2123,7 @@ mod tests {
             markers: (1..=4)
                 .map(|sc| mk_marker((sc as f64) * 15.0, sc, &format!("Part {}", sc)))
                 .collect(),
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(4),
             explicit_dir: Some(dir.to_path_buf()),
@@ -2235,13 +2192,13 @@ mod tests {
             let updated = sess.set_bpm("scene_03", 132.46).unwrap();
             assert_eq!(updated.bpm, 132.5);
             let hi = sess.set_bpm("scene_03", 300.0).unwrap();
-            assert_eq!(hi.bpm, 220.0);
+            assert_eq!(hi.bpm, 240.0);
             let lo = sess.set_bpm("scene_03", 10.0).unwrap();
-            assert_eq!(lo.bpm, 50.0);
+            assert_eq!(lo.bpm, 40.0);
             let reopened = RecordingSession::open(seed_four_markers(&dir)).unwrap();
             assert_eq!(reopened.loops().len(), 4);
             assert!(reopened.loops().iter().all(|l| l.persisted));
-            assert_eq!(reopened.get_loop("scene_03").unwrap().bpm, 50.0);
+            assert_eq!(reopened.get_loop("scene_03").unwrap().bpm, 40.0);
             assert!(sess.set_bpm("scene_03", f64::INFINITY).is_err());
             let _ = fs::remove_dir_all(&dir);
         }
@@ -2267,7 +2224,9 @@ mod tests {
         {
             let dir = mk_temp_dir("rs_boot_add");
             let sess = RecordingSession::open(seed_four_markers(&dir)).unwrap();
-            let added = sess.add_loop(80.0, 200.0, &[]).unwrap();
+            let added = sess
+                .add_loop(80.0, 200.0, &TabTimingMap::default())
+                .unwrap();
             assert_eq!(added.key, "scene_05");
             assert_eq!(added.num, 5);
             assert!(added.persisted);
@@ -2375,7 +2334,10 @@ mod tests {
             assert!(sess.reset_defaults("scene_01").is_err());
             assert_eq!(sess.loops(), orig_loops);
 
-            assert!(sess.add_loop(100.0, 200.0, &[]).is_err());
+            assert!(
+                sess.add_loop(100.0, 200.0, &TabTimingMap::default())
+                    .is_err()
+            );
             assert_eq!(sess.loops(), orig_loops);
 
             assert!(sess.group_loops(3, 1).is_err());
@@ -2698,7 +2660,7 @@ mod tests {
             slug: "song-a".to_string(),
             duration_s: 120.0,
             markers: vec![mk_marker(10.0, 3, "Bridge"), mk_marker(30.0, 5, "Outro")],
-            tab_slots: Vec::new(),
+            tab_timing: Default::default(),
             loop_range: None,
             max_scenes: Some(8),
             explicit_dir: Some(dir_a.clone()),
