@@ -1414,9 +1414,7 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
     };
     dispatch_playback(app, PlaybackIntent::ClearLickEphemeralLoop);
 
-    if let Some(target) = midi_to_send {
-        send_target(target);
-    }
+    dispatch_midi(midi_to_send, send_target);
 
     {
         let mut a = app.borrow_mut();
@@ -1555,9 +1553,7 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
     if plan.rebuild_scene_semaphore {
         rebuild_scene_semaphore(app);
     }
-    if let Some(target) = plan.midi_switch {
-        send_target(target);
-    }
+    dispatch_midi(plan.midi_switch, send_target);
     if looper_open || plan.rebuild_loop_rows {
         rebuild_loop_rows(app);
     }

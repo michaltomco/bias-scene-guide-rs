@@ -94,14 +94,9 @@ pub enum MidiMessage {
     SceneCC { scene: i32, cc: u8 },
 }
 
-enum SwitchCommand {
-    Target(SwitchTarget),
-    CurrentPresetScene(i32),
-}
-
 struct WorkerState {
     seq: u64,
-    pending: Option<(u64, SwitchCommand)>,
+    pending: Option<(u64, SwitchTarget)>,
     busy: bool,
     stop: bool,
     last_dispatched_preset: Option<String>,
@@ -144,7 +139,7 @@ impl MidiSwitcher {
             let mut settle_deadline: Option<Instant> = None;
 
             loop {
-                let (my_gen, cmd) = {
+                let (my_gen, target) = {
                     let mut st = sh.lock.lock().unwrap();
                     loop {
                         if let Some(item) = st.pending.take() {
@@ -191,38 +186,28 @@ impl MidiSwitcher {
                     }
                 };
 
-                match cmd {
-                    SwitchCommand::CurrentPresetScene(sc) => {
-                        if wait_remaining(&mut settle_deadline) {
-                            emit_scene(sc);
-                        }
+                let same_preset = last_preset.as_deref() == Some(target.preset_uuid.as_str());
+                let preset_ready = if same_preset {
+                    true
+                } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied()
+                    && still_current()
+                {
+                    sink_w(MidiMessage::ProgramChange(pc));
+                    last_preset = Some(target.preset_uuid.clone());
+                    {
+                        let mut st = sh.lock.lock().unwrap();
+                        st.last_dispatched_preset = last_preset.clone();
                     }
-                    SwitchCommand::Target(target) => {
-                        let same_preset =
-                            last_preset.as_deref() == Some(target.preset_uuid.as_str());
-                        if same_preset {
-                            if wait_remaining(&mut settle_deadline)
-                                && let Some(sc) = target.local_scene
-                            {
-                                emit_scene(sc);
-                            }
-                        } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied()
-                            && still_current()
-                        {
-                            sink_w(MidiMessage::ProgramChange(pc));
-                            last_preset = Some(target.preset_uuid.clone());
-                            {
-                                let mut st = sh.lock.lock().unwrap();
-                                st.last_dispatched_preset = last_preset.clone();
-                            }
-                            settle_deadline = Some(Instant::now() + settle_delay);
-                            if wait_remaining(&mut settle_deadline)
-                                && let Some(sc) = target.local_scene
-                            {
-                                emit_scene(sc);
-                            }
-                        }
-                    }
+                    settle_deadline = Some(Instant::now() + settle_delay);
+                    true
+                } else {
+                    false
+                };
+                if preset_ready
+                    && wait_remaining(&mut settle_deadline)
+                    && let Some(sc) = target.local_scene
+                {
+                    emit_scene(sc);
                 }
 
                 let mut st = sh.lock.lock().unwrap();
@@ -259,17 +244,9 @@ impl MidiSwitcher {
         let mut st = self.shared.lock.lock().unwrap();
         st.seq = st.seq.wrapping_add(1);
         let seq = st.seq;
-        st.pending = Some((seq, SwitchCommand::Target(target)));
+        st.pending = Some((seq, target));
         self.shared.cvar.notify_all();
         has_pc
-    }
-
-    pub fn send_scene(&self, scene_num: i32) {
-        let mut st = self.shared.lock.lock().unwrap();
-        st.seq = st.seq.wrapping_add(1);
-        let seq = st.seq;
-        st.pending = Some((seq, SwitchCommand::CurrentPresetScene(scene_num)));
-        self.shared.cvar.notify_all();
     }
 
     pub fn flush(&self) {
@@ -359,7 +336,7 @@ pub(crate) fn capture_targets(f: impl FnOnce()) -> Vec<SwitchTarget> {
     CAPTURED_TARGETS.take().unwrap()
 }
 
-pub fn send_target(target: SwitchTarget) -> bool {
+pub fn send_target(target: SwitchTarget) {
     #[cfg(test)]
     if CAPTURED_TARGETS.with_borrow_mut(|targets| {
         if let Some(targets) = targets {
@@ -368,13 +345,9 @@ pub fn send_target(target: SwitchTarget) -> bool {
         }
         false
     }) {
-        return true;
+        return;
     }
-    MidiSwitcher::global().switch_to(target)
-}
-
-pub fn send_scene_midi(scene_num: i32) {
-    MidiSwitcher::global().send_scene(scene_num);
+    MidiSwitcher::global().switch_to(target);
 }
 
 #[cfg(any(unix, test))]
