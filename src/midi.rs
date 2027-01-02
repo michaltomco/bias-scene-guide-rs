@@ -187,12 +187,8 @@ impl MidiSwitcher {
                 };
 
                 let same_preset = last_preset.as_deref() == Some(target.preset_uuid.as_str());
-                if same_preset {
-                    if wait_remaining(&mut settle_deadline)
-                        && let Some(sc) = target.local_scene
-                    {
-                        emit_scene(sc);
-                    }
+                let preset_ready = if same_preset {
+                    true
                 } else if let Some(pc) = pc_w().get(&target.preset_uuid).copied()
                     && still_current()
                 {
@@ -203,11 +199,15 @@ impl MidiSwitcher {
                         st.last_dispatched_preset = last_preset.clone();
                     }
                     settle_deadline = Some(Instant::now() + settle_delay);
-                    if wait_remaining(&mut settle_deadline)
-                        && let Some(sc) = target.local_scene
-                    {
-                        emit_scene(sc);
-                    }
+                    true
+                } else {
+                    false
+                };
+                if preset_ready
+                    && wait_remaining(&mut settle_deadline)
+                    && let Some(sc) = target.local_scene
+                {
+                    emit_scene(sc);
                 }
 
                 let mut st = sh.lock.lock().unwrap();

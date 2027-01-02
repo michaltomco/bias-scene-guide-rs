@@ -963,14 +963,9 @@ pub(super) fn execute_activated_setup_plan(
     ) = {
         let mut a = app.borrow_mut();
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
-        if !plan.reload_song_audio_ui
-            && plan.midi_switch.is_some()
-            && let Some(chosen) = a.core.setup_session.active_setup().instrument()
-        {
+        if let Some(instrument) = plan.preset_override_instrument {
             a.core.inst_detect.notify_user_override_if_opposing(
-                crate::instrument_detector::UserOverrideKind::PresetSwitch {
-                    instrument: chosen.to_string(),
-                },
+                crate::instrument_detector::UserOverrideKind::PresetSwitch { instrument },
             );
         }
         if plan.prefs_patch.is_some() {

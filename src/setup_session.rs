@@ -158,6 +158,7 @@ pub struct SetupPlan {
     pub reload_song_audio_ui: bool,
     pub song_loaded: Option<SongInfo>,
     pub midi_switch: Option<SwitchTarget>,
+    pub preset_override_instrument: Option<String>,
     pub plain_dry_unavailable: bool,
     pub preferred_tab_part: Option<usize>,
     pub clear_tab_part_to_default: bool,
@@ -787,6 +788,12 @@ impl SetupSession {
         SetupPlan {
             reload_song_audio_ui,
             song_loaded,
+            // A same-Song Preset choice can pause Instrument Detection even under Plain Dry DI.
+            preset_override_instrument: self
+                .active_setup
+                .instrument()
+                .filter(|_| !reload_song_audio_ui)
+                .map(str::to_owned),
             midi_switch: midi_switch.filter(|_| !self.scene_midi_suppressed()),
             preferred_tab_part,
             clear_tab_part_to_default,
@@ -1818,15 +1825,15 @@ impl SetupSession {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::song_catalog::{PresetSetOrigin, Timelines};
     use std::fs;
 
-    struct TempFixture {
-        dir: PathBuf,
+    pub(crate) struct TempFixture {
+        pub(crate) dir: PathBuf,
         catalog: SongCatalog,
-        presets: Vec<PresetInfo>,
+        pub(crate) presets: Vec<PresetInfo>,
     }
 
     impl TempFixture {
@@ -1937,7 +1944,7 @@ mod tests {
         }
     }
 
-    fn activate_preset(
+    pub(crate) fn activate_preset(
         session: &mut SetupSession,
         fx: &TempFixture,
         song_slug: &str,
@@ -3209,7 +3216,7 @@ mod tests {
         assert!((session.song().unwrap().tabs.offset - 1.25).abs() < 1e-6);
     }
 
-    fn recording_fixture(name: &str) -> TempFixture {
+    pub(crate) fn recording_fixture(name: &str) -> TempFixture {
         let mut fx = TempFixture::new(name);
         fx.presets.push(PresetInfo {
             name: "Plain Dry DI".into(),
@@ -3219,7 +3226,7 @@ mod tests {
         fx
     }
 
-    fn dry_library(fx: &TempFixture) -> RecordingMidiLibrary {
+    pub(crate) fn dry_library(fx: &TempFixture) -> RecordingMidiLibrary {
         (
             fx.presets.clone(),
             std::collections::HashMap::from([(
@@ -3228,6 +3235,16 @@ mod tests {
             )]),
         )
     }
+
+    const BIAS_RUNNING: bool = true;
+    const BIAS_STOPPED: bool = false;
+    const AUTO_ON: bool = true;
+    const AUTO_OFF: bool = false;
+    // (drawer open, persisted Plain Dry DI preference)
+    const OPEN_DRY: (bool, bool) = (true, true);
+    const OPEN_WET: (bool, bool) = (true, false);
+    const CLOSED_DRY: (bool, bool) = (false, true);
+    const CLOSED_WET: (bool, bool) = (false, false);
 
     fn configure_recording(session: &mut SetupSession, fx: &TempFixture, open: bool, dry: bool) {
         if open {
@@ -3240,13 +3257,13 @@ mod tests {
     #[test]
     fn manual_scene_selection_updates_the_semaphore_even_when_midi_is_suppressed() {
         let fx = recording_fixture("manual_scene_midi");
-        for (open, dry, auto, expected) in [
-            (true, true, true, None),
-            (true, true, false, None),
-            (true, false, true, Some("u_schism_bass")),
-            (true, false, false, Some("u_schism_bass")),
-            (false, true, true, Some("u_schism_bass")),
-            (false, false, false, Some("u_schism_bass")),
+        for ((open, dry), auto, expected) in [
+            (OPEN_DRY, AUTO_ON, None),
+            (OPEN_DRY, AUTO_OFF, None),
+            (OPEN_WET, AUTO_ON, Some("u_schism_bass")),
+            (OPEN_WET, AUTO_OFF, Some("u_schism_bass")),
+            (CLOSED_DRY, AUTO_ON, Some("u_schism_bass")),
+            (CLOSED_WET, AUTO_OFF, Some("u_schism_bass")),
         ] {
             let mut session = SetupSession::new(auto);
             session.on_bias_state_changed(true, |_| 1);
@@ -3281,13 +3298,13 @@ mod tests {
                 local_scene: Some(local_scene),
             })
         };
-        for (running, open, dry, auto, manual, tick, scene) in [
-            (true, true, true, true, None, None, 6),
-            (false, true, true, true, None, None, 6),
-            (true, true, true, false, None, None, 7),
-            (true, true, false, true, target(3), target(2), 6),
-            (true, false, true, true, target(3), target(2), 6),
-            (true, false, false, false, target(3), None, 7),
+        for (running, (open, dry), auto, manual, tick, scene) in [
+            (BIAS_RUNNING, OPEN_DRY, AUTO_ON, None, None, 6),
+            (BIAS_STOPPED, OPEN_DRY, AUTO_ON, None, None, 6),
+            (BIAS_RUNNING, OPEN_DRY, AUTO_OFF, None, None, 7),
+            (BIAS_RUNNING, OPEN_WET, AUTO_ON, target(3), target(2), 6),
+            (BIAS_RUNNING, CLOSED_DRY, AUTO_ON, target(3), target(2), 6),
+            (BIAS_RUNNING, CLOSED_WET, AUTO_OFF, target(3), None, 7),
         ] {
             let mut session = SetupSession::new(auto);
             session.on_bias_state_changed(running, |_| 1);
@@ -3328,13 +3345,13 @@ mod tests {
             .into_iter()
             .find(|set| set.origin == PresetSetOrigin::AutoGrouped)
             .unwrap();
-        for (running, open, dry, auto, highlighted, midi) in [
-            (true, true, true, true, 7, None),
-            (false, true, true, true, 7, None),
-            (true, true, true, false, 2, None),
-            (true, true, false, false, 2, None),
-            (true, true, false, true, 7, Some("u_bass_2")),
-            (true, false, true, true, 7, Some("u_bass_2")),
+        for (running, (open, dry), auto, highlighted, midi) in [
+            (BIAS_RUNNING, OPEN_DRY, AUTO_ON, 7, None),
+            (BIAS_STOPPED, OPEN_DRY, AUTO_ON, 7, None),
+            (BIAS_RUNNING, OPEN_DRY, AUTO_OFF, 2, None),
+            (BIAS_RUNNING, OPEN_WET, AUTO_OFF, 2, None),
+            (BIAS_RUNNING, OPEN_WET, AUTO_ON, 7, Some("u_bass_2")),
+            (BIAS_RUNNING, CLOSED_DRY, AUTO_ON, 7, Some("u_bass_2")),
         ] {
             let mut session = SetupSession::new(auto);
             session.on_bias_state_changed(running, |_| 1);
@@ -3465,8 +3482,10 @@ mod tests {
         let same = activate_preset(&mut session, &fx, "pneuma", fx.presets[2].clone(), |_| 1);
         assert_eq!(session.active_scene(), Some(2));
         assert_eq!(same.midi_switch, None);
+        assert_eq!(same.preset_override_instrument.as_deref(), Some("guitar"));
 
         let reload = activate_preset(&mut session, &fx, "schism", fx.presets[3].clone(), |_| 1);
+        assert_eq!(reload.preset_override_instrument, None);
         assert_eq!(
             reload.midi_switch,
             Some(SwitchTarget {

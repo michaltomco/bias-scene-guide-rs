@@ -361,6 +361,14 @@ impl InstrumentDetector {
         Self::dispatch_transition(emit, tr, snap);
     }
 
+    /// Seed the detector without starting a background capture in GTK tests.
+    #[cfg(test)]
+    pub(crate) fn seed_active_for_test(&self, inst: DetectedInstrument) {
+        let mut g = self.shared.lock().unwrap();
+        g.machine = DetectorStateMachine::new(true, true);
+        g.machine.seed_effective_instrument(Some(inst));
+    }
+
     pub fn seed_effective_instrument(&self, inst: Option<DetectedInstrument>) {
         let (changed, snap, emit) = {
             let mut g = self.shared.lock().unwrap();

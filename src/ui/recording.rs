@@ -573,7 +573,7 @@ fn regroup_rec_loop(app: &Rc<RefCell<App>>, idx: usize, target: Option<usize>) {
     match result {
         Ok(true) => {
             let snap = app.borrow().rec_controller().snapshot();
-            apply_rec_loop_scene(app, &snap, idx);
+            apply_rec_loop_scene(app, &snap, idx, send_target);
             rebuild_rec_slot_pills(app);
         }
         Ok(false) => {}
@@ -586,6 +586,7 @@ fn apply_rec_loop_scene(
     app: &Rc<RefCell<App>>,
     snap: &crate::rec_controller::RecordingSnapshot,
     changed_idx: usize,
+    send: impl FnOnce(SwitchTarget),
 ) {
     if let Some(views) = shell::try_ui_shell() {
         views.transport.timeline.queue_draw();
@@ -601,7 +602,7 @@ fn apply_rec_loop_scene(
             .core
             .setup_session
             .follow_recording_loop(lp.target_scene);
-        execute_scene_plan(app, plan);
+        execute_scene_plan_with(app, plan, send);
     }
 }
 
@@ -1179,7 +1180,7 @@ pub(super) fn select_rec_slot_inner(app: &Rc<RefCell<App>>, idx: usize, preserve
         (deferred, snap)
     };
     run_deferred_ui_actions(app, deferred);
-    apply_rec_loop_scene(app, &snap, idx);
+    apply_rec_loop_scene(app, &snap, idx, send_target);
     if let Some(views) = shell::try_ui_shell() {
         views
             .recording
@@ -1794,6 +1795,15 @@ pub(super) fn set_rec_dry_monitor_enabled(app: &Rc<RefCell<App>>, active: bool) 
 }
 
 pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
+    set_rec_open_with(app, open, load_live_bias_presets_and_pc_map, send_target);
+}
+
+fn set_rec_open_with(
+    app: &Rc<RefCell<App>>,
+    open: bool,
+    load_library: impl FnOnce() -> crate::setup_session::RecordingMidiLibrary,
+    mut send: impl FnMut(SwitchTarget),
+) {
     if !open && app.borrow().rec_running() {
         return;
     }
@@ -1802,15 +1812,13 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         let mut a = app.borrow_mut();
         let dry = a.rec_dry_monitor;
         if open {
-            a.core
-                .setup_session
-                .open_rec_drawer(dry, load_live_bias_presets_and_pc_map)
+            a.core.setup_session.open_rec_drawer(dry, load_library)
         } else {
             a.core.setup_session.close_rec_drawer()
         }
     };
     let plain_dry_unavailable = monitor_plan.plain_dry_unavailable;
-    execute_scene_plan(app, monitor_plan);
+    execute_scene_plan_with(app, monitor_plan, &mut send);
     set_routine_auto_pause(
         app,
         crate::practice_routine::AutoPauseReason::RecordMode,
@@ -1840,7 +1848,7 @@ pub(super) fn set_rec_open(app: &Rc<RefCell<App>>, open: bool) {
         run_deferred_ui_actions(app, deferred);
         load_rec_slots_for_song(app, None);
         let snap = app.borrow().rec_controller().snapshot();
-        apply_rec_loop_scene(app, &snap, snap.selected_loop_idx);
+        apply_rec_loop_scene(app, &snap, snap.selected_loop_idx, send);
         if plain_dry_unavailable {
             set_rec_status_app(PLAIN_DRY_MISSING_STATUS);
         }
@@ -3353,52 +3361,63 @@ mod tests {
     }
 
     #[test]
-    fn recording_plain_di_toggle_dispatches_the_setup_plan() {
-        crate::tab_view::tests::with_gtk_thread(|| {
-            let tmp = std::env::temp_dir().join(format!(
-                "maple-plain-di-boundary-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&tmp).expect("mkdir tmp");
-            let app = build_test_rec_app(&tmp);
-            app.borrow_mut().rec_dry_monitor = false;
-            app.borrow_mut()
-                .core
-                .setup_session
-                .open_rec_drawer(false, || unreachable!());
-            let dry = crate::bias_library::PresetInfo {
-                name: "Plain Dry DI".into(),
-                uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
-                bank: "AI Bass".into(),
-            };
-            let mut emitted = Vec::new();
-            apply_rec_dry_monitor_toggle_with(
-                &app,
-                true,
-                || {
-                    (
-                        vec![dry.clone()],
-                        std::collections::HashMap::from([(dry.uuid.clone(), 14)]),
-                    )
-                },
-                |target| {
-                    assert!(app.borrow().rec_dry_monitor);
-                    emitted.push(target);
-                },
-            );
-            assert_eq!(
-                emitted,
-                [SwitchTarget {
-                    preset_uuid: dry.uuid,
-                    local_scene: Some(1),
-                }]
-            );
+    fn recording_plain_di_drawer_dispatches_only_dry_and_restore_switches() {
+        use crate::instrument_detection::{DetectedInstrument, DetectionState};
+        use crate::setup_session::tests::{activate_preset, dry_library, recording_fixture};
 
-            let _ = std::fs::remove_dir_all(&tmp);
+        crate::tab_view::tests::with_gtk_thread(|| {
+            let fx = recording_fixture("plain_di_drawer");
+            let app = build_test_rec_app(&fx.dir);
+            app.borrow_mut().core.setup_session.set_auto_switch(true);
+            let choose = |index: usize| {
+                activate_preset(
+                    &mut app.borrow_mut().core.setup_session,
+                    &fx,
+                    "pneuma",
+                    fx.presets[index].clone(),
+                    |_| 1,
+                )
+            };
+            choose(0);
+            app.borrow_mut().core.setup_session.select_scene_manual(3);
+            let library = || dry_library(&fx);
+            let mut emitted = Vec::new();
+            let dry = SwitchTarget {
+                preset_uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                local_scene: Some(1),
+            };
+            set_rec_open_with(&app, true, library, |t| emitted.push(t));
+            assert_eq!(emitted.as_slice(), std::slice::from_ref(&dry));
+            assert_eq!(app.borrow().core.setup_session.active_scene(), Some(1));
+
+            let detector = app.borrow().core.inst_detect.clone();
+            detector.seed_active_for_test(DetectedInstrument::Bass);
+            let guitar = choose(2);
+            assert_eq!(guitar.midi_switch, None);
+            execute_setup_plan(&app, guitar);
+            assert!(matches!(
+                detector.snapshot().state,
+                DetectionState::Active {
+                    manual_override: true,
+                    ..
+                }
+            ));
+
+            apply_rec_dry_monitor_toggle_with(&app, false, library, |t| emitted.push(t));
+            apply_rec_dry_monitor_toggle_with(&app, true, library, |t| emitted.push(t));
+            set_rec_open_with(&app, false, library, |t| emitted.push(t));
+            let wet = SwitchTarget {
+                preset_uuid: "u_gtr_1".into(),
+                local_scene: Some(1),
+            };
+            assert_eq!(emitted, [dry.clone(), wet.clone(), dry, wet]);
+
+            app.borrow_mut().rec_explicit_dir = Some(fx.dir.join("rec"));
+            set_rec_open_with(&app, true, Default::default, |t| emitted.push(t));
+            assert_eq!(
+                shell::try_ui_shell().unwrap().recording.status_lbl.text(),
+                PLAIN_DRY_MISSING_STATUS
+            );
         });
     }
 }
