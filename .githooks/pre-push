@@ -16,16 +16,12 @@ cache_has_tree() {
   return 1
 }
 
+SKIP_REASON="clean tree matches verified cache"
+
 can_skip_check() {
   local tree local_ref local_sha
   local saw_ref=0
-
-  if [[ -n "$(git status --porcelain)" ]]; then
-    return 1
-  fi
-  if [[ ! -f "$cache_file" ]]; then
-    return 1
-  fi
+  local -a non_delete_shas=()
 
   while read -r local_ref local_sha _ || [[ -n "${local_ref:-}" ]]; do
     [[ -z "${local_ref:-}" && -z "${local_sha:-}" ]] && continue
@@ -34,24 +30,41 @@ can_skip_check() {
     if [[ "$local_sha" =~ ^0+$ ]]; then
       continue
     fi
-    tree="$(git rev-parse "${local_sha}^{tree}" 2>/dev/null)" || return 1
-    if ! cache_has_tree "$tree"; then
-      return 1
-    fi
+    non_delete_shas+=("$local_sha")
   done
+
+  if [[ "$saw_ref" -eq 1 && "${#non_delete_shas[@]}" -eq 0 ]]; then
+    SKIP_REASON="delete-only push"
+    return 0
+  fi
+
+  if [[ -n "$(git status --porcelain)" ]]; then
+    return 1
+  fi
+  if [[ ! -f "$cache_file" ]]; then
+    return 1
+  fi
 
   if [[ "$saw_ref" -eq 0 ]]; then
     tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null)" || return 1
     if ! cache_has_tree "$tree"; then
       return 1
     fi
+  else
+    for local_sha in "${non_delete_shas[@]}"; do
+      tree="$(git rev-parse "${local_sha}^{tree}" 2>/dev/null)" || return 1
+      if ! cache_has_tree "$tree"; then
+        return 1
+      fi
+    done
   fi
 
+  SKIP_REASON="clean tree matches verified cache"
   return 0
 }
 
 if can_skip_check; then
-  echo "pre-push: clean tree matches verified cache; skipping full check"
+  echo "pre-push: ${SKIP_REASON}; skipping full check"
   exit 0
 fi
 

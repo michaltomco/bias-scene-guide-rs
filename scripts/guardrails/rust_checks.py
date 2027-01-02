@@ -963,6 +963,33 @@ def check_ui_refcell_borrow_across_handle(
         _scan_ui_refcell_source(rel, prod, out_errors)
 
 
+UI_PLAYBACK_HANDLE_RE = re.compile(r"\.\s*playback\s*\.\s*handle\s*\(")
+
+
+def check_ui_playback_dispatch_seam(
+    repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
+) -> None:
+    """Reject direct `.playback.handle(...)` calls outside `src/ui/playback.rs`."""
+    ui_dir = repo_root / "src" / "ui"
+    if not ui_dir.is_dir():
+        return
+    scan = ctx if ctx is not None else ScanContext(repo_root)
+    for path in sorted(ui_dir.rglob("*.rs")):
+        rel = path.relative_to(repo_root).as_posix()
+        if rel == "src/ui/playback.rs":
+            continue
+        if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+            continue
+        prod = scan.masked_prod(path)
+        for match in UI_PLAYBACK_HANDLE_RE.finditer(prod):
+            line = prod.count("\n", 0, match.start()) + 1
+            out_errors.append(
+                f"{rel}:{line}: direct '.playback.handle(...)' call outside src/ui/playback.rs; "
+                "dispatch through dispatch_playback(app, intent) or a.dispatch_playback(intent) "
+                "in src/ui/playback.rs"
+            )
+
+
 def check_recording_ui_borrow_mut_rebuilds(
     repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
 ) -> None:

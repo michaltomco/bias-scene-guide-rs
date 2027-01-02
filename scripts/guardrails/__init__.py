@@ -21,6 +21,7 @@ from .rust_checks import (
     check_pure_domain_modules,
     check_recording_ui_borrow_mut_rebuilds,
     check_spawn_parent_death,
+    check_ui_playback_dispatch_seam,
     check_ui_refcell_borrow_across_handle,
     check_ungated_unix_test_paths,
     check_windows_needless_return,
@@ -54,6 +55,7 @@ def run_all_checks(repo_root: pathlib.Path) -> list[str]:
     check_windows_needless_return(root, errors, ctx=ctx)
     check_ungated_unix_test_paths(root, errors, ctx=ctx)
     check_ui_refcell_borrow_across_handle(root, errors, ctx=ctx)
+    check_ui_playback_dispatch_seam(root, errors, ctx=ctx)
     check_recording_ui_borrow_mut_rebuilds(root, errors, ctx=ctx)
     check_doc_pointers(root, errors)
     check_css_color_purity(root, errors, ctx=ctx)
