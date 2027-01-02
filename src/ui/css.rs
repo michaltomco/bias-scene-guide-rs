@@ -685,10 +685,15 @@ scrollbar slider:active {
 .scene-16 { background: var(--scene-16); color: var(--on-scene-16); }
 "#;
 
+/// Composes `palette`'s `:root` token stylesheet with [`COMPONENT_CSS`].
+pub(crate) fn build_app_css(palette: &crate::theme::ThemePalette) -> String {
+    crate::theme::build_app_css(palette, COMPONENT_CSS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ThemePalette, build_app_css};
+    use crate::theme::ThemePalette;
     use crate::ui::kit::{UiClass, UiState};
     use std::cell::RefCell;
     use std::collections::BTreeSet;
@@ -811,6 +816,7 @@ mod tests {
 
             for pal in palettes {
                 let css = build_app_css(&pal);
+                assert_eq!(css, format!("{}\n{}", pal.to_root_css(), COMPONENT_CSS));
                 #[allow(deprecated)]
                 provider.load_from_data(&css);
             }

@@ -1,0 +1,1006 @@
+use crate::bias_library::{
+    BiasLibrary, ai_bank_instrument, is_bias_process_running, parse_midi_program_changes,
+};
+use crate::util::{atomic_write_json, read_json_optional, songs_file_path};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+const PRESET_FILES: &[&str] = &["data.json", "meta.json"];
+
+pub struct SyncContext {
+    pub repo_dir: PathBuf,
+    pub songs_path: PathBuf,
+    pub bias_lib: BiasLibrary,
+    pub is_bias_running: Box<dyn Fn() -> bool>,
+}
+
+impl SyncContext {
+    pub fn default_for_repo(repo_dir: PathBuf) -> Self {
+        Self {
+            repo_dir,
+            songs_path: songs_file_path(),
+            bias_lib: BiasLibrary::default_paths(),
+            is_bias_running: Box::new(is_bias_process_running),
+        }
+    }
+}
+
+pub fn resolve_repo_dir_from(
+    get_env: impl Fn(&str) -> Option<OsString>,
+    exe: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let env_dir = ["MAPLE_REPO_DIR", "FRETLINE_REPO_DIR", "BIAS_GUIDE_REPO_DIR"]
+        .into_iter()
+        .find_map(|key| get_env(key).filter(|v| !v.is_empty()).map(PathBuf::from));
+    if let Some(dir) = env_dir
+        && dir.is_dir()
+    {
+        return Ok(dir);
+    }
+    if let Some(exe_path) = exe {
+        let mut cur = exe_path.parent();
+        for _ in 0..8 {
+            if let Some(dir) = cur {
+                if dir.join("Cargo.toml").is_file() {
+                    return Ok(dir.to_path_buf());
+                }
+                cur = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    if let Some(dir) = cwd
+        && dir.join("Cargo.toml").is_file()
+    {
+        return Ok(dir.to_path_buf());
+    }
+    Err(
+        "Could not locate repository directory. Set MAPLE_REPO_DIR or run from the repository root."
+            .to_string(),
+    )
+}
+
+pub fn resolve_repo_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    resolve_repo_dir_from(|k| std::env::var_os(k), exe.as_deref(), cwd.as_deref())
+}
+
+fn timestamp() -> String {
+    crate::util::local_timestamp_compact()
+}
+
+fn create_dir_all(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path)
+        .map_err(|e| format!("Failed to create directory {}: {e}", path.display()))
+}
+
+fn read_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read directory {}: {e}", dir.display()))?;
+    for entry in entries {
+        let ent = entry
+            .map_err(|e| format!("Failed to read directory entry in {}: {e}", dir.display()))?;
+        paths.push(ent.path());
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn remove_path(path: &Path) -> Result<(), String> {
+    let res = if path.is_dir()
+        && !path
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    res.map_err(|e| format!("Failed to remove {}: {e}", path.display()))
+}
+
+fn read_bytes_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read {}: {e}", path.display())),
+    }
+}
+
+fn backup_copy(src: &Path, bak: &Path) -> Result<(), String> {
+    fs::copy(src, bak).map(|_| ()).map_err(|e| {
+        format!(
+            "Failed to back up {} -> {}: {e}",
+            src.display(),
+            bak.display()
+        )
+    })
+}
+
+#[cfg(unix)]
+fn backup_rename(src: &Path, bak: &Path) -> Result<(), String> {
+    fs::rename(src, bak).map_err(|e| {
+        format!(
+            "Failed to back up {} -> {}: {e}",
+            src.display(),
+            bak.display()
+        )
+    })
+}
+
+fn copy_if_different(src: &Path, dst: &Path) -> Result<bool, String> {
+    match fs::metadata(src) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Failed to stat {}: {e}", src.display())),
+    }
+    if dst.exists()
+        && let (Ok(rs), Ok(rd)) = (fs::canonicalize(src), fs::canonicalize(dst))
+        && rs == rd
+    {
+        return Ok(false);
+    }
+    if let Some(parent) = dst.parent() {
+        create_dir_all(parent)?;
+    }
+    fs::copy(src, dst)
+        .map(|_| true)
+        .map_err(|e| format!("Failed to copy {} -> {}: {e}", src.display(), dst.display()))
+}
+
+fn is_same_canonical_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ra), Ok(rb)) => ra == rb,
+        _ => false,
+    }
+}
+
+pub fn build_midi_program_changes(raw_midi: &Value, bank_presets: &[(String, String)]) -> Value {
+    let mut result = if raw_midi.is_object() {
+        raw_midi.clone()
+    } else {
+        json!({})
+    };
+    let mut existing_presets: HashSet<String> =
+        parse_midi_program_changes(&result).into_keys().collect();
+    let obj = result.as_object_mut().unwrap();
+    obj.entry("control_number").or_insert_with(|| json!({}));
+    obj.entry("enabled").or_insert_with(|| json!(true));
+    obj.entry("listen_channels")
+        .or_insert_with(|| json!((1..=16).collect::<Vec<i64>>()));
+    if !obj
+        .get("program_change")
+        .map(|v| v.is_object())
+        .unwrap_or(false)
+    {
+        obj.insert("program_change".to_string(), json!({}));
+    }
+
+    let mut used_pcs: HashSet<i64> = HashSet::new();
+    if let Some(pc_map) = obj.get("program_change").and_then(|v| v.as_object()) {
+        for k in pc_map.keys() {
+            if let Ok(n) = k.parse::<i64>()
+                && (0..=127).contains(&n)
+            {
+                used_pcs.insert(n);
+            }
+        }
+    }
+
+    let pc_map = obj
+        .get_mut("program_change")
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    let mut next_pc: i64 = 0;
+    for (bank_id, preset_id) in bank_presets {
+        if bank_id.is_empty() || preset_id.is_empty() || existing_presets.contains(preset_id) {
+            continue;
+        }
+        while used_pcs.contains(&next_pc) && next_pc <= 127 {
+            next_pc += 1;
+        }
+        if next_pc > 127 {
+            break;
+        }
+        pc_map.insert(
+            next_pc.to_string(),
+            json!([{
+                "bank_id": bank_id,
+                "behavior": "preset.goto",
+                "preset_id": preset_id,
+            }]),
+        );
+        used_pcs.insert(next_pc);
+        existing_presets.insert(preset_id.clone());
+        next_pc += 1;
+    }
+    result
+}
+
+fn export_inner(ctx: &SyncContext) -> Result<(), String> {
+    let data_dir = ctx.repo_dir.join("data");
+    let presets_out = data_dir.join("presets");
+    let global_presets = ctx.bias_lib.global_presets_dir();
+    let midi_src = ctx.bias_lib.midi_path();
+    let songs_json = &ctx.songs_path;
+
+    // Validate all JSON inputs strictly before writing or pruning any target files.
+    let _ = read_json_optional(midi_src, "MIDI file")?;
+    let bank_file = ctx.bias_lib.read_bank_file()?;
+    let has_bank_file = bank_file.is_some();
+    let custom_banks: Vec<_> = bank_file
+        .map(|bf| bf.banks.into_iter().filter(|b| !b.is_factory).collect())
+        .unwrap_or_default();
+
+    let mut bank_children: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for bank in &custom_banks {
+        if bank.folder.is_empty() {
+            continue;
+        }
+        let src_bank = global_presets.join(&bank.folder);
+        if !src_bank.is_dir() {
+            continue;
+        }
+        let _ = ctx.bias_lib.read_bank_presets(&bank.folder, &bank.name)?;
+        let children = read_dir_paths(&src_bank)?;
+        bank_children.insert(bank.folder.clone(), children);
+    }
+
+    create_dir_all(&data_dir)?;
+    let songs_dst = data_dir.join("songs.json");
+    let songs_copied = if songs_json.exists() {
+        if is_same_canonical_file(songs_json, &songs_dst) {
+            true
+        } else {
+            copy_if_different(songs_json, &songs_dst)?
+        }
+    } else {
+        false
+    };
+
+    let midi_copied = copy_if_different(midi_src, &data_dir.join("midi.json"))?;
+
+    let mut bank_count = 0usize;
+    let mut preset_count = 0usize;
+    if has_bank_file {
+        let custom_raw: Vec<Value> = custom_banks.iter().map(|b| b.raw.clone()).collect();
+        create_dir_all(&presets_out)?;
+        atomic_write_json(
+            &presets_out.join("banks.json"),
+            &json!({ "LiveBanks": custom_raw }),
+        )
+        .map_err(|e| {
+            format!(
+                "Failed to write {}: {e}",
+                presets_out.join("banks.json").display()
+            )
+        })?;
+
+        let mut keep_bank_folders = HashSet::new();
+        for bank in &custom_banks {
+            if bank.folder.is_empty() {
+                continue;
+            }
+            keep_bank_folders.insert(bank.folder.clone());
+            let Some(children) = bank_children.get(&bank.folder) else {
+                continue;
+            };
+            let src_bank = global_presets.join(&bank.folder);
+            bank_count += 1;
+            let dst_bank = presets_out.join(&bank.folder);
+            create_dir_all(&dst_bank)?;
+            copy_if_different(&src_bank.join("preset.json"), &dst_bank.join("preset.json"))?;
+
+            let mut keep_uuids = HashSet::new();
+            for child in children {
+                if !child.is_dir() {
+                    continue;
+                }
+                if !PRESET_FILES.iter().any(|f| child.join(f).is_file()) {
+                    continue;
+                }
+                let Some(name_os) = child.file_name() else {
+                    continue;
+                };
+                let name = name_os.to_string_lossy().to_string();
+                keep_uuids.insert(name.clone());
+                preset_count += 1;
+                let dst_preset = dst_bank.join(&name);
+                create_dir_all(&dst_preset)?;
+                for fname in PRESET_FILES {
+                    let fsrc = child.join(fname);
+                    if fsrc.is_file() {
+                        copy_if_different(&fsrc, &dst_preset.join(fname))?;
+                    }
+                }
+                for ep in read_dir_paths(&dst_preset)? {
+                    let en = ep
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if !PRESET_FILES.contains(&en.as_str()) {
+                        remove_path(&ep)?;
+                    }
+                }
+            }
+
+            for ep in read_dir_paths(&dst_bank)? {
+                if ep.is_dir() {
+                    let en = ep
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    if !keep_uuids.contains(&en) {
+                        remove_path(&ep)?;
+                    }
+                }
+            }
+        }
+
+        for ep in read_dir_paths(&presets_out)? {
+            if ep.is_dir() {
+                let en = ep
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !keep_bank_folders.contains(&en) {
+                    remove_path(&ep)?;
+                }
+            }
+        }
+    }
+
+    println!(
+        "Exported: songs.json={}, midi.json={}, {} custom banks, {} presets -> {}",
+        if songs_copied { "ok" } else { "missing" },
+        if midi_copied { "ok" } else { "missing" },
+        bank_count,
+        preset_count,
+        data_dir.display()
+    );
+    Ok(())
+}
+
+fn run_sync_cmd(res: Result<(), String>) -> i32 {
+    match res {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+pub fn export(ctx: &SyncContext) -> i32 {
+    run_sync_cmd(export_inner(ctx))
+}
+
+pub fn cmd_export(repo_dir: &Path) -> i32 {
+    let ctx = SyncContext::default_for_repo(repo_dir.to_path_buf());
+    export(&ctx)
+}
+
+fn validate_preset_file_optional(path: &Path) -> Result<(), String> {
+    let Some(val) = read_json_optional(path, "preset file")? else {
+        return Ok(());
+    };
+    if !val
+        .get("LivePresets")
+        .map(|v| v.is_array())
+        .unwrap_or(false)
+    {
+        return Err(format!(
+            "Preset file {} is missing LivePresets array",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn restore_inner(ctx: &SyncContext) -> Result<(), String> {
+    let ts = timestamp();
+    let data_dir = ctx.repo_dir.join("data");
+    let presets_out = data_dir.join("presets");
+    let global_presets = ctx.bias_lib.global_presets_dir();
+    let midi_dst = ctx.bias_lib.midi_path();
+    let songs_json = &ctx.songs_path;
+
+    // Pre-validate all JSON inputs before backing up or modifying any target file.
+    let midi_src = data_dir.join("midi.json");
+    let midi_src_exists = midi_src.exists();
+    if midi_src_exists {
+        let _ = read_json_optional(&midi_src, "MIDI file")?;
+    }
+
+    let banks_src = presets_out.join("banks.json");
+    let should_restore_banks = banks_src.exists() && global_presets.exists();
+    let (exported_banks, mut raw_live, bank_children) = if should_restore_banks {
+        let exported_val = read_json_optional(&banks_src, "banks file")?
+            .ok_or_else(|| format!("Missing {}", banks_src.display()))?;
+        let exported_banks = exported_val
+            .get("LiveBanks")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Banks file {} is missing LiveBanks array",
+                    banks_src.display()
+                )
+            })?;
+
+        let raw_live = match ctx.bias_lib.read_bank_file()? {
+            Some(bf) => bf.raw,
+            None => json!({ "Favorites": [], "LiveBanks": [] }),
+        };
+
+        let mut children_map: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for bank in &exported_banks {
+            let Some(bf) = bank
+                .get("bank_folder")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let src_bank = presets_out.join(bf);
+            if !src_bank.is_dir() {
+                continue;
+            }
+            validate_preset_file_optional(&src_bank.join("preset.json"))?;
+            children_map.insert(bf.to_string(), read_dir_paths(&src_bank)?);
+        }
+        (exported_banks, raw_live, children_map)
+    } else {
+        (Vec::new(), json!({}), HashMap::new())
+    };
+
+    let songs_src = data_dir.join("songs.json");
+    if songs_src.exists() {
+        if let Some(parent) = songs_json.parent() {
+            create_dir_all(parent)?;
+        }
+        #[cfg(unix)]
+        {
+            let already_linked = songs_json
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+                && is_same_canonical_file(songs_json, &songs_src);
+            if !already_linked {
+                if songs_json.exists() || songs_json.symlink_metadata().is_ok() {
+                    let bak = songs_json.with_file_name(format!("songs.json.bak.{}", ts));
+                    backup_rename(songs_json, &bak)?;
+                    println!("Backed up existing songs.json -> {}", bak.display());
+                }
+                symlink(&songs_src, songs_json).map_err(|e| {
+                    format!(
+                        "Failed to link songs.json ({} -> {}): {e}",
+                        songs_json.display(),
+                        songs_src.display()
+                    )
+                })?;
+            }
+            println!("Linked {} -> {}", songs_json.display(), songs_src.display());
+        }
+        #[cfg(not(unix))]
+        {
+            if songs_json.exists() && !is_same_canonical_file(songs_json, &songs_src) {
+                let src_bytes = read_bytes_optional(&songs_src)?;
+                let dst_bytes = read_bytes_optional(songs_json)?;
+                if dst_bytes != src_bytes {
+                    let bak = songs_json.with_file_name(format!("songs.json.bak.{}", ts));
+                    backup_copy(songs_json, &bak)?;
+                    println!("Backed up existing songs.json -> {}", bak.display());
+                }
+            }
+            copy_if_different(&songs_src, songs_json)?;
+            println!("Copied {} -> {}", songs_src.display(), songs_json.display());
+        }
+    }
+
+    if midi_src_exists && midi_dst.parent().map(|p| p.exists()).unwrap_or(false) {
+        let src_bytes = read_bytes_optional(&midi_src)?;
+        let dst_bytes = read_bytes_optional(midi_dst)?;
+        let differs = dst_bytes != src_bytes;
+        if dst_bytes.is_some() && differs {
+            let bak = midi_dst.with_file_name(format!("midi.json.bak.{}", ts));
+            backup_copy(midi_dst, &bak)?;
+            println!("Backed up existing midi.json -> {}", bak.display());
+        }
+        copy_if_different(&midi_src, midi_dst)?;
+        println!("Restored {}", midi_dst.display());
+    }
+
+    if should_restore_banks {
+        let live_bank_file = global_presets.join("bank.json");
+        let mut live_banks = raw_live
+            .get("LiveBanks")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut by_folder: HashMap<String, usize> = HashMap::new();
+        for (i, b) in live_banks.iter().enumerate() {
+            if let Some(bf) = b.get("bank_folder").and_then(|v| v.as_str()) {
+                by_folder.insert(bf.to_string(), i);
+            }
+        }
+
+        let mut bank_count = 0usize;
+        let mut preset_count = 0usize;
+        let mut changed_banks = false;
+        for bank in exported_banks {
+            let Some(bf) = bank
+                .get("bank_folder")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(children) = bank_children.get(bf) else {
+                continue;
+            };
+            let src_bank = presets_out.join(bf);
+            bank_count += 1;
+            let dst_bank = global_presets.join(bf);
+            create_dir_all(&dst_bank)?;
+            copy_if_different(&src_bank.join("preset.json"), &dst_bank.join("preset.json"))?;
+
+            for child in children {
+                if !child.is_dir() {
+                    continue;
+                }
+                let Some(name) = child.file_name() else {
+                    continue;
+                };
+                preset_count += 1;
+                let dst_preset = dst_bank.join(name);
+                create_dir_all(&dst_preset)?;
+                for fname in PRESET_FILES {
+                    let fsrc = child.join(fname);
+                    if fsrc.is_file() {
+                        copy_if_different(&fsrc, &dst_preset.join(fname))?;
+                    }
+                }
+            }
+
+            if let Some(&idx) = by_folder.get(bf) {
+                if live_banks[idx] != bank {
+                    live_banks[idx] = bank;
+                    changed_banks = true;
+                }
+            } else {
+                by_folder.insert(bf.to_string(), live_banks.len());
+                live_banks.push(bank);
+                changed_banks = true;
+            }
+        }
+
+        if changed_banks || !live_bank_file.exists() {
+            if live_bank_file.exists() {
+                let bak = live_bank_file.with_file_name(format!("bank.json.bak.{}", ts));
+                backup_copy(&live_bank_file, &bak)?;
+                println!("Backed up existing bank.json -> {}", bak.display());
+            }
+            if let Some(obj) = raw_live.as_object_mut() {
+                obj.insert("LiveBanks".to_string(), Value::Array(live_banks));
+            } else {
+                let mut m = Map::new();
+                m.insert("LiveBanks".to_string(), Value::Array(live_banks));
+                raw_live = Value::Object(m);
+            }
+            atomic_write_json(&live_bank_file, &raw_live)
+                .map_err(|e| format!("Failed to write {}: {e}", live_bank_file.display()))?;
+        }
+
+        println!(
+            "Restored {} custom banks, {} presets -> {}",
+            bank_count,
+            preset_count,
+            global_presets.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn restore(ctx: &SyncContext) -> i32 {
+    run_sync_cmd(restore_inner(ctx))
+}
+
+pub fn cmd_restore(repo_dir: &Path) -> i32 {
+    let ctx = SyncContext::default_for_repo(repo_dir.to_path_buf());
+    restore(&ctx)
+}
+
+fn sync_midi_inner(ctx: &SyncContext, write_live: bool, force: bool) -> Result<(), String> {
+    let data_dir = ctx.repo_dir.join("data");
+    let midi_live = ctx.bias_lib.midi_path();
+    let bank_file = ctx.bias_lib.read_bank_file()?.ok_or_else(|| {
+        format!(
+            "Missing {}",
+            ctx.bias_lib
+                .global_presets_dir()
+                .join("bank.json")
+                .display()
+        )
+    })?;
+
+    let target_banks: Vec<_> = bank_file
+        .banks
+        .into_iter()
+        .filter(|b| !b.is_factory && ai_bank_instrument(&b.name).is_some())
+        .collect();
+
+    if target_banks.is_empty() {
+        return Err("No AI Bass / AI Guitar banks found in bank.json".to_string());
+    }
+
+    let mut bank_presets: Vec<(String, String)> = Vec::new();
+    for bank in &target_banks {
+        if bank.folder.is_empty() {
+            continue;
+        }
+        if let Some(presets) = ctx.bias_lib.read_bank_presets(&bank.folder, &bank.name)? {
+            for p in presets {
+                if !p.uuid.is_empty() {
+                    bank_presets.push((bank.folder.clone(), p.uuid));
+                }
+            }
+        }
+    }
+
+    let midi_repo = data_dir.join("midi.json");
+    let src_path = if midi_repo.exists() {
+        &midi_repo
+    } else {
+        midi_live
+    };
+    let raw_midi = read_json_optional(src_path, "MIDI file")?.unwrap_or_else(|| json!({}));
+    if write_live && midi_live.exists() && src_path != midi_live {
+        let _ = read_json_optional(midi_live, "live MIDI file")?;
+    }
+    let updated = build_midi_program_changes(&raw_midi, &bank_presets);
+    let can_write_live = write_live && (!(ctx.is_bias_running)() || force);
+    if can_write_live && midi_live.exists() {
+        let bak = midi_live.with_file_name(format!("midi.json.bak.{}", timestamp()));
+        backup_copy(midi_live, &bak)?;
+        println!("Backed up existing midi.json -> {}", bak.display());
+    }
+    atomic_write_json(&midi_repo, &updated)
+        .map_err(|e| format!("Failed to write {}: {e}", midi_repo.display()))?;
+    let pc_count = parse_midi_program_changes(&updated).len();
+    println!(
+        "Updated {} with {} program_change preset mappings across {} AI bank(s).",
+        midi_repo.display(),
+        pc_count,
+        target_banks.len()
+    );
+
+    if write_live {
+        if !can_write_live {
+            return Err(
+                "BIAS FX 2 is currently running; refusing to overwrite live midi.json without --force. \
+                 Close BIAS FX 2 first, then re-run `./sync-data sync-midi --live`."
+                    .to_string(),
+            );
+        }
+        atomic_write_json(midi_live, &updated)
+            .map_err(|e| format!("Failed to write {}: {e}", midi_live.display()))?;
+        println!(
+            "Updated live {} -> relaunch BIAS FX 2 to activate MIDI preset switching.",
+            midi_live.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn sync_midi(ctx: &SyncContext, write_live: bool, force: bool) -> i32 {
+    run_sync_cmd(sync_midi_inner(ctx, write_live, force))
+}
+
+pub fn cmd_sync_midi(repo_dir: &Path, write_live: bool, force: bool) -> i32 {
+    let ctx = SyncContext::default_for_repo(repo_dir.to_path_buf());
+    sync_midi(&ctx, write_live, force)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BundleImportOutcome {
+    Imported {
+        presets_added: usize,
+        midi_updated: bool,
+    },
+    StagedPending {
+        reason: String,
+    },
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    create_dir_all(dst)?;
+    for entry in
+        fs::read_dir(src).map_err(|e| format!("Failed to read directory {}: {e}", src.display()))?
+    {
+        let ent = entry.map_err(|e| format!("Failed to read entry in {}: {e}", src.display()))?;
+        let from = ent.path();
+        let to = dst.join(ent.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| {
+                format!("Failed to copy {} -> {}: {e}", from.display(), to.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn stage_bundle_to_pending(bundle_dir: &Path, pending_dir: &Path) -> Result<(), String> {
+    if is_same_canonical_file(bundle_dir, pending_dir) {
+        return Ok(());
+    }
+    if pending_dir.exists() {
+        fs::remove_dir_all(pending_dir).map_err(|e| {
+            format!(
+                "Failed to clear pending bundle {}: {e}",
+                pending_dir.display()
+            )
+        })?;
+    }
+    copy_dir_recursive(bundle_dir, pending_dir)
+}
+
+fn merge_midi_bundle(existing: &Value, bundled: &Value) -> (Value, bool) {
+    let mut out = existing.clone();
+    if !out.is_object() {
+        out = json!({});
+    }
+    let Some(out_obj) = out.as_object_mut() else {
+        return (out, false);
+    };
+    let Some(bun_obj) = bundled.as_object() else {
+        return (out, false);
+    };
+    let mut changed = false;
+
+    for section in ["control_number", "program_change"] {
+        if let Some(bun_sec) = bun_obj.get(section).and_then(|v| v.as_object()) {
+            let entry = out_obj
+                .entry(section.to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(dst_sec) = entry.as_object_mut() {
+                for (k, v) in bun_sec {
+                    if !dst_sec.contains_key(k) {
+                        dst_sec.insert(k.clone(), v.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(enabled) = bun_obj.get("enabled")
+        && !out_obj.contains_key("enabled")
+    {
+        out_obj.insert("enabled".to_string(), enabled.clone());
+        changed = true;
+    }
+    (out, changed)
+}
+
+pub fn install_bundle_presets(
+    bundle_dir: &Path,
+    bias_lib: &BiasLibrary,
+    pending_dir: &Path,
+    is_bias_running: impl Fn() -> bool,
+) -> Result<BundleImportOutcome, String> {
+    if !bundle_dir.is_dir() {
+        return Err(format!(
+            "Bundled preset directory not found: {}",
+            bundle_dir.display()
+        ));
+    }
+    let gp_dir = bias_lib.global_presets_dir();
+    let bank_path = gp_dir.join("bank.json");
+
+    if !bank_path.is_file() {
+        stage_bundle_to_pending(bundle_dir, pending_dir)?;
+        return Ok(BundleImportOutcome::StagedPending {
+            reason: "BIAS FX 2 has not initialized its library yet. Launch BIAS FX 2 once, sign in, close it, then click Import in Maple.".to_string(),
+        });
+    }
+    if is_bias_running() {
+        stage_bundle_to_pending(bundle_dir, pending_dir)?;
+        return Ok(BundleImportOutcome::StagedPending {
+            reason: "BIAS FX 2 is currently running. Close BIAS FX 2, then click Import in Maple."
+                .to_string(),
+        });
+    }
+
+    let banks_meta_val = read_json_optional(&bundle_dir.join("banks.json"), "bundled banks.json")?
+        .ok_or_else(|| "Bundled banks.json is missing.".to_string())?;
+    let bundled_banks = banks_meta_val
+        .get("LiveBanks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let backup_dir = gp_dir
+        .parent()
+        .unwrap_or(gp_dir)
+        .join("backups")
+        .join(format!("maple-import-{}", timestamp()));
+    create_dir_all(&backup_dir)?;
+    backup_copy(&bank_path, &backup_dir.join("bank.json"))?;
+
+    let mut bank_val = read_json_optional(&bank_path, "live bank.json")?
+        .unwrap_or_else(|| json!({ "LiveBanks": [] }));
+    let mut bank_changed = false;
+    {
+        let arr = bank_val
+            .as_object_mut()
+            .ok_or_else(|| "Live bank.json is not a JSON object.".to_string())?
+            .entry("LiveBanks")
+            .or_insert_with(|| json!([]));
+        let live_banks = arr
+            .as_array_mut()
+            .ok_or_else(|| "Live bank.json LiveBanks is not an array.".to_string())?;
+        for b in &bundled_banks {
+            let Some(folder) = b.get("bank_folder").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let exists = live_banks
+                .iter()
+                .any(|lb| lb.get("bank_folder").and_then(|v| v.as_str()) == Some(folder));
+            if !exists {
+                live_banks.push(b.clone());
+                bank_changed = true;
+            }
+        }
+    }
+    if bank_changed {
+        atomic_write_json(&bank_path, &bank_val)
+            .map_err(|e| format!("Failed to write {}: {e}", bank_path.display()))?;
+    }
+
+    let mut presets_added = 0usize;
+    for b in &bundled_banks {
+        let Some(folder) = b.get("bank_folder").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let src_bank = bundle_dir.join(folder);
+        if !src_bank.is_dir() {
+            continue;
+        }
+        let dst_bank = gp_dir.join(folder);
+        create_dir_all(&dst_bank)?;
+        let dst_preset_path = dst_bank.join("preset.json");
+        if dst_preset_path.is_file() {
+            let bak_bank = backup_dir.join(folder);
+            create_dir_all(&bak_bank)?;
+            backup_copy(&dst_preset_path, &bak_bank.join("preset.json"))?;
+        }
+
+        let src_preset_val =
+            read_json_optional(&src_bank.join("preset.json"), "bundled preset.json")?
+                .unwrap_or_else(|| json!({ "LivePresets": [] }));
+        let mut dst_preset_val = read_json_optional(&dst_preset_path, "live preset.json")?
+            .unwrap_or_else(|| json!({ "LivePresets": [] }));
+
+        let bundled_items = src_preset_val
+            .get("LivePresets")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut preset_json_changed = !dst_preset_path.is_file();
+        {
+            let arr = dst_preset_val
+                .as_object_mut()
+                .ok_or_else(|| "Live preset.json is not a JSON object.".to_string())?
+                .entry("LivePresets")
+                .or_insert_with(|| json!([]));
+            let live_presets = arr
+                .as_array_mut()
+                .ok_or_else(|| "Live preset.json LivePresets is not an array.".to_string())?;
+            let mut next_order = live_presets
+                .iter()
+                .filter_map(|p| p.get("display_order").and_then(|v| v.as_i64()))
+                .max()
+                .map(|m| m + 1)
+                .unwrap_or(0);
+
+            for item in &bundled_items {
+                let Some(uuid) = item.get("preset_uuid").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let src_uuid_dir = src_bank.join(uuid);
+                let dst_uuid_dir = dst_bank.join(uuid);
+                if src_uuid_dir.is_dir() && !dst_uuid_dir.exists() {
+                    copy_dir_recursive(&src_uuid_dir, &dst_uuid_dir)?;
+                }
+                let exists = live_presets
+                    .iter()
+                    .any(|lp| lp.get("preset_uuid").and_then(|v| v.as_str()) == Some(uuid));
+                if !exists {
+                    let mut entry = item.clone();
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.insert("display_order".to_string(), json!(next_order));
+                        next_order += 1;
+                    }
+                    live_presets.push(entry);
+                    presets_added += 1;
+                    preset_json_changed = true;
+                }
+            }
+        }
+        if preset_json_changed {
+            atomic_write_json(&dst_preset_path, &dst_preset_val)
+                .map_err(|e| format!("Failed to write {}: {e}", dst_preset_path.display()))?;
+        }
+    }
+
+    let mut midi_updated = false;
+    let src_midi = bundle_dir.join("midi.json");
+    if src_midi.is_file() {
+        let bun_midi = read_json_optional(&src_midi, "bundled midi.json")?.unwrap_or_default();
+        let dst_midi = bias_lib.midi_path();
+        if dst_midi.is_file() {
+            backup_copy(dst_midi, &backup_dir.join("midi.json"))?;
+        }
+        let existing_midi =
+            read_json_optional(dst_midi, "live midi.json")?.unwrap_or_else(|| json!({}));
+        let (merged, changed) = merge_midi_bundle(&existing_midi, &bun_midi);
+        if changed || !dst_midi.is_file() {
+            atomic_write_json(dst_midi, &merged)
+                .map_err(|e| format!("Failed to write {}: {e}", dst_midi.display()))?;
+            midi_updated = true;
+        }
+    }
+
+    if pending_dir.exists() {
+        let _ = fs::remove_dir_all(pending_dir);
+    }
+    bias_lib.invalidate_cache();
+
+    Ok(BundleImportOutcome::Imported {
+        presets_added,
+        midi_updated,
+    })
+}
+
+pub fn cmd_install_bundle_presets(bundle_dir: &Path) -> i32 {
+    let bias_lib = BiasLibrary::default_paths();
+    let pending_dir = crate::util::pending_bundle_dir_path();
+    match install_bundle_presets(bundle_dir, &bias_lib, &pending_dir, is_bias_process_running) {
+        Ok(BundleImportOutcome::Imported {
+            presets_added,
+            midi_updated,
+        }) => {
+            println!(
+                "Imported {presets_added} preset(s) (midi_updated={midi_updated}) into BIAS FX 2."
+            );
+            0
+        }
+        Ok(BundleImportOutcome::StagedPending { reason }) => {
+            println!("Staged bundled presets for later import: {reason}");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "sync_data_tests.rs"]
+mod tests;

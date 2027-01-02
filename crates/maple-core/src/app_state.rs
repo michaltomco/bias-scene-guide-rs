@@ -1,0 +1,954 @@
+//! Headless, GTK-free application state (`AppState`) and compact refresh plans.
+//!
+//! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
+//!
+//! Production `App` in `src/ui/mod.rs` owns `core: AppState<MpvPlayerAdapter>`
+//! as the single owner of core domain coordinators and playback runtime, while
+//! headless integration tests construct `AppState` via `AppState::new_headless`
+//! with injected fake adapters (`FakeAudioIo`, `FakeAudioCodec`,
+//! `FakeFocusrite`, fake `mpv` player, temp-dir `SongCatalog`, and a read-only
+//! `BiasLibrarySnapshot`).
+
+use crate::audio_settings::AudioMixSettings;
+use crate::bias_library::{BiasLibrary, PresetInfo};
+use crate::instrument_detection::{DetectedInstrument, plan_instrument_switch};
+use crate::instrument_detector::InstrumentDetector;
+use crate::lick_library::LickCatalog;
+use crate::playback_coordinator::{
+    LoopSpec, PlayModePlayerAdapter, PlaybackIntent, PlaybackRuntime, RuntimeOutcome, SongSnapshot,
+};
+use crate::practice_routine::{
+    ActiveSession, AutoPauseReason, PlaylistEffect, PracticeSessionManager, ResolvedTarget,
+    RoutineEffect, RoutineItem, RoutineItemTarget, SongCatalogResolver,
+};
+use crate::retune::is_valid_tuning;
+use crate::setup_session::{ActivationRequest, ActivationTarget, SetupPlan, SetupSession};
+use crate::song_catalog::pick_default_mix_instrument;
+use crate::song_catalog::{ALL_TRACK_MODES, SongCatalog, SongInfo};
+use crate::tabs_session::TabsLoadRequest;
+use crate::tabs_session::{TabsSession, TabsUpdatePlan};
+use crate::toolbar_dropdowns::{DropdownPlan, OverlayId, ToolbarDropdownManager};
+use crate::tuner_session::TunerSession;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+/// Read-only snapshot of BIAS FX 2 presets and active scenes so headless
+/// `AppState` transitions never call `BiasLibrary::global()`.
+#[derive(Clone, Debug, Default)]
+pub struct BiasLibrarySnapshot {
+    pub presets: Vec<PresetInfo>,
+    pub active_scenes: HashMap<String, i32>,
+}
+
+impl BiasLibrarySnapshot {
+    /// Capture the current global BIAS library once at the production UI boundary.
+    pub fn from_global() -> Self {
+        let lib = BiasLibrary::global();
+        let presets = lib.list_presets();
+        let active_scenes = presets
+            .iter()
+            .map(|p| (p.uuid.clone(), lib.resolve_bias_scene(&p.uuid)))
+            .collect();
+        Self {
+            presets,
+            active_scenes,
+        }
+    }
+
+    pub fn resolve_bias_scene(&self, preset_uuid: &str) -> i32 {
+        self.active_scenes.get(preset_uuid).copied().unwrap_or(1)
+    }
+}
+
+/// Cached identity of the currently loaded audio song.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadedSongState {
+    pub slug: String,
+    pub title: String,
+    pub duration: f64,
+    pub tracks: BTreeMap<String, String>,
+}
+
+impl LoadedSongState {
+    pub fn from_song(song: &SongInfo) -> Self {
+        Self {
+            slug: song.slug.clone(),
+            title: song.title.clone(),
+            duration: song.duration,
+            tracks: song.tracks.clone(),
+        }
+    }
+}
+
+/// Returns `true` when `next` is a different **Song** (or a re-resolved Song whose
+/// title, duration, or **Audio Mix** set changed) than the loaded one, i.e. when
+/// the player must be reloaded. Must run *before* `loaded_song` is overwritten.
+fn is_song_switch(loaded: Option<&LoadedSongState>, next: &SongInfo) -> bool {
+    loaded.is_none_or(|cur| {
+        cur.slug != next.slug
+            || cur.title != next.title
+            || (cur.duration - next.duration).abs() > f64::EPSILON
+            || cur.tracks != next.tracks
+    })
+}
+
+/// What a **Song** activation did, so the UI knows what to render.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SongActivationKind {
+    /// A different Song was activated: the player was loaded with it.
+    Switch,
+    /// The loaded Song was re-resolved (e.g. **Preset** change or metadata edit):
+    /// no player reload.
+    Refresh,
+    /// Activation did not run (e.g. skip-if-same on the already loaded Song).
+    #[default]
+    NotRun,
+}
+
+/// Options controlling a **Song** activation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SongActivationOptions {
+    /// Forces a full [`SongActivationKind::Switch`] even when the resolved **Song**
+    /// matches `loaded_song` (used when leaving **Lick** mode).
+    pub force_switch: bool,
+}
+
+/// Single outcome of a **Song** activation for the GTK renderer.
+#[derive(Clone, Debug, Default)]
+pub struct SongActivationOutcome {
+    pub kind: SongActivationKind,
+    /// Playback runtime outcome of the **Song** switch or same-**Song** **Loop** sync
+    /// (dirty flags to apply).
+    pub playback: Option<RuntimeOutcome>,
+    /// The **Tuner** was stopped and asked to restore the BIAS FX 2 mute it had
+    /// applied, so instrument-volume and BIAS widgets must refresh.
+    pub tuner_restored_bias_mute: bool,
+    /// **Tabs** reload or **Part**-preference update plan for the renderer.
+    pub tabs_plan: Option<TabsUpdatePlan>,
+    /// Overlay force-close plan on a **Song** switch (`switch_song` also
+    /// force-closes overlays on a same-**Song** **Preset** switch).
+    pub dropdown_plan: Option<DropdownPlan>,
+    /// Whether the **Songs** dialog rows should be rebuilt (Refresh only).
+    pub rebuild_songs_rows: bool,
+    /// Whether the **Edit** drawer rows should be rebuilt (Refresh only).
+    pub rebuild_edit_rows: bool,
+    /// Whether the **Looper** drawer rows should be rebuilt (Refresh only).
+    pub rebuild_loop_rows: bool,
+    /// Whether **Tabs** widgets should be refreshed (Refresh only).
+    pub refresh_tabs_widgets: bool,
+    /// Whether **Player** widgets should be refreshed (Refresh only, when no
+    /// `playback` outcome already drives refresh).
+    pub refresh_player_widgets: bool,
+    /// Whether the **Auto-Switch** button should be sensitive.
+    pub auto_btn_sensitive: bool,
+    /// Whether the renderer should run `maybe_auto_switch(app, true)` (Refresh only).
+    pub run_auto_switch: bool,
+}
+
+/// Origin of a **Song** / **Preset** / **Preset Set** activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavigationOrigin {
+    /// User explicitly navigated to a Song, Preset, or Preset Set.
+    /// Always notifies active **Practice Routines** of out-of-band navigation.
+    UserNavigation,
+    /// In-band advance driven by an active **Practice Routine** or **Repertoire** handoff.
+    InBandRoutine,
+}
+
+/// Returns `true` when navigating to `(target_song_slug, target_loop_id)` matches `item`.
+pub fn navigation_matches_routine_item(
+    item: &RoutineItem,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
+) -> bool {
+    match &item.target {
+        RoutineItemTarget::Song { song_slug } => {
+            song_slug == target_song_slug && target_loop_id.is_none()
+        }
+        RoutineItemTarget::Loop {
+            song_slug, loop_id, ..
+        } => song_slug == target_song_slug && target_loop_id == Some(loop_id.as_str()),
+        RoutineItemTarget::Lick { .. } => false,
+    }
+}
+
+/// Pure state transition for out-of-band Song/Loop navigation.
+///
+/// - Stops an active Playlist unconditionally.
+/// - Auto-pauses an active Practice Routine only when navigating outside its active item.
+pub fn apply_out_of_band_navigation(
+    session_mgr: &mut PracticeSessionManager,
+    target_song_slug: &str,
+    target_loop_id: Option<&str>,
+) -> (bool, bool) {
+    match session_mgr.active_mut() {
+        ActiveSession::Playlist(p) if !p.is_stopped() => {
+            let _ = p.on_out_of_band_song_load();
+            (true, true)
+        }
+        ActiveSession::Routine(r) => {
+            let matches_current = r.current_item().is_some_and(|item| {
+                navigation_matches_routine_item(item, target_song_slug, target_loop_id)
+            });
+            if matches_current {
+                (false, false)
+            } else {
+                r.set_auto_pause(AutoPauseReason::OutOfBandSong, true);
+                (true, false)
+            }
+        }
+        _ => (false, false),
+    }
+}
+
+/// Compact refresh plan returned by [`AppState::switch_song`].
+#[derive(Clone, Debug, Default)]
+pub struct SongSwitchPlan {
+    pub ran: bool,
+    pub exited_lick_mode: bool,
+    pub oob_changed: bool,
+    pub oob_close_queue: bool,
+    pub setup_plan: SetupPlan,
+    pub dropdown_plan: Option<DropdownPlan>,
+    pub activation: SongActivationOutcome,
+    #[cfg(test)]
+    pub loaded_song: Option<LoadedSongState>,
+}
+
+/// Compact refresh plan returned by [`AppState::advance_active_session`].
+#[derive(Clone, Debug, Default)]
+pub struct SessionAdvancePlan {
+    pub routine_effects: Vec<RoutineEffect>,
+    pub playlist_effects: Vec<PlaylistEffect>,
+    pub refresh_dock: bool,
+    pub refresh_practice_hub_btn: bool,
+}
+
+/// Compact refresh plan returned by [`AppState::apply_detected_instrument_switch`].
+#[derive(Clone, Debug, Default)]
+pub struct InstrumentSwitchPlan {
+    #[cfg(test)]
+    pub instrument: Option<DetectedInstrument>,
+    pub exited_lick_mode: bool,
+    pub setup_plan: SetupPlan,
+    pub activation: SongActivationOutcome,
+    pub next_mix_mode: Option<String>,
+    pub next_tuning_midi: Option<Vec<i32>>,
+    pub next_tuning_fold_octaves: bool,
+    pub tabs_plan: Option<TabsUpdatePlan>,
+    pub refresh_tabs_widgets: bool,
+    pub refresh_player_widgets: bool,
+}
+
+/// Production dependencies assembled by `src/ui/run.rs` for [`AppState::from_parts`].
+pub struct AppStateParts<P> {
+    pub catalog: SongCatalog,
+    pub bias_library: BiasLibrarySnapshot,
+    pub setup_session: SetupSession,
+    pub tabs_session: TabsSession,
+    pub tuner: TunerSession,
+    pub inst_detect: InstrumentDetector,
+    pub playback: PlaybackRuntime<P>,
+    pub lick_catalog: LickCatalog,
+    pub session_mgr: PracticeSessionManager,
+    pub audio_settings: Arc<AudioMixSettings>,
+}
+
+/// Bundle of headless adapters for [`AppState::new_headless`].
+#[cfg(test)]
+pub struct HeadlessAppDeps<P> {
+    pub catalog: SongCatalog,
+    pub bias_library: BiasLibrarySnapshot,
+    pub capture_io: Arc<dyn crate::audio_io::AudioCapture>,
+    pub playback_io: Arc<dyn crate::audio_io::AudioPlayback>,
+    pub instrument_audio: Arc<dyn crate::audio_io::InstrumentAudio>,
+    pub codec: Arc<dyn crate::audio_codec::AudioCodec>,
+    pub focusrite: Arc<dyn crate::focusrite_control::FocusriteControl>,
+    pub player: P,
+    pub profiles_path: std::path::PathBuf,
+    pub di_port: String,
+    pub auto_switch: bool,
+}
+
+/// Pure-Rust, GTK-free application state owning core domain coordinators and
+/// `PlaybackRuntime<P>`.
+pub struct AppState<P: PlayModePlayerAdapter> {
+    pub catalog: SongCatalog,
+    pub bias_library: BiasLibrarySnapshot,
+    pub setup_session: SetupSession,
+    pub loaded_song: Option<LoadedSongState>,
+    /// Instrument whose **Audio Mixes** the Audio Mix controls target.
+    pub mix_inst: String,
+    pub dropdowns: ToolbarDropdownManager,
+    pub tabs_session: TabsSession,
+    pub tuner: TunerSession,
+    pub inst_detect: InstrumentDetector,
+    pub playback: PlaybackRuntime<P>,
+    pub lick_catalog: LickCatalog,
+    pub in_lick_mode: bool,
+    pub session_mgr: PracticeSessionManager,
+    pub audio_settings: Arc<AudioMixSettings>,
+}
+
+/// Resolve a Lick target from a `LickCatalog` for routine/playlist stepping.
+pub fn resolve_lick_target(licks: &LickCatalog, lick_id: &str) -> Option<ResolvedTarget> {
+    licks.licks.iter().find(|l| l.id == lick_id).map(|l| {
+        if l.file.trim().is_empty() {
+            ResolvedTarget::Missing {
+                fallback_title: l.title.clone(),
+            }
+        } else {
+            ResolvedTarget::Found {
+                title: l.title.clone(),
+                subtitle: l
+                    .instrument
+                    .map(|i| i.label().to_string())
+                    .unwrap_or_default(),
+                duration_s: (l.duration_s > 0.0).then_some(l.duration_s),
+                default_preset_hint: l.preset_uuid.clone(),
+            }
+        }
+    })
+}
+
+impl<P: PlayModePlayerAdapter> AppState<P> {
+    /// Construct a production `AppState` from initialized subsystems.
+    pub fn from_parts(parts: AppStateParts<P>) -> Self {
+        Self {
+            catalog: parts.catalog,
+            bias_library: parts.bias_library,
+            setup_session: parts.setup_session,
+            loaded_song: None,
+            mix_inst: "bass".to_string(),
+            dropdowns: ToolbarDropdownManager::default(),
+            tabs_session: parts.tabs_session,
+            tuner: parts.tuner,
+            inst_detect: parts.inst_detect,
+            playback: parts.playback,
+            lick_catalog: parts.lick_catalog,
+            in_lick_mode: false,
+            session_mgr: parts.session_mgr,
+            audio_settings: parts.audio_settings,
+        }
+    }
+
+    /// Construct a headless `AppState` with zero GTK initialization.
+    #[cfg(test)]
+    pub fn new_headless(deps: HeadlessAppDeps<P>) -> Self {
+        use crate::audio_io::{DryDiHub, WetAudioHub};
+        use crate::bias_audio::InstrumentAudioWorker;
+        use crate::lick_library::LickPreviewController;
+        use crate::metronome::PlayMetronome;
+        use crate::mpv::MpvPlayer;
+        use crate::playback_coordinator::PlaybackEngines;
+        use crate::practice_rec::{BackingTracks, PracticeRecEngine};
+        use crate::rec_controller::RecordingController;
+        use crate::recall_buffer::RecallAuditionPlayer;
+        use crate::tuner_session::TunerSessionConfig;
+        use std::sync::Mutex;
+
+        let audio_settings = Arc::new(AudioMixSettings::default());
+        let wet_hub = WetAudioHub::new(deps.capture_io.clone(), crate::audio_io::CHUNK_FRAMES);
+        let di_port_shared = Arc::new(Mutex::new(deps.di_port.clone()));
+        let dry_hub = DryDiHub::new(
+            deps.capture_io.clone(),
+            crate::audio_io::CHUNK_FRAMES,
+            di_port_shared,
+        );
+        let inst_audio = InstrumentAudioWorker::with_adapter(deps.instrument_audio.clone(), |_| {});
+        let tuner = TunerSession::new(
+            TunerSessionConfig::default(),
+            dry_hub.clone(),
+            deps.instrument_audio.clone(),
+            inst_audio,
+        );
+        let inst_detect = InstrumentDetector::new(
+            dry_hub.clone(),
+            deps.focusrite,
+            deps.profiles_path,
+            false,
+            false,
+            deps.di_port,
+            |_| {},
+        );
+        let practice_eng = PracticeRecEngine::new(
+            wet_hub,
+            deps.playback_io.clone(),
+            BackingTracks::new(BTreeMap::new(), deps.codec.clone()),
+            audio_settings.clone(),
+        );
+        let engines = PlaybackEngines {
+            player: deps.player,
+            metronome: PlayMetronome::with_audio_io(
+                MpvPlayer::new(),
+                audio_settings.clone(),
+                deps.playback_io.clone(),
+            ),
+            practice: Some(practice_eng),
+            recording: RecordingController::with_dry_hub(
+                dry_hub,
+                deps.playback_io.clone(),
+                audio_settings.clone(),
+                None,
+                deps.codec.clone(),
+            ),
+            lick_preview: LickPreviewController::new(deps.codec, deps.playback_io.clone()),
+            recall_audition: RecallAuditionPlayer::new(deps.playback_io),
+        };
+        let playback = PlaybackRuntime::with_prefs(engines, audio_settings.clone(), false, false);
+
+        Self::from_parts(AppStateParts {
+            catalog: deps.catalog,
+            bias_library: deps.bias_library,
+            setup_session: SetupSession::new(deps.auto_switch),
+            tabs_session: TabsSession::new(),
+            tuner,
+            inst_detect,
+            playback,
+            lick_catalog: LickCatalog::default(),
+            session_mgr: PracticeSessionManager::new(),
+            audio_settings,
+        })
+    }
+
+    /// Core transition 1: **Song** / **Preset** / **Preset Set** switch.
+    ///
+    /// Notifies active **Practice Routines** / **Playlists** on user navigation,
+    /// exits Lick mode when active, runs `SetupSession::activate` against the
+    /// injected `BiasLibrarySnapshot`, closes all open overlays, and updates
+    /// `loaded_song` when a song is loaded.
+    pub fn switch_song(
+        &mut self,
+        song_slug: &str,
+        target: ActivationTarget,
+        origin: NavigationOrigin,
+        skip_if_same_song: bool,
+        persist_prefs: bool,
+    ) -> SongSwitchPlan {
+        let (oob_changed, oob_close_queue) = if origin == NavigationOrigin::UserNavigation {
+            apply_out_of_band_navigation(&mut self.session_mgr, song_slug, None)
+        } else {
+            (false, false)
+        };
+        let exited_lick_mode = self.in_lick_mode || self.setup_session.in_lick_mode();
+        if exited_lick_mode {
+            self.in_lick_mode = false;
+        }
+        let bias = &self.bias_library;
+        let mut setup_plan = self.setup_session.activate(
+            &self.catalog,
+            &bias.presets,
+            ActivationRequest {
+                song_slug,
+                target,
+                skip_if_same_song: skip_if_same_song && !exited_lick_mode,
+                persist_prefs,
+            },
+            |uuid| bias.resolve_bias_scene(uuid),
+        );
+        if exited_lick_mode
+            && setup_plan.song_loaded.is_none()
+            && self
+                .setup_session
+                .song()
+                .is_some_and(|s| s.slug == song_slug)
+        {
+            setup_plan.reload_song_audio_ui = true;
+            setup_plan.song_loaded = self.setup_session.song().cloned();
+        }
+        let ran = setup_plan.song_loaded.is_some() || setup_plan.refresh_player_widgets;
+        if !ran {
+            return SongSwitchPlan {
+                ran: false,
+                exited_lick_mode,
+                oob_changed,
+                oob_close_queue,
+                setup_plan,
+                dropdown_plan: None,
+                activation: SongActivationOutcome::default(),
+                #[cfg(test)]
+                loaded_song: None,
+            };
+        }
+        let mut activation = match setup_plan.song_loaded.as_ref() {
+            Some(song) => self.activate_loaded_song_with(
+                song,
+                SongActivationOptions {
+                    force_switch: exited_lick_mode,
+                },
+            ),
+            None => match self.setup_session.song().cloned() {
+                Some(song) => {
+                    let preset_changed = setup_plan.preferred_tab_part.is_some()
+                        || setup_plan.clear_tab_part_to_default
+                        || setup_plan.refresh_scene_buttons
+                        || setup_plan.midi_switch.is_some();
+                    self.refresh_loaded_song(&song, preset_changed)
+                }
+                None => SongActivationOutcome {
+                    kind: SongActivationKind::Refresh,
+                    ..SongActivationOutcome::default()
+                },
+            },
+        };
+        let dropdown_plan = activation
+            .dropdown_plan
+            .take()
+            .or_else(|| Some(self.dropdowns.force_close_all()));
+        SongSwitchPlan {
+            ran: true,
+            exited_lick_mode,
+            oob_changed,
+            oob_close_queue,
+            setup_plan,
+            dropdown_plan,
+            activation,
+            #[cfg(test)]
+            loaded_song: self.loaded_song.clone(),
+        }
+    }
+
+    /// Activates an already resolved **Song**: decides real Song switch vs
+    /// same-Song refresh against the previously loaded Song, and on a switch
+    /// switches the playback runtime, loads the Song into the player, and
+    /// records it as loaded.
+    pub fn activate_loaded_song(&mut self, song: &SongInfo) -> SongActivationOutcome {
+        self.activate_loaded_song_with(song, SongActivationOptions::default())
+    }
+
+    /// Activates an already resolved **Song** with explicit switch/refresh options.
+    pub fn activate_loaded_song_with(
+        &mut self,
+        song: &SongInfo,
+        opts: SongActivationOptions,
+    ) -> SongActivationOutcome {
+        if !opts.force_switch && !is_song_switch(self.loaded_song.as_ref(), song) {
+            return self.refresh_loaded_song(song, false);
+        }
+        let snapshot = SongSnapshot {
+            slug: song.slug.clone(),
+            duration_s: song.duration,
+            available_mixes: ALL_TRACK_MODES
+                .iter()
+                .filter(|m| song.tracks.contains_key(**m))
+                .map(|m| (*m).to_string())
+                .collect(),
+            scene_marker_times: self
+                .setup_session
+                .markers()
+                .iter()
+                .map(|m| m.time)
+                .collect(),
+            loops: song
+                .loops
+                .iter()
+                .map(|l| LoopSpec {
+                    id: l.id.clone(),
+                    start_s: l.start_s,
+                    end_s: l.end_s,
+                })
+                .collect(),
+        };
+        let mut playback = self
+            .playback
+            .handle(PlaybackIntent::SwitchSong { song: snapshot });
+        self.playback.engines_mut().player.load_song(
+            &song.slug,
+            song.tracks.clone(),
+            song.duration,
+        );
+        let player = self.playback.engines().player.runtime_snapshot();
+        // Pure state sync; SyncPlayerInit never emits dirty flags or errors.
+        let _ = self.playback.handle(PlaybackIntent::SyncPlayerInit {
+            pos_s: player.pos_s,
+            duration_s: song.duration,
+            playing: player.playing,
+            mix_mode: player.mix_mode,
+            volume: player.volume,
+            muted: player.muted,
+            transpose: player.transpose,
+        });
+        let transpose = self.playback.handle(PlaybackIntent::SetTranspose {
+            semitones: crate::mpv::DEFAULT_TRANSPOSE,
+        });
+        playback.dirty |= transpose.dirty;
+
+        // Teardown of the previous Song's engines. `PlayMetronome::stop` also
+        // cancels any pending or running Count-In.
+        self.playback.engines().recording.close_session();
+        self.playback.engines().metronome.stop();
+        let tuner_restored_bias_mute = self.tuner.stop_and_restore_bias_mute();
+
+        self.setup_session.replace_active_song(song.clone());
+        self.dropdowns.set_tabs_open(false);
+        let _ = self.tabs_session.clear(None, None);
+        let tabs_plan = self.load_song_tabs(false, true);
+        self.mix_inst = pick_default_mix_instrument(&song.default_inst, &song.tracks);
+        let dropdown_plan = self.dropdowns.force_close_all();
+
+        self.loaded_song = Some(LoadedSongState::from_song(song));
+        SongActivationOutcome {
+            kind: SongActivationKind::Switch,
+            playback: Some(playback),
+            tuner_restored_bias_mute,
+            tabs_plan: Some(tabs_plan),
+            dropdown_plan: Some(dropdown_plan),
+            auto_btn_sensitive: !self.setup_session.markers().is_empty(),
+            ..SongActivationOutcome::default()
+        }
+    }
+
+    fn refresh_loaded_song(
+        &mut self,
+        song: &SongInfo,
+        preset_changed: bool,
+    ) -> SongActivationOutcome {
+        let loops_changed = self
+            .setup_session
+            .song()
+            .is_some_and(|s| s.loops.as_slice() != song.loops.as_slice());
+        self.setup_session.replace_active_song(song.clone());
+        let marker_times = self
+            .setup_session
+            .markers()
+            .iter()
+            .map(|m| m.time)
+            .collect();
+        // Pure state sync; UpdateSceneMarkers never emits dirty flags or errors.
+        let _ = self.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+            times: marker_times,
+        });
+
+        let prev_tab_sig = self.tabs_session.view_sig().map(|s| s.to_string());
+        let had_tab_score = self.tabs_session.has_score();
+        let has_coord_loops = song
+            .loops
+            .iter()
+            .any(|l| l.start_coord.is_some() && l.end_coord.is_some());
+        let mut tabs_plan = if has_coord_loops {
+            Some(self.load_song_tabs(false, false))
+        } else {
+            None
+        };
+        let tabs_changed = self.tabs_session.view_sig() != prev_tab_sig.as_deref()
+            || self.tabs_session.has_score() != had_tab_score;
+        let pb = self.playback.state();
+        let should_sync_loops =
+            loops_changed || (tabs_changed && pb.loop_enabled && pb.selected_loop_id.is_some());
+        let playback = if should_sync_loops {
+            let tab_grid = if has_coord_loops {
+                self.tabs_session.cached_beat_grid()
+            } else {
+                None
+            };
+            let loops = song
+                .loops
+                .iter()
+                .map(|l| {
+                    let (start_s, end_s) = crate::metronome::resolve_saved_loop_bounds(l, tab_grid);
+                    LoopSpec {
+                        id: l.id.clone(),
+                        start_s,
+                        end_s,
+                    }
+                })
+                .collect();
+            Some(self.playback.handle(PlaybackIntent::SyncLoops {
+                loops,
+                seek_to_start: false,
+            }))
+        } else {
+            None
+        };
+
+        if preset_changed {
+            let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+            let pref = self
+                .setup_session
+                .active_tab_part_key()
+                .and_then(|k| self.catalog.preferred_tabs_part(&song.slug, k));
+            let dur = if self.playback.state().duration_s > 0.0 {
+                self.playback.state().duration_s
+            } else {
+                song.duration
+            };
+            let part_plan =
+                self.tabs_session
+                    .apply_part_preference(pref, tcfg.default_part, &tcfg, dur);
+            tabs_plan = Some(TabsUpdatePlan::merge_opt(tabs_plan, part_plan));
+        }
+
+        SongActivationOutcome {
+            kind: SongActivationKind::Refresh,
+            playback,
+            tuner_restored_bias_mute: false,
+            tabs_plan,
+            dropdown_plan: None,
+            rebuild_songs_rows: self.dropdowns.is_open(OverlayId::Songs),
+            rebuild_edit_rows: self.dropdowns.is_open(OverlayId::Edit),
+            rebuild_loop_rows: self.dropdowns.is_open(OverlayId::Looper) && loops_changed,
+            refresh_tabs_widgets: self.dropdowns.is_tabs_open() && preset_changed,
+            refresh_player_widgets: !should_sync_loops,
+            auto_btn_sensitive: !self.setup_session.markers().is_empty(),
+            run_auto_switch: preset_changed,
+        }
+    }
+
+    pub fn count_in_source(&self) -> crate::count_in::BeatSource {
+        use crate::count_in::BeatSource;
+        let bpm = self.fallback_bpm();
+        if self.tabs_session.has_real_score() {
+            BeatSource::from_timing(self.tabs_session.timing(), bpm)
+        } else {
+            BeatSource::common_time(bpm)
+        }
+    }
+
+    pub fn plan_practice_count_in(
+        &self,
+        target_s: f64,
+        speed: f64,
+    ) -> Option<crate::count_in::CountInPlan> {
+        if !self.playback.state().loop_count_in {
+            return None;
+        }
+        let silent = self.playback.state().loop_silent_count_in;
+        let onsets = self.playback.engines().metronome.current_beats();
+        Some(
+            self.count_in_source()
+                .plan(target_s, target_s, silent, speed, None)
+                .with_onsets(&onsets),
+        )
+    }
+
+    /// Fallback BPM for synthetic **Tabs** and metronome schedules: the open
+    /// **Recording Session**'s BPM, else 120.
+    pub fn fallback_bpm(&self) -> f64 {
+        let snap = self.playback.engines().recording.snapshot();
+        if snap.slug.is_some() && snap.fallback_bpm > 0.0 {
+            return snap.fallback_bpm;
+        }
+        crate::tab_timing::DEFAULT_TEMPO
+    }
+
+    /// Loads the active **Song**'s **Tabs** (or a synthetic empty score) into
+    /// the Tabs session with the Preset's preferred **Part**; clears Tabs when
+    /// no Song is active. Returns the plan for the UI to render.
+    pub fn load_song_tabs(&mut self, force_reload: bool, sync_loop_player: bool) -> TabsUpdatePlan {
+        let Some(song) = self.setup_session.song().cloned() else {
+            return self.tabs_session.clear(None, None);
+        };
+        let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+        let (tab_path, mtime) = if tcfg.file.is_empty() {
+            (None, None)
+        } else {
+            let p = self.catalog.tab_file_path(&tcfg.file);
+            let m = crate::util::mtime_secs(&p);
+            (Some(p), m)
+        };
+        let preset_part_pref = self
+            .setup_session
+            .active_tab_part_key()
+            .and_then(|k| self.catalog.preferred_tabs_part(&song.slug, k));
+        let pb = self.playback.state();
+        let dur = if pb.duration_s > 0.0 {
+            pb.duration_s
+        } else {
+            song.duration
+        };
+        let _ = self.tabs_session.set_transpose(pb.transpose);
+        if let Some(tp) = tab_path {
+            self.tabs_session.load_for_song(
+                TabsLoadRequest {
+                    song_slug: &song.slug,
+                    tab_path: Some(tp),
+                    mtime_secs: mtime,
+                    tabs_cfg: &tcfg,
+                    preset_part_pref,
+                    force_reload,
+                    duration_s: dur,
+                },
+                sync_loop_player,
+            )
+        } else {
+            let bpm = self.fallback_bpm();
+            self.tabs_session.load_empty_for_song(
+                &song.slug,
+                &song.title,
+                dur,
+                bpm,
+                &song.default_inst,
+                &tcfg,
+                sync_loop_player,
+                force_reload,
+            )
+        }
+    }
+
+    /// Core transition 2: **Playlist** / **Practice Routine** advance (`delta < 0` prev, `delta >= 0` next).
+    pub fn advance_active_session(&mut self, delta: i32) -> SessionAdvancePlan {
+        let lick_fn = |id: &str| resolve_lick_target(&self.lick_catalog, id);
+        let resolver = SongCatalogResolver::new(&self.catalog, &self.bias_library.presets)
+            .with_lick_resolver(&lick_fn);
+        let (routine_effects, playlist_effects) = match self.session_mgr.active_mut() {
+            ActiveSession::Routine(r) => {
+                let re = if delta < 0 {
+                    r.prev(&resolver)
+                } else {
+                    r.next(&resolver)
+                };
+                (re, Vec::new())
+            }
+            ActiveSession::Playlist(p) => {
+                let step = if delta < 0 { -1 } else { 1 };
+                (Vec::new(), p.advance(step, &resolver))
+            }
+            ActiveSession::None => (Vec::new(), Vec::new()),
+        };
+        let has_active = !matches!(self.session_mgr.active(), ActiveSession::None);
+        SessionAdvancePlan {
+            routine_effects,
+            playlist_effects,
+            refresh_dock: has_active,
+            refresh_practice_hub_btn: has_active,
+        }
+    }
+
+    /// Core transition 3: **Instrument Detection** switch (`Bass` <-> `Guitar`).
+    ///
+    /// Aligns `SetupSession`, **Audio Mix** mode, **Tabs** **Part** preference,
+    /// and **Re-Tuning** slot using the injected `BiasLibrarySnapshot` without
+    /// touching GTK widgets or `BiasLibrary::global()`.
+    ///
+    /// Callers that execute the returned UI/audio side effects must hold
+    /// `self.inst_detect.enter_apply_switch()` across both this call and those
+    /// side effects so automatic updates are not treated as manual overrides.
+    pub fn apply_detected_instrument_switch(
+        &mut self,
+        inst: DetectedInstrument,
+    ) -> InstrumentSwitchPlan {
+        let bias = &self.bias_library;
+        let setup_plan = self.setup_session.switch_for_detected_instrument(
+            &self.catalog,
+            &bias.presets,
+            inst.as_str(),
+            |uuid| bias.resolve_bias_scene(uuid),
+        );
+        let exited_lick_mode = self.in_lick_mode || self.setup_session.in_lick_mode();
+        let loaded_differs = self
+            .setup_session
+            .song()
+            .is_some_and(|s| is_song_switch(self.loaded_song.as_ref(), s));
+        let mut activation =
+            if setup_plan.song_loaded.is_some() || exited_lick_mode || loaded_differs {
+                if exited_lick_mode {
+                    self.in_lick_mode = false;
+                }
+                match setup_plan
+                    .song_loaded
+                    .clone()
+                    .or_else(|| self.setup_session.song().cloned())
+                {
+                    Some(song) => self.activate_loaded_song_with(
+                        &song,
+                        SongActivationOptions {
+                            force_switch: exited_lick_mode,
+                        },
+                    ),
+                    None => SongActivationOutcome::default(),
+                }
+            } else {
+                let marker_times = self
+                    .setup_session
+                    .markers()
+                    .iter()
+                    .map(|m| m.time)
+                    .collect();
+                let _ = self.playback.handle(PlaybackIntent::UpdateSceneMarkers {
+                    times: marker_times,
+                });
+                let mut tabs_plan = None;
+                if (setup_plan.preferred_tab_part.is_some() || setup_plan.clear_tab_part_to_default)
+                    && let Some(song) = self.setup_session.song().cloned()
+                {
+                    let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+                    let dur = if self.playback.state().duration_s > 0.0 {
+                        self.playback.state().duration_s
+                    } else {
+                        song.duration
+                    };
+                    let part_plan = self.tabs_session.apply_part_preference(
+                        setup_plan.preferred_tab_part,
+                        song.tabs.default_part,
+                        &tcfg,
+                        dur,
+                    );
+                    tabs_plan = Some(part_plan);
+                }
+                SongActivationOutcome {
+                    kind: SongActivationKind::Refresh,
+                    tabs_plan,
+                    auto_btn_sensitive: !self.setup_session.markers().is_empty(),
+                    ..SongActivationOutcome::default()
+                }
+            };
+        let cur_mix = self.playback.state().mix_mode.clone();
+        let switch_plan = plan_instrument_switch(
+            inst,
+            &cur_mix,
+            |k| {
+                self.setup_session
+                    .song()
+                    .is_some_and(|s| s.tracks.contains_key(k))
+            },
+            self.tuner.tuning_bass_midi(),
+            self.tuner.tuning_guitar_midi(),
+        );
+        let tabs_plan = self.setup_session.song().cloned().map(|song| {
+            let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+            let preset_pref = setup_plan.preferred_tab_part.or_else(|| {
+                self.setup_session
+                    .active_setup()
+                    .tab_part_key()
+                    .and_then(|k| self.catalog.preferred_tabs_part(&song.slug, k))
+            });
+            let dur = if self.playback.state().duration_s > 0.0 {
+                self.playback.state().duration_s
+            } else {
+                song.duration
+            };
+            let inst_plan = self.tabs_session.apply_instrument_part_preference(
+                preset_pref,
+                inst.as_str(),
+                song.tabs.default_part,
+                &tcfg,
+                dur,
+            );
+            TabsUpdatePlan::merge_opt(activation.tabs_plan.take(), inst_plan)
+        });
+        let next_tuning_midi =
+            is_valid_tuning(&switch_plan.next_tuning_midi).then_some(switch_plan.next_tuning_midi);
+        InstrumentSwitchPlan {
+            #[cfg(test)]
+            instrument: Some(inst),
+            exited_lick_mode,
+            setup_plan,
+            activation,
+            next_mix_mode: switch_plan.next_mix_mode.map(str::to_string),
+            next_tuning_midi,
+            next_tuning_fold_octaves: self.tuner.fold_octaves(),
+            tabs_plan,
+            refresh_tabs_widgets: true,
+            refresh_player_widgets: true,
+        }
+    }
+
+    /// Core transition 4: stop an active **Take** preview via `PlaybackRuntime`.
+    pub fn stop_take_preview(&mut self) -> RuntimeOutcome {
+        self.playback.handle(PlaybackIntent::StopRecordingPreview)
+    }
+}
+
+#[cfg(test)]
+#[path = "app_state_tests.rs"]
+mod tests;

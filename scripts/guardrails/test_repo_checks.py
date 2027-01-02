@@ -67,10 +67,10 @@ USAGE
         self.assert_checks_pass(repo_a)
 
         # Mutate an existing file in place to introduce a violation.
-        target_a = repo_a / "src/practice_groove.rs"
+        target_a = repo_a / "crates/maple-core/src/practice_groove.rs"
         original_a = target_a.read_text(encoding="utf-8")
         write_file(target_a, original_a + "\nuse gtk4::Widget;\n")
-        self.assert_checks_fail(repo_a, "src/practice_groove.rs", "gtk4::")
+        self.assert_checks_fail(repo_a, "crates/maple-core/src/practice_groove.rs", "gtk4::")
 
         # Restore the file and confirm a fresh call in the same process sees the fix.
         write_file(target_a, original_a)
