@@ -93,6 +93,12 @@ pub fn run(
         prefs.rec_input_port.clone(),
         move |ev| det_tx.send(ev),
     );
+    let (count_in_ch, count_in_tx) = MainThreadChannel::<metronome::CountInEvent>::new();
+    if !capture_mode {
+        init_metro.set_on_count_in_event(move |ev| {
+            count_in_tx.send(ev);
+        });
+    }
     let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
     let init_bias_route_worker = BiasRouteWorker::with_adapter(
         practice_audio_io.clone(),
@@ -619,7 +625,6 @@ pub fn run(
             if let Some(s) = shell::try_ui_shell() {
                 s.header.sheet_host.dismiss();
             }
-            stop_count_in_ui_timer(&mut a);
             a.core.playback.engines_mut().player.stop_and_close();
             rt_cl.borrow().main_loop.quit();
         }
@@ -849,7 +854,25 @@ pub fn run(
         }
     });
 
+    let app_ci = app.clone();
+    let count_in_drain = count_in_ch.attach(move |ev| match ev {
+        metronome::CountInEvent::BeatTick => {
+            refresh_count_in_badge(&app_ci.borrow());
+        }
+        metronome::CountInEvent::Finished { pos_s, playing } => {
+            {
+                let mut a = app_ci.borrow_mut();
+                if playing {
+                    snap_tab_clock(&mut a, Some(pos_s));
+                }
+                refresh_count_in_badge(&a);
+            }
+            dispatch_playback(&app_ci, PlaybackIntent::CountInFinished { pos_s, playing });
+        }
+    });
+
     ui_runtime.borrow_mut().channel_drains.extend([
+        count_in_drain,
         rec_drain,
         lick_drain,
         stem_drain,

@@ -2100,3 +2100,26 @@ fn headless_poll_sessions_and_routine_item_load_and_repertoire_jump() {
         Some("song-b")
     );
 }
+
+#[test]
+fn headless_refresh_play_metronome_beats_and_start_loop_count_in() {
+    let root = TempDir::new("count-in-app-state");
+    let (_tmp, mut state) = make_headless_state_with_tabs(&root.0, serde_json::json!({}));
+    let _ = activate_song_default(&mut state, "song-a");
+
+    state.refresh_play_metronome_beats();
+    assert!(
+        !state
+            .playback
+            .engines()
+            .metronome
+            .current_beats()
+            .is_empty(),
+        "refresh_play_metronome_beats should populate beat schedule"
+    );
+
+    let (mode, _tabs_plan) = state.start_loop_count_in(5.0);
+    assert_eq!(mode, crate::count_in::CountInMode::PreRoll);
+    assert!(state.playback.engines().metronome.is_count_in_active());
+    state.playback.engines().metronome.stop();
+}

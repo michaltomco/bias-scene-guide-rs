@@ -1693,10 +1693,11 @@ mod tests {
         let settings = Arc::new(crate::audio_settings::AudioMixSettings::default());
         let mut rt = new_app_playback_runtime(
             MpvPlayer::new(),
-            metronome::PlayMetronome::with_audio_io(
-                MpvPlayer::new(),
+            metronome::PlayMetronome::with_adapters(
+                Arc::new(crate::metronome::FakeMetronomeClock::default()),
                 settings.clone(),
                 fake_io.clone(),
+                Arc::new(crate::audio_codec::FakeAudioCodec::new()),
             ),
             &Default::default(),
             RecordingController::with_audio_io(

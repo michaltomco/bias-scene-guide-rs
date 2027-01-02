@@ -495,7 +495,6 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         use crate::bias_audio::InstrumentAudioWorker;
         use crate::lick_library::LickPreviewController;
         use crate::metronome::PlayMetronome;
-        use crate::mpv::MpvPlayer;
         use crate::playback_coordinator::PlaybackEngines;
         use crate::practice_rec::{BackingTracks, PracticeRecEngine};
         use crate::rec_controller::RecordingController;
@@ -542,10 +541,11 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         );
         let engines = PlaybackEngines {
             player: deps.player,
-            metronome: PlayMetronome::with_audio_io(
-                MpvPlayer::new(),
+            metronome: PlayMetronome::with_adapters(
+                Arc::new(crate::metronome::FakeMetronomeClock::default()),
                 audio_settings.clone(),
                 deps.playback_io.clone(),
+                deps.codec.clone(),
             ),
             practice: Some(practice_eng),
             recording: RecordingController::with_dry_hub(
@@ -916,6 +916,85 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                 .plan(target_s, target_s, silent, speed, None)
                 .with_onsets(&onsets),
         )
+    }
+
+    /// Refresh `PlayMetronome`'s beat schedule from the loaded **Tabs** and
+    /// active **Song** without touching GTK.
+    pub fn refresh_play_metronome_beats(&self) {
+        let dur = if self.playback.state().duration_s > 0.0 {
+            self.playback.state().duration_s
+        } else {
+            self.setup_session
+                .song()
+                .map(|s| s.duration)
+                .unwrap_or(180.0)
+        };
+        let fb_bpm = self.fallback_bpm();
+        let timing = self.tabs_session.timing();
+        let has_tabs = self.tabs_session.has_real_score() && !timing.slots().is_empty();
+        let base_beats = if has_tabs {
+            timing.beat_schedule(fb_bpm, dur)
+        } else {
+            crate::tab_timing::fallback_schedule(fb_bpm, dur)
+        };
+        let slug = self
+            .setup_session
+            .song()
+            .map(|s| s.slug.clone())
+            .unwrap_or_default();
+        let tab_sig = self.tabs_session.view_sig().unwrap_or_default();
+        let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
+        let audio_path = self.setup_session.song().and_then(|s| {
+            s.tracks
+                .get("drums")
+                .or_else(|| s.tracks.get("full"))
+                .map(std::path::PathBuf::from)
+        });
+        self.playback
+            .engines()
+            .metronome
+            .update_song_schedule(cache_key, base_beats, has_tabs, audio_path);
+    }
+
+    /// Ensure **Tabs** are loaded, resolve the selected saved **Loop** bounds,
+    /// and start a **Count-In** atomically via `PlaybackRuntime`.
+    pub fn start_loop_count_in(
+        &mut self,
+        loop_start_s: f64,
+    ) -> (crate::count_in::CountInMode, TabsUpdatePlan) {
+        let tabs_plan = self.load_song_tabs(false, true);
+        let dur = if self.playback.state().duration_s > 0.0 {
+            self.playback.state().duration_s
+        } else {
+            self.setup_session.song().map(|s| s.duration).unwrap_or(0.0)
+        };
+        let has_coord = self.setup_session.song().is_some_and(|s| {
+            s.loops
+                .iter()
+                .any(|l| l.start_coord.is_some() && l.end_coord.is_some())
+        });
+        if has_coord {
+            let _ = self.tabs_session.beat_grid(dur);
+        }
+        let tab_grid = self.tabs_session.cached_beat_grid();
+        let sel_id = self.playback.state().selected_loop_id.clone();
+        let (fresh_start_s, fresh_bounds) = sel_id
+            .as_deref()
+            .and_then(|id| {
+                self.setup_session
+                    .song()
+                    .and_then(|s| s.loops.iter().find(|l| l.id == id))
+            })
+            .map(|l| {
+                let bounds = crate::metronome::resolve_saved_loop_bounds(l, tab_grid);
+                (bounds.0, Some(bounds))
+            })
+            .unwrap_or((loop_start_s, None));
+        let source = self.count_in_source();
+        let mode = self
+            .playback
+            .execute_loop_count_in(&source, fresh_start_s, fresh_bounds);
+        (mode, tabs_plan)
     }
 
     /// Fallback BPM for synthetic **Tabs** and metronome schedules: the open

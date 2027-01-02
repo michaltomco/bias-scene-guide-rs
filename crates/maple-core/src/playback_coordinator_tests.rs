@@ -35,7 +35,6 @@ fn sample_song(slug: &str) -> SongSnapshot {
 
 use crate::audio_codec::FakeAudioCodec;
 use crate::audio_io::{FakeAudioIo, WetAudioHub};
-use crate::mpv::MpvPlayer;
 use crate::practice_rec::{BackingTracks, LockedPlaybackSettings, PracticeScope};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -177,10 +176,11 @@ fn loaded_runtime() -> TestHarness {
             log: Rc::clone(&log),
             ..Default::default()
         },
-        metronome: PlayMetronome::with_audio_io(
-            MpvPlayer::new(),
+        metronome: PlayMetronome::with_adapters(
+            Arc::new(crate::metronome::FakeMetronomeClock::default()),
             settings.clone(),
             fake_io.clone(),
+            Arc::new(crate::audio_codec::FakeAudioCodec::new()),
         ),
         practice: Some(practice_eng),
         recording: RecordingController::with_audio_io(

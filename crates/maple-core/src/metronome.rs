@@ -388,6 +388,138 @@ pub fn track_beats_from_onset_envelope(env: &[f32], hop_s: f64) -> Vec<BeatEvent
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MetronomeClockSnapshot {
+    pub playing: bool,
+    pub extrapolated_pos_s: f64,
+    pub speed: f64,
+}
+
+/// Player transport & clock seam for [`PlayMetronome`] (real `MpvPlayer` in
+/// production, [`FakeMetronomeClock`] in headless tests).
+pub trait MetronomePlayerClock: Send + Sync {
+    fn play_from(&self, pos_s: f64);
+    fn pause_at(&self, pos_s: f64);
+    fn resume(&self);
+    fn speed(&self) -> f64;
+    fn clock_snapshot(&self) -> MetronomeClockSnapshot;
+}
+
+impl MetronomePlayerClock for MpvPlayer {
+    fn play_from(&self, pos_s: f64) {
+        MpvPlayer::play_from(self, pos_s);
+    }
+    fn pause_at(&self, pos_s: f64) {
+        MpvPlayer::pause_at(self, pos_s);
+    }
+    fn resume(&self) {
+        MpvPlayer::resume(self);
+    }
+    fn speed(&self) -> f64 {
+        MpvPlayer::speed(self)
+    }
+    fn clock_snapshot(&self) -> MetronomeClockSnapshot {
+        let s = MpvPlayer::snapshot(self);
+        MetronomeClockSnapshot {
+            playing: s.playing,
+            extrapolated_pos_s: s.extrapolated_pos(),
+            speed: s.speed,
+        }
+    }
+}
+
+/// In-memory test adapter for [`MetronomePlayerClock`].
+#[derive(Debug)]
+pub struct FakeMetronomeClock {
+    inner: Mutex<FakeMetronomeClockState>,
+}
+
+#[derive(Debug)]
+struct FakeMetronomeClockState {
+    playing: bool,
+    pos_s: f64,
+    speed: f64,
+    resume_calls: usize,
+    pause_calls: usize,
+    play_from_calls: usize,
+}
+
+impl Default for FakeMetronomeClock {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(FakeMetronomeClockState {
+                playing: false,
+                pos_s: 0.0,
+                speed: 1.0,
+                resume_calls: 0,
+                pause_calls: 0,
+                play_from_calls: 0,
+            }),
+        }
+    }
+}
+
+impl FakeMetronomeClock {
+    pub fn resume_calls(&self) -> usize {
+        self.inner.lock().unwrap().resume_calls
+    }
+
+    pub fn pause_calls(&self) -> usize {
+        self.inner.lock().unwrap().pause_calls
+    }
+
+    pub fn play_from_calls(&self) -> usize {
+        self.inner.lock().unwrap().play_from_calls
+    }
+
+    pub fn set_snapshot(&self, playing: bool, pos_s: f64, speed: f64) {
+        let mut st = self.inner.lock().unwrap();
+        st.playing = playing;
+        st.pos_s = pos_s;
+        st.speed = speed;
+    }
+}
+
+impl MetronomePlayerClock for FakeMetronomeClock {
+    fn play_from(&self, pos_s: f64) {
+        let mut st = self.inner.lock().unwrap();
+        st.playing = true;
+        st.pos_s = pos_s;
+        st.play_from_calls += 1;
+    }
+    fn pause_at(&self, pos_s: f64) {
+        let mut st = self.inner.lock().unwrap();
+        st.playing = false;
+        st.pos_s = pos_s;
+        st.pause_calls += 1;
+    }
+    fn resume(&self) {
+        let mut st = self.inner.lock().unwrap();
+        st.playing = true;
+        st.resume_calls += 1;
+    }
+    fn speed(&self) -> f64 {
+        self.inner.lock().unwrap().speed
+    }
+    fn clock_snapshot(&self) -> MetronomeClockSnapshot {
+        let st = self.inner.lock().unwrap();
+        MetronomeClockSnapshot {
+            playing: st.playing,
+            extrapolated_pos_s: st.pos_s,
+            speed: st.speed,
+        }
+    }
+}
+
+/// Event emitted by [`PlayMetronome`] during an active **Count-In**.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CountInEvent {
+    BeatTick,
+    Finished { pos_s: f64, playing: bool },
+}
+
+type CountInEventCallback = Arc<dyn Fn(CountInEvent) + Send + Sync>;
+
 struct ActiveCountIn {
     gen_id: u64,
     plan: Arc<CountInPlan>,
@@ -407,15 +539,22 @@ struct MetroState {
 
 #[derive(Clone)]
 pub struct PlayMetronome {
-    player: MpvPlayer,
+    player: Arc<dyn MetronomePlayerClock>,
     audio_settings: Arc<AudioMixSettings>,
     audio_io: Arc<dyn AudioPlayback>,
+    codec: Arc<dyn AudioCodec>,
+    on_count_in_event: Arc<Mutex<Option<CountInEventCallback>>>,
     state: Arc<Mutex<MetroState>>,
 }
 
 impl PlayMetronome {
     pub fn new(player: MpvPlayer, audio_settings: Arc<AudioMixSettings>) -> Self {
-        Self::with_audio_io(player, audio_settings, Arc::new(PlatformAudioIo::new()))
+        Self::with_adapters(
+            Arc::new(player),
+            audio_settings,
+            Arc::new(PlatformAudioIo::new()),
+            Arc::new(SystemAudioCodec),
+        )
     }
 
     pub fn with_audio_io(
@@ -423,10 +562,26 @@ impl PlayMetronome {
         audio_settings: Arc<AudioMixSettings>,
         audio_io: Arc<dyn AudioPlayback>,
     ) -> Self {
+        Self::with_adapters(
+            Arc::new(player),
+            audio_settings,
+            audio_io,
+            Arc::new(SystemAudioCodec),
+        )
+    }
+
+    pub fn with_adapters(
+        player: Arc<dyn MetronomePlayerClock>,
+        audio_settings: Arc<AudioMixSettings>,
+        audio_io: Arc<dyn AudioPlayback>,
+        codec: Arc<dyn AudioCodec>,
+    ) -> Self {
         Self {
             player,
             audio_settings,
             audio_io,
+            codec,
+            on_count_in_event: Arc::new(Mutex::new(None)),
             state: Arc::new(Mutex::new(MetroState {
                 enabled: false,
                 beats: Arc::new(Vec::new()),
@@ -438,6 +593,10 @@ impl PlayMetronome {
                 stop_flag: Arc::new(AtomicBool::new(false)),
             })),
         }
+    }
+
+    pub fn set_on_count_in_event(&self, cb: impl Fn(CountInEvent) + Send + Sync + 'static) {
+        *self.on_count_in_event.lock().unwrap() = Some(Arc::new(cb));
     }
 
     pub fn set_enabled(&self, enabled: bool) {
@@ -509,8 +668,8 @@ impl PlayMetronome {
         let elapsed = match plan.mode {
             CountInMode::Silent => silent_elapsed_s,
             CountInMode::PreRoll => {
-                let snap = self.player.snapshot();
-                let audio_now = snap.extrapolated_pos();
+                let snap = self.player.clock_snapshot();
+                let audio_now = snap.extrapolated_pos_s;
                 (audio_now - plan.pre_roll_start_s).max(0.0)
             }
         };
@@ -550,8 +709,10 @@ impl PlayMetronome {
         };
 
         let state_ref = self.state.clone();
+        let codec = self.codec.clone();
         thread::spawn(move || {
-            let Ok((env, hop_s)) = compute_onset_envelope(&audio_path) else {
+            let Ok((env, hop_s)) = compute_onset_envelope_with_codec(&audio_path, codec.as_ref())
+            else {
                 return;
             };
             let refined = if has_tabs {
@@ -616,9 +777,16 @@ impl PlayMetronome {
         let player = self.player.clone();
         let audio_settings = self.audio_settings.clone();
         let audio_io = self.audio_io.clone();
+        let on_event_ref = self.on_count_in_event.clone();
         let state_ref = self.state.clone();
 
         thread::spawn(move || {
+            let emit = |ev: CountInEvent| {
+                let cb = on_event_ref.lock().unwrap().clone();
+                if let Some(f) = cb {
+                    f(ev);
+                }
+            };
             let mut stream =
                 match audio_io.open_playback(METRO_CHUNK_FRAMES, PlaybackProfile::LowLatency) {
                     Ok(s) => s,
@@ -642,6 +810,11 @@ impl PlayMetronome {
                         };
                         if resume_fallback {
                             player.resume();
+                            let snap = player.clock_snapshot();
+                            emit(CountInEvent::Finished {
+                                pos_s: snap.extrapolated_pos_s,
+                                playing: snap.playing,
+                            });
                         }
                         clear_metro_running(&state_ref, &stop_flag);
                         return;
@@ -724,6 +897,11 @@ impl PlayMetronome {
                         }
                         if finished {
                             player.resume();
+                            let snap = player.clock_snapshot();
+                            emit(CountInEvent::Finished {
+                                pos_s: snap.extrapolated_pos_s,
+                                playing: snap.playing,
+                            });
                             click_mixer.clear();
                             stream_pos = None;
                             clock_rate = 1.0;
@@ -731,21 +909,27 @@ impl PlayMetronome {
                             if !keep_running {
                                 break;
                             }
+                        } else {
+                            emit(CountInEvent::BeatTick);
                         }
                         continue;
                     }
 
                     // PreRoll mode: track mpv audio clock across the pre-roll bar into loop_start_s
-                    let snap = player.snapshot();
+                    let snap = player.clock_snapshot();
                     if !snap.playing {
                         let mut st = state_ref.lock().unwrap();
                         if st.count_in.as_ref().map(|c| c.gen_id) == Some(ci_gen) {
                             st.count_in = None;
                             st.count_in_gen = st.count_in_gen.wrapping_add(1);
                         }
+                        emit(CountInEvent::Finished {
+                            pos_s: snap.extrapolated_pos_s,
+                            playing: false,
+                        });
                         break;
                     }
-                    let audio_now = snap.extrapolated_pos();
+                    let audio_now = snap.extrapolated_pos_s;
                     let speed = crate::mpv::clamp_speed(snap.speed);
                     if audio_now >= plan.target_s - 0.005 {
                         let keep_running = {
@@ -756,6 +940,10 @@ impl PlayMetronome {
                             }
                             st.enabled
                         };
+                        emit(CountInEvent::Finished {
+                            pos_s: audio_now,
+                            playing: snap.playing,
+                        });
                         seen_ci_gen = None;
                         if !keep_running {
                             click_mixer.clear();
@@ -763,6 +951,7 @@ impl PlayMetronome {
                         }
                         continue;
                     }
+                    emit(CountInEvent::BeatTick);
 
                     let target_pos = audio_now + LOOKAHEAD_S * speed;
                     let active_beats =
@@ -813,11 +1002,11 @@ impl PlayMetronome {
                 else {
                     break;
                 };
-                let snap = player.snapshot();
+                let snap = player.clock_snapshot();
                 if !snap.playing {
                     break;
                 }
-                let audio_now = snap.extrapolated_pos();
+                let audio_now = snap.extrapolated_pos_s;
                 let speed = crate::mpv::clamp_speed(snap.speed);
                 let offset_s = audio_settings.metronome_offset_s();
                 let target_pos = audio_now + LOOKAHEAD_S * speed;

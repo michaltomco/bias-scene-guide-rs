@@ -170,70 +170,15 @@ pub(super) fn refresh_count_in_badge(a: &App) {
     }
 }
 
-pub(super) fn stop_count_in_ui_timer(_a: &mut App) {
-    if let Some(rt) = shell::try_ui_runtime()
-        && let Some(tid) = rt.borrow_mut().count_in_timer.take()
-    {
-        tid.remove();
-    }
-}
-
 pub(super) fn cancel_loop_count_in(a: &mut App) {
-    stop_count_in_ui_timer(a);
     refresh_count_in_badge(a);
-}
-
-pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
-    if shell::try_ui_runtime().is_some_and(|rt| rt.borrow().count_in_timer.is_some()) {
-        return;
-    }
-    let app_c = app.clone();
-    let tid = glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
-        let snap = {
-            let mut a = app_c.borrow_mut();
-            if a.play_metro().is_count_in_active() {
-                refresh_count_in_badge(&a);
-                return ControlFlow::Continue;
-            }
-            if let Some(rt) = shell::try_ui_runtime() {
-                rt.borrow_mut().count_in_timer = None;
-            }
-            let snap = a.player().snapshot();
-            if snap.playing {
-                snap_tab_clock(&mut a, Some(snap.pos));
-            }
-            snap
-        };
-        dispatch_playback(
-            &app_c,
-            PlaybackIntent::CountInFinished {
-                pos_s: snap.pos,
-                playing: snap.playing,
-            },
-        );
-        ControlFlow::Break
-    });
-    if let Some(rt) = shell::try_ui_runtime() {
-        rt.borrow_mut().count_in_timer = Some(tid);
-    }
 }
 
 pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
     let is_preroll = {
         let mut a = app.borrow_mut();
-        ensure_song_tabs_loaded(&mut a);
-        let tab_grid = current_tab_beat_grid(&a);
-        let (fresh_start_s, fresh_bounds) = if let Some(l) = selected_saved_loop(&a) {
-            let bounds = metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
-            (bounds.0, Some(bounds))
-        } else {
-            (loop_start_s, None)
-        };
-        let source = a.core.count_in_source();
-        let mode = a
-            .core
-            .playback
-            .execute_loop_count_in(&source, fresh_start_s, fresh_bounds);
+        let (mode, tabs_plan) = a.core.start_loop_count_in(loop_start_s);
+        execute_tabs_plan(&mut a, tabs_plan);
         if mode == crate::count_in::CountInMode::Silent {
             a.anim_active = false;
         }
@@ -243,7 +188,6 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
         refresh_player_widgets(&a);
         mode == crate::count_in::CountInMode::PreRoll
     };
-    ensure_count_in_ui_timer(app);
     if is_preroll {
         ensure_tab_anim(app);
     }

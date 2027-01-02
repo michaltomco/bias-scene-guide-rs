@@ -379,39 +379,7 @@ pub(super) fn resolve_fallback_bpm(a: &App) -> f64 {
 }
 
 pub(super) fn refresh_play_metronome_beats(a: &App) {
-    let dur = if a.pb().duration_s > 0.0 {
-        a.pb().duration_s
-    } else {
-        a.core
-            .setup_session
-            .song()
-            .map(|s| s.duration)
-            .unwrap_or(180.0)
-    };
-    let fb_bpm = resolve_fallback_bpm(a);
-    let timing = a.core.tabs_session.timing();
-    let has_tabs = a.core.tabs_session.has_real_score() && !timing.slots().is_empty();
-    let base_beats = if has_tabs {
-        timing.beat_schedule(fb_bpm, dur)
-    } else {
-        crate::tab_timing::fallback_schedule(fb_bpm, dur)
-    };
-    let slug = a
-        .core
-        .setup_session
-        .song()
-        .map(|s| s.slug.clone())
-        .unwrap_or_default();
-    let tab_sig = a.core.tabs_session.view_sig().unwrap_or_default();
-    let cache_key = format!("{}|{}|{}", slug, has_tabs, tab_sig);
-    let audio_path = a.core.setup_session.song().and_then(|s| {
-        s.tracks
-            .get("drums")
-            .or_else(|| s.tracks.get("full"))
-            .map(PathBuf::from)
-    });
-    a.play_metro()
-        .update_song_schedule(cache_key, base_beats, has_tabs, audio_path);
+    a.core.refresh_play_metronome_beats();
 }
 
 pub(super) fn refresh_metro_dropdown_widgets(a: &App) {
@@ -644,8 +612,12 @@ mod tests {
             settings.clone(),
             None,
         );
-        let play_metro =
-            metronome::PlayMetronome::with_audio_io(MpvPlayer::new(), settings.clone(), fake_io);
+        let play_metro = metronome::PlayMetronome::with_adapters(
+            Arc::new(metronome::FakeMetronomeClock::default()),
+            settings.clone(),
+            fake_io,
+            Arc::new(crate::audio_codec::FakeAudioCodec::new()),
+        );
         let mut rt = new_app_playback_runtime(
             MpvPlayer::new(),
             play_metro,

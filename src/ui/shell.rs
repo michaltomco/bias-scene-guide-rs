@@ -423,7 +423,6 @@ pub(super) struct UiRuntime {
     #[cfg(not(windows))]
     pub(super) omarchy_debounce: Option<SourceId>,
     pub(super) dropdown_hover_timers: [Option<SourceId>; OverlayId::COUNT],
-    pub(super) count_in_timer: Option<SourceId>,
     pub(super) playback: super::PlaybackQueue,
     pub(super) tick_id: Option<SourceId>,
     pub(super) recall_toast_timer: Option<SourceId>,
@@ -445,7 +444,6 @@ impl UiRuntime {
             #[cfg(not(windows))]
             omarchy_debounce: None,
             dropdown_hover_timers: std::array::from_fn(|_| None),
-            count_in_timer: None,
             playback: super::PlaybackQueue::default(),
             tick_id: None,
             recall_toast_timer: None,
@@ -507,10 +505,7 @@ impl Drop for TestUiReset {
         if let Some(runtime) = CURRENT_UI_RUNTIME.take() {
             let mut runtime = runtime.borrow_mut();
             // An old transport tick would flush the next test's queue against its own App.
-            for timer in [runtime.tick_id.take(), runtime.count_in_timer.take()]
-                .into_iter()
-                .flatten()
-            {
+            for timer in [runtime.tick_id.take()].into_iter().flatten() {
                 timer.remove();
             }
         }

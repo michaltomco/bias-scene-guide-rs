@@ -1873,7 +1873,6 @@ fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActi
             refresh_bias_btn(&a);
             refresh_bias_route_widgets(&a);
         }
-        stop_count_in_ui_timer(&mut a);
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
         a.hover_x = None;

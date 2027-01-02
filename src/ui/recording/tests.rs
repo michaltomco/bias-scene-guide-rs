@@ -185,7 +185,12 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         inst_detect: detector,
         playback: new_app_playback_runtime(
             MpvPlayer::new(),
-            PlayMetronome::with_audio_io(MpvPlayer::new(), audio_settings.clone(), fake_io.clone()),
+            PlayMetronome::with_adapters(
+                Arc::new(crate::metronome::FakeMetronomeClock::default()),
+                audio_settings.clone(),
+                fake_io.clone(),
+                Arc::new(crate::audio_codec::FakeAudioCodec::new()),
+            ),
             &Default::default(),
             rec_controller,
             crate::lick_library::LickPreviewController::new(

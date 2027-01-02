@@ -791,3 +791,31 @@ fn compute_onset_envelope_consumes_unified_audio_codec_seam() {
     assert_eq!(codec.opened_specs().len(), 1);
     assert_eq!(codec.opened_specs()[0].path, path);
 }
+
+#[test]
+fn play_metronome_with_adapters_emits_finished_event_and_resumes_clock() {
+    let clock = Arc::new(FakeMetronomeClock::default());
+    let fake_io = Arc::new(crate::audio_io::FakeAudioIo::ready_bias());
+    let fake_codec = Arc::new(crate::audio_codec::FakeAudioCodec::new());
+    let settings = Arc::new(AudioMixSettings::default());
+    let metro = PlayMetronome::with_adapters(clock.clone(), settings, fake_io, fake_codec);
+
+    let finished = Arc::new(Mutex::new(None));
+    let finished_cb = finished.clone();
+    metro.set_on_count_in_event(move |ev| {
+        if let CountInEvent::Finished { pos_s, playing } = ev {
+            *finished_cb.lock().unwrap() = Some((pos_s, playing));
+        }
+    });
+
+    let plan = crate::count_in::BeatSource::common_time(120.0).plan(10.0, 10.0, true, 4.0, None);
+    metro.start_loop_count_in(plan);
+
+    assert!(crate::util::wait_until(
+        std::time::Duration::from_secs(2),
+        || finished.lock().unwrap().is_some(),
+    ));
+    assert!(clock.resume_calls() >= 1);
+    assert!(finished.lock().unwrap().unwrap().1);
+    metro.stop();
+}
