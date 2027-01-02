@@ -503,8 +503,9 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
     let parse_note = |n_el: &XmlNode,
                       is_perc: bool,
                       is_fretted: bool,
-                      str_count: usize|
+                      tuning_htl: &[i32]|
      -> (Option<TabNote>, bool, bool) {
+        let str_count = tuning_htl.len();
         let mut str_idx: Option<i32> = None;
         let mut fret: Option<i32> = None;
         let mut midi: Option<i32> = None;
@@ -565,6 +566,12 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
         } else {
             0
         };
+        if is_fretted
+            && midi.is_none()
+            && let (Some(f), Some(&open_midi)) = (fret, tuning_htl.get(display_str))
+        {
+            midi = Some(open_midi + f);
+        }
         let label = if is_perc {
             drum_label(midi)
         } else if !is_fretted {
@@ -703,7 +710,7 @@ fn parse_gpif_xml(xml_bytes: &[u8], source_path: &str) -> Result<TabScore, Strin
                         for nid in n_ids {
                             if let Some(nel) = notes_by_id.get(&nid.to_string()).copied() {
                                 let (pn_opt, is_orig, is_dest) =
-                                    parse_note(nel, is_perc, is_fretted, str_count);
+                                    parse_note(nel, is_perc, is_fretted, &tuning_htl);
                                 if let Some(mut pn) = pn_opt {
                                     if is_fretted
                                         && is_dest
@@ -1389,8 +1396,8 @@ fn parse_gp345(raw: &[u8], source_path: &str) -> Result<TabScore, String> {
                     if b_flags & 0x02 != 0 {
                         if ver >= (5, 0) {
                             r.skip(17);
-                            let _ = r.byte_size_str(21)?;
-                            r.skip(2 + 4 + 7 * 4 + 1 + 5 * 3 + 7 + 1 + 7 + 1);
+                            let _ = r.byte_size_str(20)?;
+                            r.skip(2 + 3 + 4 + 7 * 4 + 1 + 5 * 3 + 7 + 1 + 7 + 1);
                         } else {
                             return Err(
                                 "GP3/4 chord diagrams not supported in legacy parser".to_string()
@@ -1967,5 +1974,175 @@ mod tests {
         let bcfz = encode_bcfz_gp6(&bcfs);
         let extracted_bcfz = extract_gpx_gpif(&bcfz).expect("extract compressed BCFZ");
         assert_eq!(extracted_bcfz.as_slice(), xml);
+    }
+
+    #[test]
+    fn parse_gpif_derives_midi_for_fretted_notes_without_midi_property() {
+        let xml = r#"<?xml version="1.0"?>
+<GPIF>
+  <Score><Title>MIDI Fallback Test</Title></Score>
+  <Tracks>
+    <Track id="0">
+      <Name>Electric Bass</Name>
+      <InstrumentSet><Type>electricBass</Type></InstrumentSet>
+      <MidiConnection><PrimaryChannel>0</PrimaryChannel></MidiConnection>
+      <Staves>
+        <Staff>
+          <Properties>
+            <Property name="Tuning"><Pitches>28 33 38 43</Pitches></Property>
+          </Properties>
+        </Staff>
+      </Staves>
+    </Track>
+  </Tracks>
+  <MasterBars>
+    <MasterBar>
+      <Time>4/4</Time>
+      <Bars>0</Bars>
+    </MasterBar>
+  </MasterBars>
+  <Bars><Bar id="0"><Voices>0</Voices></Bar></Bars>
+  <Voices><Voice id="0"><Beats>0 1</Beats></Voice></Voices>
+  <Beats>
+    <Beat id="0"><Rhythm ref="0"/><Notes>0</Notes></Beat>
+    <Beat id="1"><Rhythm ref="0"/><Notes>1</Notes></Beat>
+  </Beats>
+  <Notes>
+    <Note id="0">
+      <Properties>
+        <Property name="String"><String>0</String></Property>
+        <Property name="Fret"><Fret>3</Fret></Property>
+      </Properties>
+    </Note>
+    <Note id="1">
+      <Properties>
+        <Property name="String"><String>3</String></Property>
+        <Property name="Fret"><Fret>5</Fret></Property>
+      </Properties>
+    </Note>
+  </Notes>
+  <Rhythms>
+    <Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm>
+  </Rhythms>
+</GPIF>"#;
+
+        let score = parse_gpif_xml(xml.as_bytes(), "test.gpx").expect("parse gpif");
+        let beats = &score.parts[0].measures[0].beats;
+        assert_eq!(beats.len(), 2);
+        // String 0 in GPIF is lowest string (E1=28), fret 3 -> 31 (G1), display_str 3
+        let n0 = &beats[0].notes[0];
+        assert_eq!(n0.string, 3);
+        assert_eq!(n0.fret, Some(3));
+        assert_eq!(n0.midi, Some(31));
+        // String 3 in GPIF is highest string (G2=43), fret 5 -> 48 (C3), display_str 0
+        let n1 = &beats[1].notes[0];
+        assert_eq!(n1.string, 0);
+        assert_eq!(n1.fret, Some(5));
+        assert_eq!(n1.midi, Some(48));
+    }
+
+    #[test]
+    fn parse_gp510_chord_diagram_skips_107_bytes_and_reads_next_beat() {
+        fn push_bss(out: &mut Vec<u8>, s: &str, fixed: usize) {
+            out.push(s.len().min(fixed) as u8);
+            let mut buf = vec![0u8; fixed];
+            let n = s.len().min(fixed);
+            buf[..n].copy_from_slice(&s.as_bytes()[..n]);
+            out.extend_from_slice(&buf);
+        }
+        fn push_ibs(out: &mut Vec<u8>, s: &str) {
+            out.extend_from_slice(&((s.len() + 1) as i32).to_le_bytes());
+            out.push(s.len() as u8);
+            out.extend_from_slice(s.as_bytes());
+        }
+
+        let mut buf = Vec::new();
+        // Version header (GP5.10)
+        push_bss(&mut buf, "FICHIER GUITAR PRO v5.10", 30);
+        // 9 score metadata strings
+        for _ in 0..9 {
+            push_ibs(&mut buf, "");
+        }
+        // notice count = 0
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        // lyrics track + 5 lyric lines
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        for _ in 0..5 {
+            buf.extend_from_slice(&1i32.to_le_bytes());
+            buf.extend_from_slice(&0i32.to_le_bytes());
+        }
+        // 5.10 master EQ/info bytes
+        buf.resize(buf.len() + 19, 0);
+        // page setup: 7 i32 + 1 i16 + 10 ibs
+        buf.resize(buf.len() + 7 * 4 + 2, 0);
+        for _ in 0..10 {
+            push_ibs(&mut buf, "");
+        }
+        // tempo name + tempo + 5.10 hideTempo + key + octave
+        push_ibs(&mut buf, "Moderate");
+        buf.extend_from_slice(&120i32.to_le_bytes());
+        buf.push(0);
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        buf.push(0);
+        // 64 MIDI channels (i32 + 8 bytes each)
+        buf.resize(buf.len() + 64 * 12, 0);
+        // directions (19 * 2) + master reverb (4)
+        buf.resize(buf.len() + 19 * 2 + 4, 0);
+        // measure_count = 1, track_count = 1
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        // Measure header 0: flags=0 (default 4/4), no alt ending byte, trailing byte
+        buf.push(0);
+        buf.push(0);
+        buf.push(0);
+        // Track 0 (5.10 leading byte before track 0)
+        buf.push(0);
+        buf.push(0); // flags
+        push_bss(&mut buf, "Bass", 40);
+        buf.extend_from_slice(&4i32.to_le_bytes()); // 4 strings
+        for p in [43i32, 38, 33, 26, 0, 0, 0] {
+            buf.extend_from_slice(&p.to_le_bytes());
+        }
+        for _ in 0..5 {
+            buf.extend_from_slice(&1i32.to_le_bytes()); // port, channel, fx, frets, capo
+        }
+        buf.resize(buf.len() + 4 + 45 + 4, 0); // color + 5.10 track tail
+        push_ibs(&mut buf, "");
+        push_ibs(&mut buf, "");
+        buf.push(0); // 5.10 post-tracks byte
+
+        // Measure 0, Track 0, Voice 0: 2 beats
+        buf.extend_from_slice(&2i32.to_le_bytes());
+        // Beat 0: has chord diagram (0x02), quarter note (dur_exp = 0), chord = 107 bytes
+        buf.push(0x02);
+        buf.push(0); // dur_exp = 0 (quarter)
+        let chord_start = buf.len();
+        buf.resize(buf.len() + 17, 0);
+        push_bss(&mut buf, "Dm", 20);
+        buf.resize(buf.len() + 2 + 3 + 4 + 7 * 4 + 1 + 5 * 3 + 7 + 1 + 7 + 1, 0);
+        assert_eq!(buf.len() - chord_start, 107);
+        buf.push(0); // str_mask (rest)
+        buf.extend_from_slice(&0i16.to_le_bytes()); // flags2
+        // Beat 1: normal note on highest string (bit 6 = 0x40), fret 5
+        buf.push(0x00);
+        buf.push(0); // dur_exp = 0
+        buf.push(0x40); // str_mask: string bit 0
+        buf.push(0x20); // n_flags: has note type + fret
+        buf.push(1); // n_type = normal
+        buf.push(5); // fret = 5
+        buf.push(0); // GP5 trailing note byte
+        buf.extend_from_slice(&0i16.to_le_bytes()); // flags2
+        // Voice 1: 0 beats
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        // Measure trailing byte
+        buf.push(0);
+
+        let score = parse_gp345(&buf, "test.gp5").expect("parse gp5.10 with chord diagram");
+        let beats = &score.parts[0].measures[0].beats;
+        assert_eq!(beats.len(), 2);
+        assert!(beats[0].rest);
+        assert_eq!(beats[1].notes.len(), 1);
+        assert_eq!(beats[1].notes[0].fret, Some(5));
+        assert_eq!(beats[1].notes[0].midi, Some(48));
     }
 }
