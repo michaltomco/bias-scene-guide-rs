@@ -3267,6 +3267,7 @@ pub(super) mod tests {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+            let _reset = shell::TestUiReset;
             let app = build_test_rec_app(&tmp);
             f(app, &tmp);
             let _ = std::fs::remove_dir_all(&tmp);
@@ -3422,18 +3423,8 @@ pub(super) mod tests {
 
     #[test]
     fn recording_plain_di_toggle_and_open_close_dispatch_expected_midi() {
-        crate::tab_view::tests::with_gtk_thread(|| {
-            let tmp = std::env::temp_dir().join(format!(
-                "maple-plain-di-boundary-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&tmp).expect("mkdir tmp");
-            let app = build_test_rec_app(&tmp);
-            let _ = seed_test_rec_song(&app, &tmp);
+        with_test_rec_app(|app, tmp| {
+            let _ = seed_test_rec_song(&app, tmp);
 
             let song_preset = crate::bias_library::PresetInfo {
                 name: "Song Bass".into(),
@@ -3580,8 +3571,6 @@ pub(super) mod tests {
                 .text()
                 .to_string();
             assert_eq!(status_txt, PLAIN_DRY_MISSING_STATUS);
-
-            let _ = std::fs::remove_dir_all(&tmp);
         });
     }
 }

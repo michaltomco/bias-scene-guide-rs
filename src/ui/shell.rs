@@ -496,3 +496,24 @@ pub(super) fn install_ui_runtime(runtime: Rc<RefCell<UiRuntime>>) {
 pub(super) fn try_ui_runtime() -> Option<Rc<RefCell<UiRuntime>>> {
     CURRENT_UI_RUNTIME.with(|cell| cell.borrow().clone())
 }
+
+// GTK tests share a thread, even after an assertion unwinds.
+#[cfg(test)]
+pub(super) struct TestUiReset;
+
+#[cfg(test)]
+impl Drop for TestUiReset {
+    fn drop(&mut self) {
+        if let Some(runtime) = CURRENT_UI_RUNTIME.take() {
+            let mut runtime = runtime.borrow_mut();
+            // An old transport tick would flush the next test's queue against its own App.
+            for timer in [runtime.tick_id.take(), runtime.count_in_timer.take()]
+                .into_iter()
+                .flatten()
+            {
+                timer.remove();
+            }
+        }
+        CURRENT_UI_SHELL.take();
+    }
+}

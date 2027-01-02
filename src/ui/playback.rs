@@ -1,6 +1,9 @@
 //! Dispatch through `dispatch_playback(app, intent)` or, inside an existing
 //! mutable App borrow, `a.dispatch_playback(intent)`. Use the corresponding
 //! `apply_playback_outcome` for outcomes embedded in a larger transition.
+//! Both forms refresh borrowed widgets immediately. Follow-ups run after
+//! the outermost unborrowed call or at GTK idle for a held borrow. Callers
+//! may inspect the result for feedback, but must never reapply it.
 use super::*;
 use std::rc::Weak;
 
@@ -29,7 +32,9 @@ impl App {
     }
 
     pub(super) fn apply_playback_outcome(&mut self, outcome: &RuntimeOutcome) {
-        let runtime = queue_outcome(self, outcome);
+        let Some(runtime) = queue_outcome(self, outcome) else {
+            return;
+        };
         let queue = &mut runtime.borrow_mut().playback;
         if queue.idle_scheduled || queue.flushing {
             return;
@@ -61,19 +66,25 @@ pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) 
 
 pub(super) fn apply_playback_outcome(app: &Rc<RefCell<App>>, outcome: &RuntimeOutcome) {
     let runtime = queue_outcome(&mut app.borrow_mut(), outcome);
+    let Some(runtime) = runtime else { return };
     flush(&runtime, app);
 }
 
-fn queue_outcome(a: &mut App, outcome: &RuntimeOutcome) -> Rc<RefCell<shell::UiRuntime>> {
+fn queue_outcome(a: &mut App, outcome: &RuntimeOutcome) -> Option<Rc<RefCell<shell::UiRuntime>>> {
     let deferred = apply_dirty_ui_borrowed(a, outcome);
     let runtime = shell::try_ui_runtime().expect("playback requires the UI runtime");
-    runtime
-        .borrow_mut()
-        .playback
-        .pending
-        .get_or_insert_default()
-        .merge(deferred);
-    runtime
+    {
+        let queue = &mut runtime.borrow_mut().playback;
+        // A cancellation can supersede a start already taken by the current flush.
+        if queue.pending.is_none()
+            && !deferred.has_follow_up()
+            && !(deferred.cancel_count_in && queue.flushing)
+        {
+            return None;
+        }
+        queue.pending.get_or_insert_default().merge(deferred);
+    }
+    Some(runtime)
 }
 
 fn flush(runtime: &RefCell<shell::UiRuntime>, app: &Rc<RefCell<App>>) {
@@ -100,16 +111,27 @@ fn flush(runtime: &RefCell<shell::UiRuntime>, app: &Rc<RefCell<App>>) {
 }
 
 #[derive(Default)]
-pub(super) struct DeferredUiActions {
-    pub(super) dirty: DirtyUi,
+struct DeferredUiActions {
+    dirty: DirtyUi,
     cancel_count_in: bool,
     start_count_in_at: Option<f64>,
-    pub(super) rec_mix_decode: Option<String>,
-    pub(super) rebuild_practice_pills: bool,
-    pub(super) skip_tab_anim: bool,
+    rec_mix_decode: Option<String>,
+    rebuild_practice_pills: bool,
 }
 
 impl DeferredUiActions {
+    fn has_follow_up(&self) -> bool {
+        let synchronous = DirtyUi::TRANSPORT
+            | DirtyUi::LOOP
+            | DirtyUi::PRACTICE
+            | DirtyUi::WAVEFORM
+            | DirtyUi::TAB_TRANSPOSE;
+        !synchronous.contains(self.dirty)
+            || self.rebuild_practice_pills
+            || self.start_count_in_at.is_some()
+            || self.rec_mix_decode.is_some()
+    }
+
     fn merge(&mut self, next: Self) {
         self.dirty |= next.dirty;
         self.rebuild_practice_pills |= next.rebuild_practice_pills;
@@ -123,7 +145,7 @@ impl DeferredUiActions {
     }
 }
 
-pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> DeferredUiActions {
+fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> DeferredUiActions {
     let dirty = outcome.dirty;
     let mut deferred = DeferredUiActions {
         dirty,
@@ -191,11 +213,6 @@ pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> 
     deferred
 }
 
-pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: DeferredUiActions) {
-    refresh_rows_and_drawer(app, &deferred);
-    run_playback_effects(app, deferred);
-}
-
 fn refresh_rows_and_drawer(app: &Rc<RefCell<App>>, deferred: &DeferredUiActions) {
     let dirty = deferred.dirty;
     if deferred.rebuild_practice_pills {
@@ -242,15 +259,10 @@ fn run_playback_effects(app: &Rc<RefCell<App>>, deferred: DeferredUiActions) {
         } else if dirty.contains(DirtyUi::AUTO_SCENE) {
             maybe_auto_switch(app, false);
         }
-        if dirty.contains(DirtyUi::TAB_ANIM) && !deferred.skip_tab_anim && app.borrow().pb().playing
-        {
+        if dirty.contains(DirtyUi::TAB_ANIM) {
             ensure_tab_anim(app);
         }
     }
-}
-
-pub(super) fn dispatch_playback_borrowed(a: &mut App, intent: PlaybackIntent) -> RuntimeOutcome {
-    a.core.playback.handle(intent)
 }
 
 #[cfg(test)]
@@ -350,6 +362,24 @@ mod tests {
                 seek: true,
             },
         );
+    }
+
+    #[test]
+    fn synchronous_outcome_flushes_earlier_drawer_close_before_idle() {
+        with_test_rec_app(|app, _| {
+            let views = shell::try_ui_shell().unwrap();
+            let drawer = &views.recording.drawer;
+            drawer.set_visible(true);
+            app.borrow_mut().apply_playback_outcome(&RuntimeOutcome {
+                dirty: DirtyUi::REC_DRAWER_CLOSE,
+                ..Default::default()
+            });
+            assert!(drawer.get_visible());
+
+            apply_playback_outcome(&app, &RuntimeOutcome::default());
+            assert!(!drawer.get_visible());
+            pump_gtk();
+        });
     }
 
     #[test]
