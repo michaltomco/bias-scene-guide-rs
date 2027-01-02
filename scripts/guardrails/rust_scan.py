@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import pathlib
 import re
+import tomllib
 
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 FN_DEF_PREFIX_RE = re.compile(r"\bfn\s+$")
@@ -29,6 +30,10 @@ _IMPL_HEADER_TOKEN_RE = re.compile(rf"""[();{{"']|{RUST_LITERAL_TOKEN}""")
 _EXTRACT_LIT_TOKEN_RE = re.compile(rf"""["']|{RUST_LITERAL_TOKEN}""")
 _ATTR_OR_MACRO_TOKEN_RE = re.compile(rf"""#!\[|#\[|!|["']|{RUST_LITERAL_TOKEN}""")
 _PARSE_ARGS_TOKEN_RE = re.compile(rf"""[()\[\]{{}},"']|{RUST_LITERAL_TOKEN}""")
+_PATH_ATTR_RE = re.compile(r"""#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]""")
+_EXT_MOD_DECL_RE = re.compile(
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;"
+)
 _DELIM_RE_CACHE: dict[tuple[str, str], re.Pattern[str]] = {}
 
 
@@ -597,11 +602,121 @@ def build_line_offsets(text: str) -> list[int]:
     return offsets
 
 
+def discover_workspace_member_dirs(repo_root: pathlib.Path) -> list[pathlib.Path]:
+    """Return sorted resolved Cargo workspace member directories (excluding `repo_root`)."""
+    cargo_toml = repo_root / "Cargo.toml"
+    if not cargo_toml.is_file():
+        return []
+    try:
+        data = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return []
+    members = workspace.get("members")
+    if not isinstance(members, list):
+        return []
+
+    root_resolved = repo_root.resolve()
+    found: set[pathlib.Path] = set()
+    for entry in members:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        pattern = entry.strip()
+        if any(ch in pattern for ch in "*?["):
+            candidates = repo_root.glob(pattern)
+        else:
+            candidates = (repo_root / pattern,)
+        for cand in candidates:
+            if not cand.is_dir():
+                continue
+            resolved = cand.resolve()
+            if resolved == root_resolved:
+                continue
+            if (resolved / "Cargo.toml").is_file() or (resolved / "src").is_dir():
+                found.add(resolved)
+    return sorted(found)
+
+
+def _preceding_outer_attrs_text(source: str, pos: int) -> tuple[int, str]:
+    """Return `(start_offset, attrs_text)` for contiguous outer `#[...]` attrs before `pos`."""
+    idx = pos
+    spans: list[tuple[int, int]] = []
+    while idx > 0:
+        while idx > 0 and source[idx - 1].isspace():
+            idx -= 1
+        if idx == 0 or source[idx - 1] != "]":
+            break
+        depth = 0
+        j = idx - 1
+        while j >= 0:
+            if source[j] == "]":
+                depth += 1
+            elif source[j] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            j -= 1
+        if j <= 0 or source[j - 1] != "#":
+            break
+        spans.append((j - 1, idx))
+        idx = j - 1
+    if not spans:
+        return pos, ""
+    spans.reverse()
+    return spans[0][0], "\n".join(source[s:e] for s, e in spans)
+
+
+def _has_unix_cfg_attr(attrs: str) -> bool:
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(", attrs):
+        end = find_matching_delimiter(attrs, m.end() - 1, "(", ")")
+        inner = attrs[m.end() : end - 1]
+        if re.search(r"\bunix\b", inner) and not re.search(r"\bnot\s*\(\s*unix\s*\)", inner):
+            return True
+    return False
+
+
+def _iter_external_mod_decls(masked: str, stripped: str):
+    """Yield `(mod_name, path_attr_or_none, raw_outer_attrs)` for `mod name;` declarations."""
+    for match in _EXT_MOD_DECL_RE.finditer(masked):
+        attr_start, _ = _preceding_outer_attrs_text(masked, match.start())
+        attrs = stripped[attr_start : match.start()]
+        path_m = _PATH_ATTR_RE.search(attrs)
+        path_attr = path_m.group(1) if path_m else None
+        yield match.group(1), path_attr, attrs
+
+
+def _resolve_mod_file(
+    parent_path: pathlib.Path, mod_name: str, path_attr: str | None
+) -> pathlib.Path | None:
+    parent_dir = parent_path.parent
+    parent_stem = parent_path.stem
+    if path_attr is not None:
+        rel_p = pathlib.Path(path_attr)
+        candidates = [parent_dir / rel_p]
+        if parent_stem not in ("mod", "lib", "main"):
+            candidates.append(parent_dir / parent_stem / rel_p)
+    else:
+        candidates = [
+            parent_dir / f"{mod_name}.rs",
+            parent_dir / mod_name / "mod.rs",
+            parent_dir / parent_stem / f"{mod_name}.rs",
+            parent_dir / parent_stem / mod_name / "mod.rs",
+        ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
 class ScanContext:
     """Per-invocation cache of file discovery, text views, spans, and line offsets."""
 
     def __init__(self, repo_root: pathlib.Path) -> None:
         self.repo_root = repo_root
+        self._member_dirs: list[pathlib.Path] | None = None
+        self._sibling_test_files: dict[pathlib.Path, bool] | None = None
         self._rs_files: dict[str, list[pathlib.Path]] = {}
         self._raw: dict[pathlib.Path, str] = {}
         self._raw_lines: dict[pathlib.Path, list[str]] = {}
@@ -613,12 +728,39 @@ class ScanContext:
         self._cfg_spans: dict[tuple[int, str, bool], tuple[str, list[tuple[int, int]]]] = {}
         self._impl_trait_spans: dict[int, tuple[str, list[tuple[int, int]]]] = {}
 
+    def workspace_member_dirs(self) -> list[pathlib.Path]:
+        if self._member_dirs is None:
+            self._member_dirs = discover_workspace_member_dirs(self.repo_root)
+        return self._member_dirs
+
+    def workspace_src_dirs(self) -> list[pathlib.Path]:
+        src_dirs: list[pathlib.Path] = []
+        root_src = self.repo_root / "src"
+        if root_src.is_dir():
+            src_dirs.append(root_src)
+        for member in self.workspace_member_dirs():
+            member_src = member / "src"
+            if member_src.is_dir():
+                src_dirs.append(member_src)
+        return src_dirs
+
     def iter_rs_files(self, rel_dir: str = "src") -> list[pathlib.Path]:
         cached = self._rs_files.get(rel_dir)
         if cached is not None:
             return cached
-        target_dir = self.repo_root / rel_dir
-        files = sorted(target_dir.rglob("*.rs")) if target_dir.is_dir() else []
+        if rel_dir == "src":
+            seen: set[pathlib.Path] = set()
+            files: list[pathlib.Path] = []
+            for src_dir in self.workspace_src_dirs():
+                for path in sorted(src_dir.rglob("*.rs")):
+                    resolved = path.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        files.append(path)
+            files.sort(key=lambda p: p.relative_to(self.repo_root).as_posix())
+        else:
+            target_dir = self.repo_root / rel_dir
+            files = sorted(target_dir.rglob("*.rs")) if target_dir.is_dir() else []
         self._rs_files[rel_dir] = files
         return files
 
@@ -654,11 +796,69 @@ class ScanContext:
         self._masked[path] = text
         return text
 
+    def _ensure_sibling_test_files(self) -> dict[pathlib.Path, bool]:
+        if self._sibling_test_files is not None:
+            return self._sibling_test_files
+        result: dict[pathlib.Path, bool] = {}
+        queue: list[pathlib.Path] = []
+        for path in self.iter_rs_files("src"):
+            masked = self.masked(path)
+            stripped = self.stripped(path)
+            for mod_name, path_attr, attrs in _iter_external_mod_decls(masked, stripped):
+                if not CFG_TEST_RE.search(attrs):
+                    continue
+                target = _resolve_mod_file(path, mod_name, path_attr)
+                if target is None:
+                    continue
+                unix_gated = _has_unix_cfg_attr(attrs)
+                prev = result.get(target)
+                if prev is None:
+                    result[target] = unix_gated
+                    queue.append(target)
+                elif prev and not unix_gated:
+                    result[target] = False
+                    queue.append(target)
+
+        idx = 0
+        while idx < len(queue):
+            test_path = queue[idx]
+            idx += 1
+            parent_unix = result[test_path]
+            try:
+                masked = self.masked(test_path)
+                stripped = self.stripped(test_path)
+            except OSError:
+                continue
+            for mod_name, path_attr, attrs in _iter_external_mod_decls(masked, stripped):
+                target = _resolve_mod_file(test_path, mod_name, path_attr)
+                if target is None:
+                    continue
+                sub_unix = parent_unix or _has_unix_cfg_attr(attrs)
+                prev = result.get(target)
+                if prev is None:
+                    result[target] = sub_unix
+                    queue.append(target)
+                elif prev and not sub_unix:
+                    result[target] = False
+                    queue.append(target)
+
+        self._sibling_test_files = result
+        return result
+
+    def is_sibling_test_file(self, path: pathlib.Path) -> bool:
+        return path.resolve() in self._ensure_sibling_test_files()
+
+    def is_unix_gated_test_file(self, path: pathlib.Path) -> bool:
+        return self._ensure_sibling_test_files().get(path.resolve(), False)
+
     def stripped_prod(self, path: pathlib.Path) -> str:
         cached = self._stripped_prod.get(path)
         if cached is not None:
             return cached
-        text = strip_cfg_test_items(self.stripped(path))
+        if self.is_sibling_test_file(path):
+            text = _mask_keep_newlines(self.stripped(path))
+        else:
+            text = strip_cfg_test_items(self.stripped(path))
         self._stripped_prod[path] = text
         return text
 
@@ -666,7 +866,10 @@ class ScanContext:
         cached = self._masked_prod.get(path)
         if cached is not None:
             return cached
-        text = strip_cfg_test_items(self.masked(path))
+        if self.is_sibling_test_file(path):
+            text = _mask_keep_newlines(self.masked(path))
+        else:
+            text = strip_cfg_test_items(self.masked(path))
         self._masked_prod[path] = text
         return text
 
