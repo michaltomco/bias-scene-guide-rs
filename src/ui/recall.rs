@@ -1514,12 +1514,11 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
         exit_lick_mode_to_return_song(app);
     }
 
-    let (res, stopped_preview) = {
+    if app.borrow().lick_preview().active_lick_id() == Some(id.as_str()) {
+        dispatch_playback(app, PlaybackIntent::StopLickPreview);
+    }
+    let res = {
         let mut a = app.borrow_mut();
-        let stopped_preview = a.lick_preview().active_lick_id() == Some(id.as_str());
-        if stopped_preview {
-            a.dispatch_playback(PlaybackIntent::StopLickPreview);
-        }
         let dir = a.licks.licks_dir.clone();
         let json = a.licks.licks_json_path.clone();
         let r = undo_saved_lick(&dir, &json, &mut a.core.lick_catalog, &id);
@@ -1530,13 +1529,11 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
             }
             a.licks.set_error(None);
         }
-        (r, stopped_preview)
+        r
     };
     match res {
         Ok(removed) => {
-            if !stopped_preview {
-                rebuild_lick_rows(app);
-            }
+            rebuild_lick_rows(app);
             set_recall_toast(app, format!("Undid \"{}\"", removed.title), false);
         }
         Err(err) => {

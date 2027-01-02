@@ -468,6 +468,37 @@ mod tests {
     }
 
     #[test]
+    fn nudging_loop_start_runs_tab_anim_follow_up_after_cancelling_silent_count_in() {
+        with_test_rec_app(|app, _| {
+            prepare_loop(&app);
+            dispatch_playback(
+                &app,
+                PlaybackIntent::TogglePlay {
+                    practice_popover_open: false,
+                },
+            );
+            pump_gtk();
+            assert!(app.borrow().play_metro().is_count_in_active());
+            app.borrow_mut().anim_active = true;
+
+            dispatch_playback(
+                &app,
+                PlaybackIntent::NudgeSelectedLoop {
+                    is_start: true,
+                    new_start_s: 9.0,
+                    new_end_s: 20.0,
+                },
+            );
+            pump_gtk();
+
+            assert!(!app.borrow().play_metro().is_count_in_active());
+            assert!(!app.borrow().pb().playing);
+            assert!(!app.borrow().anim_active);
+            assert_eq!(app.borrow().pb().position_s, 9.0);
+        });
+    }
+
+    #[test]
     fn playback_dispatch_merges_refreshes_and_uses_latest_count_in_and_mix() {
         with_test_rec_app(|app, _| {
             let views = shell::try_ui_shell().unwrap();

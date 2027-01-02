@@ -2746,6 +2746,16 @@ mod tests {
     }
 
     #[test]
+    fn runtime_update_scene_markers_emits_no_outcome_follow_ups() {
+        let mut h = loaded_runtime();
+        let o = h.rt.handle(PlaybackIntent::UpdateSceneMarkers {
+            times: vec![5.0, 12.0],
+        });
+        assert_eq!(o, RuntimeOutcome::default());
+        assert_eq!(h.rt.state().scene_marker_times, vec![5.0, 12.0]);
+    }
+
+    #[test]
     fn runtime_speed_ramp_advances_with_overshoot_and_step_count_in_outcome() {
         let mut h = loaded_runtime();
         let _ = h.rt.handle(PlaybackIntent::SelectLoop {

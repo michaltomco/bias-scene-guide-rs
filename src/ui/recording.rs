@@ -1769,7 +1769,6 @@ fn set_rec_open_with(
         if let Some(views) = shell::try_ui_shell() {
             views.transport.timeline.queue_draw();
         }
-        refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
         if !app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, true);
