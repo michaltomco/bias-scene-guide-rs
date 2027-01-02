@@ -1131,22 +1131,11 @@ fn prepare_catalog_reload(
     if let Some(tabs_plan) = plan.tabs_plan.clone() {
         execute_tabs_plan(a, tabs_plan);
     }
-    let save_prefs = plan
-        .setup_plan
-        .as_ref()
-        .is_some_and(|sp| sp.prefs_patch.is_some());
-    let rebuild_semaphore = plan
-        .setup_plan
-        .as_ref()
-        .is_some_and(|sp| sp.rebuild_scene_semaphore);
-    let refresh_scenes = plan
-        .setup_plan
-        .as_ref()
-        .is_some_and(|sp| sp.refresh_scene_buttons);
-    let refresh_edit_bar = plan
-        .setup_plan
-        .as_ref()
-        .is_some_and(|sp| sp.refresh_edit_set_bar);
+    let sp = plan.setup_plan.as_ref();
+    let save_prefs = sp.is_some_and(|sp| sp.prefs_patch.is_some());
+    let rebuild_semaphore = sp.is_some_and(|sp| sp.rebuild_scene_semaphore);
+    let refresh_scenes = sp.is_some_and(|sp| sp.refresh_scene_buttons);
+    let refresh_edit_bar = sp.is_some_and(|sp| sp.refresh_edit_set_bar);
     let songs_open = a.core.dropdowns.is_open(OverlayId::Songs);
     let edit_open = a.core.dropdowns.is_open(OverlayId::Edit);
     let looper_open = a.core.dropdowns.is_open(OverlayId::Looper);

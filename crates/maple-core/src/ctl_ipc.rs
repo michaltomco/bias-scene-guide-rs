@@ -168,6 +168,7 @@ pub fn format_reload_usage() -> String {
 /// Parse arguments passed after `maple reload` (or `maple --reload`).
 pub fn parse_reload_args(args: &[String]) -> Result<ReloadCliAction, String> {
     let mut slug: Option<String> = None;
+    let mut slug_seen = false;
     let mut if_running = false;
 
     for raw in args {
@@ -179,9 +180,10 @@ pub fn parse_reload_args(args: &[String]) -> Result<ReloadCliAction, String> {
                 return Err(format!("unknown flag `{arg}`"));
             }
             _ => {
-                if slug.is_some() {
+                if slug_seen {
                     return Err(format!("unexpected extra argument `{arg}`"));
                 }
+                slug_seen = true;
                 slug = normalize_optional_slug(Some(arg));
             }
         }
@@ -211,7 +213,7 @@ pub fn run_reload_cli_with(
             Ok(()) => 0,
             Err(_) if if_running => 0,
             Err(e) => {
-                let _ = writeln!(stderr, "error: no running maple instance reachable ({e})");
+                let _ = writeln!(stderr, "error: no running Maple instance reachable ({e})");
                 1
             }
         },
@@ -355,6 +357,9 @@ mod tests {
         assert!(parse_reload_args(&strs(&["--unknown"])).is_err());
         assert!(parse_reload_args(&strs(&["kin", "extra"])).is_err());
         assert!(parse_reload_args(&strs(&["--if-running", "a", "b"])).is_err());
+        assert!(parse_reload_args(&strs(&["", "extra"])).is_err());
+        assert!(parse_reload_args(&strs(&["", ""])).is_err());
+        assert!(parse_reload_args(&strs(&["   ", "extra"])).is_err());
     }
 
     #[test]
@@ -389,7 +394,7 @@ mod tests {
         assert!(out.is_empty());
         let err_text = String::from_utf8(err).unwrap();
         assert!(
-            err_text.contains("no running maple instance"),
+            err_text.contains("no running Maple instance"),
             "unexpected stderr: {err_text}"
         );
 

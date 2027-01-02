@@ -1685,7 +1685,7 @@ pub fn run_export_cli(
 }
 
 /// CLI entrypoint for `maple import` with an injectable reload notifier.
-pub fn run_import_cli_with_notifier(
+fn run_import_cli_with_notifier(
     args: &[String],
     songs_dir: &Path,
     catalog: &mut SongCatalog,

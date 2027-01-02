@@ -614,7 +614,7 @@ fn restore_inner(ctx: &SyncContext) -> Result<(), String> {
     Ok(())
 }
 
-pub fn restore_with_notifier(ctx: &SyncContext, notify_reload: &dyn Fn(Option<&str>)) -> i32 {
+fn restore_with_notifier(ctx: &SyncContext, notify_reload: &dyn Fn(Option<&str>)) -> i32 {
     let rc = run_sync_cmd(restore_inner(ctx));
     if rc == 0 {
         notify_reload(None);

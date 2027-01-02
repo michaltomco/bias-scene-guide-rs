@@ -1126,9 +1126,6 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
 
         let (audio_reloaded, deferred_audio_reload) = if needs_audio_reload {
             if playback_active {
-                if let Some(loaded) = self.loaded_song.as_mut() {
-                    loaded.title = refreshed_song.title.clone();
-                }
                 self.queue_pending_catalog_reload(normalized_slug, true);
                 (false, true)
             } else {
@@ -1141,11 +1138,11 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
                 (true, false)
             }
         } else {
-            if let Some(loaded) = self.loaded_song.as_mut() {
-                loaded.title = refreshed_song.title.clone();
-            }
             (false, false)
         };
+        if !audio_reloaded && let Some(loaded) = self.loaded_song.as_mut() {
+            loaded.title = refreshed_song.title.clone();
+        }
 
         let tabs_plan = self.load_song_tabs(true, !playback_active);
 
