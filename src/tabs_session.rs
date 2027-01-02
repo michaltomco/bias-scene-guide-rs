@@ -7,8 +7,7 @@
 use crate::gp_parser::{self, TabPart, TabScore};
 use crate::retune::{PartRetuneCfg, RetuneReport, RetuneRequest, is_valid_tuning, retune_part};
 use crate::song_catalog::TabsCfg;
-use crate::tab_timing::BeatGrid;
-use crate::tab_timing::{TabTimingMap, normalize_tempo};
+use crate::tab_timing::{BeatGrid, TabTimingMap, build_empty_tab_score, normalize_tempo};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -681,8 +680,7 @@ impl TabsSession {
                 self.recompute_timings(tabs_cfg, duration_s, sync_loop_player)
             }
             TabsLoadAction::ParseFile => {
-                let score =
-                    gp_parser::build_empty_tab_score(title, duration_s, eff_bpm, default_inst);
+                let score = build_empty_tab_score(title, duration_s, eff_bpm, default_inst);
                 let timing = TabTimingMap::raw(&score);
                 self.score = Some(score);
                 self.is_synthetic = true;
