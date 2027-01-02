@@ -1451,6 +1451,42 @@ exit 0
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("error: ruff is required in CI", proc.stderr)
 
+    def test_check_rejects_new_untracked_files_created_by_tests(self) -> None:
+        repo = self._make_stub_check_repo("check-untracked-leak")
+        run_cmd(["git", "-C", repo, "init", "-q"])
+        run_cmd(["git", "-C", repo, "config", "user.email", "test@example.com"])
+        run_cmd(["git", "-C", repo, "config", "user.name", "Test User"])
+        run_cmd(["git", "-C", repo, "add", "-A"])
+        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        leak_bin = self.tmpdir / "leak-cargo-bin"
+        write_file(
+            leak_bin / "cargo",
+            """#!/usr/bin/env bash
+if [[ "${1:-}" == "test" ]]; then
+  printf 'encoded' > pipe:1
+fi
+exit 0
+""",
+            executable=True,
+        )
+        _cargo_log, base_pre_push_env = self._pre_push_env("leak")
+        cache = self._cache_path(repo)
+        env = {**base_pre_push_env, "PATH": f"{leak_bin}:{base_pre_push_env['PATH']}"}
+
+        # 1. New untracked file created during tests fails check and skips verified-tree cache.
+        proc = run_cmd([repo / "scripts/check"], env=env)
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("pipe:1", proc.stderr)
+        self.assertFalse(cache.exists(), "leaked untracked file must not populate verified-tree cache")
+
+        # 2. Pre-existing untracked files present before check starts are tolerated.
+        (repo / "pipe:1").unlink()
+        write_file(repo / "preexisting.txt", "before\n")
+        proc_ok = run_cmd([repo / "scripts/check"], env=base_pre_push_env)
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+        self.assertTrue(cache.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

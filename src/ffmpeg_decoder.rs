@@ -16,6 +16,20 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static FAKE_FFMPEG_BIN: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn resolve_ffmpeg_bin() -> std::path::PathBuf {
+    #[cfg(all(test, unix))]
+    if let Some(path) = FAKE_FFMPEG_BIN.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
+    resolve_bundled_tool("ffmpeg")
+}
+
 fn format_ffmpeg_exit_err(status: std::process::ExitStatus, stderr_text: &str) -> String {
     let detail = stderr_text.trim();
     if detail.is_empty() {
@@ -48,7 +62,7 @@ impl FfmpegPcmStream {
     pub fn open_spec(spec: &AudioDecodeSpec) -> Result<Self, String> {
         let channels = spec.channels.max(1);
         let sample_rate = spec.sample_rate.max(1);
-        let mut cmd = Command::new(resolve_bundled_tool("ffmpeg"));
+        let mut cmd = Command::new(resolve_ffmpeg_bin());
         cmd.args(["-hide_banner", "-loglevel", "error"]);
         if let Some(start_s) = spec.start_s
             && start_s > 0.0
@@ -437,7 +451,7 @@ impl BundleAudioTranscoder for FfmpegBundleTranscoder {
     ) -> Result<(), String> {
         bitrate.validate_for(format)?;
 
-        let mut cmd = Command::new(resolve_bundled_tool("ffmpeg"));
+        let mut cmd = Command::new(resolve_ffmpeg_bin());
         cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(input_path)
             .arg("-vn");
@@ -519,10 +533,7 @@ mod tests {
     use std::path::PathBuf;
     #[cfg(unix)]
     use std::sync::Arc;
-    use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    static PATH_LOCK: Mutex<()> = Mutex::new(());
 
     fn tmp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -539,29 +550,22 @@ mod tests {
 
     #[cfg(unix)]
     struct FakeFfmpegGuard {
-        _guard: std::sync::MutexGuard<'static, ()>,
-        old_path: Option<std::ffi::OsString>,
+        prev_bin: Option<PathBuf>,
         bin_dir: PathBuf,
     }
 
     #[cfg(unix)]
     impl Drop for FakeFfmpegGuard {
         fn drop(&mut self) {
-            // SAFETY: serialized by PATH_LOCK for the duration of this guard.
-            unsafe {
-                if let Some(ref old) = self.old_path {
-                    std::env::set_var("PATH", old);
-                } else {
-                    std::env::remove_var("PATH");
-                }
-            }
+            FAKE_FFMPEG_BIN.with(|slot| {
+                *slot.borrow_mut() = self.prev_bin.take();
+            });
             let _ = fs::remove_dir_all(&self.bin_dir);
         }
     }
 
     #[cfg(unix)]
     pub(crate) fn with_fake_ffmpeg<T>(script_body: &str, f: impl FnOnce() -> T) -> T {
-        let guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bin_dir = tmp_dir("bin");
         let ffmpeg_path = bin_dir.join("ffmpeg");
         fs::write(&ffmpeg_path, script_body).expect("write fake ffmpeg");
@@ -569,25 +573,8 @@ mod tests {
         perms.set_mode(0o755);
         fs::set_permissions(&ffmpeg_path, perms).expect("chmod");
 
-        let old_path = std::env::var_os("PATH");
-        let new_path = match old_path {
-            Some(ref old) => {
-                let mut p = bin_dir.as_os_str().to_os_string();
-                p.push(":");
-                p.push(old);
-                p
-            }
-            None => bin_dir.as_os_str().to_os_string(),
-        };
-        // SAFETY: serialized by PATH_LOCK for the duration of this test helper.
-        unsafe {
-            std::env::set_var("PATH", &new_path);
-        }
-        let _restore = FakeFfmpegGuard {
-            _guard: guard,
-            old_path,
-            bin_dir,
-        };
+        let prev_bin = FAKE_FFMPEG_BIN.with(|slot| slot.borrow_mut().replace(ffmpeg_path));
+        let _restore = FakeFfmpegGuard { prev_bin, bin_dir };
         f()
     }
 
@@ -725,7 +712,6 @@ exit 7
 
     #[test]
     fn compute_audio_file_waveform_peaks_decodes_wav_and_normalizes() {
-        let _guard = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tmp_dir("wf-peaks");
         let wav_path = dir.join("tone.wav");
         let mut samples = Vec::with_capacity(4800 * 2);
@@ -1108,5 +1094,35 @@ with open(out_path, "wb") as out:
         });
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_fake_ffmpeg_does_not_leak_override_to_concurrent_threads() {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let script = "#!/usr/bin/env bash\necho \"thread-a-fake-leak\" >&2\nexit 77\n";
+
+        let handle = std::thread::spawn(move || {
+            with_fake_ffmpeg(script, || {
+                ready_tx.send(()).expect("signal ready");
+                done_rx.recv().expect("wait done");
+            });
+        });
+
+        ready_rx.recv().expect("wait thread a inside guard");
+        let mut stream = FfmpegPcmStream::open_spec(&AudioDecodeSpec::new("nonexistent-input.mp3"))
+            .expect("spawn ffmpeg on thread b");
+        let mut out = vec![0.0f32; 8];
+        let err = stream
+            .read_frames(&mut out)
+            .expect_err("expected ffmpeg error on nonexistent input");
+        done_tx.send(()).expect("release thread a");
+        handle.join().expect("join thread a");
+
+        assert!(
+            !err.contains("thread-a-fake-leak"),
+            "concurrent thread saw another thread's fake ffmpeg: {err}"
+        );
     }
 }

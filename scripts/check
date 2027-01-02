@@ -312,12 +312,47 @@ record_verified_tree() {
   fi
 }
 
+snapshot_untracked_files() {
+  local entry
+  PRE_TEST_UNTRACKED=()
+  UNTRACKED_CHECK_ACTIVE=0
+  if ! command -v git >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  UNTRACKED_CHECK_ACTIVE=1
+  while IFS= read -r -d '' entry; do
+    PRE_TEST_UNTRACKED["$entry"]=1
+  done < <(git ls-files --others --exclude-standard -z 2>/dev/null)
+}
+
+check_no_new_untracked_files() {
+  local entry
+  local -a leaked=()
+  [[ "${UNTRACKED_CHECK_ACTIVE:-0}" == "1" ]] || return 0
+  while IFS= read -r -d '' entry; do
+    if [[ -z "${PRE_TEST_UNTRACKED["$entry"]+x}" ]]; then
+      leaked+=("$entry")
+    fi
+  done < <(git ls-files --others --exclude-standard -z 2>/dev/null)
+  if (( ${#leaked[@]} > 0 )); then
+    echo "error: tests left untracked file(s) in the working tree: ${leaked[*]}" >&2
+    return 1
+  fi
+}
+
 run_shellcheck
 run_actionlint
 run_ruff
 ./scripts/check-guardrails
 cargo clippy --locked --all-targets -- -D warnings
+declare -A PRE_TEST_UNTRACKED=()
+UNTRACKED_CHECK_ACTIVE=0
+snapshot_untracked_files
 ./scripts/test-guardrails
 "${TEST_CMD[@]}"
 run_stems_tests
+check_no_new_untracked_files
 record_verified_tree
