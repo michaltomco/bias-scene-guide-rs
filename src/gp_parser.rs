@@ -6,8 +6,10 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
-// Compatibility while tab sync, the metronome and persistence migrate.
-pub use crate::tab_timing::{PlaybackSlot, SyncAnchor, build_playback_slots, compute_slot_timings};
+// Compatibility while persistence migrates.
+pub use crate::tab_timing::SyncAnchor;
+#[cfg(test)]
+pub use crate::tab_timing::build_playback_slots;
 
 const PITCH_CLASS: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
