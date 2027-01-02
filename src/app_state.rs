@@ -704,6 +704,23 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         }
     }
 
+    pub fn plan_practice_count_in(
+        &self,
+        target_s: f64,
+        speed: f64,
+    ) -> Option<crate::count_in::CountInPlan> {
+        if !self.playback.state().loop_count_in {
+            return None;
+        }
+        let silent = self.playback.state().loop_silent_count_in;
+        let onsets = self.playback.engines().metronome.current_beats();
+        Some(
+            self.count_in_source()
+                .plan(target_s, target_s, silent, speed, None)
+                .with_onsets(&onsets),
+        )
+    }
+
     /// Fallback BPM for synthetic **Tabs** and metronome schedules: the open
     /// **Recording Session**'s BPM, else 120.
     pub fn fallback_bpm(&self) -> f64 {
@@ -1962,5 +1979,42 @@ mod tests {
         assert!(!state.tuner.muted_bias());
         assert!(switch_plan.activation.tuner_restored_bias_mute);
         assert_eq!(state.playback.state().transpose, 0);
+    }
+
+    #[test]
+    fn plan_practice_count_in_respects_toggle_silent_speed_and_fallback() {
+        let root = TempDir::new("practice-ci-plan");
+        let (_tmp, mut state) = make_headless_state(&root.0);
+        let _ = activate_song_default(&mut state, "song-a");
+
+        // Disabled by default -> None.
+        assert!(state.plan_practice_count_in(8.0, 1.0).is_none());
+
+        // Enable Count-In with no real Tabs loaded -> common-time 4/4 at 120 BPM fallback.
+        let _ = state.playback.handle(PlaybackIntent::ToggleCountIn);
+        let plan = state
+            .plan_practice_count_in(8.0, 1.0)
+            .expect("count-in enabled");
+        assert_eq!(plan.beats.len(), 4);
+        assert_eq!(plan.mode, crate::count_in::CountInMode::PreRoll);
+        assert_eq!(plan.duration_song_s, 2.0);
+        assert_eq!(plan.total_frames, 96_000);
+
+        // Speed scaling (0.5x doubles wall duration and frame count).
+        let slow = state
+            .plan_practice_count_in(8.0, 0.5)
+            .expect("slow count-in");
+        assert_eq!(slow.duration_song_s, 2.0);
+        assert_eq!(slow.duration_wall_s, 4.0);
+        assert_eq!(slow.total_frames, 192_000);
+
+        // Silent Count-In preference propagates to the plan.
+        let _ = state.playback.handle(PlaybackIntent::ToggleSilentCountIn);
+        let silent = state
+            .plan_practice_count_in(8.0, 1.0)
+            .expect("silent count-in");
+        assert_eq!(silent.mode, crate::count_in::CountInMode::Silent);
+        assert!(!silent.auto_fallback_silent);
+        assert_eq!(silent.pre_roll_start_s, 8.0);
     }
 }

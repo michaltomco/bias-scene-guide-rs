@@ -633,6 +633,7 @@ where
         loop_count_in: bool,
         loop_silent_count_in: bool,
     ) -> Self {
+        engines.recording.set_silent_count_in(loop_silent_count_in);
         Self {
             state: PlaybackState {
                 loop_count_in,
@@ -1617,6 +1618,7 @@ where
         self.state.loop_count_in = !self.state.loop_count_in;
         if !self.state.loop_count_in {
             self.state.loop_silent_count_in = false;
+            self.engines.recording.set_silent_count_in(false);
             if let Some(CountInMode::Silent) = self.cancel_count_in(outcome) {
                 let snap = match self.engines.player.play() {
                     Ok(snap) => snap,
@@ -1646,6 +1648,7 @@ where
     fn handle_toggle_silent_count_in(&mut self, outcome: &mut RuntimeOutcome) {
         let next = !self.state.loop_silent_count_in;
         self.state.loop_silent_count_in = next;
+        self.engines.recording.set_silent_count_in(next);
         if next && !self.state.loop_count_in {
             self.state.loop_count_in = true;
             self.state.last_loop_check_pos = None;
@@ -2467,9 +2470,7 @@ mod tests {
             mix_mode: "full".to_string(),
             latency_offset_ms: 0,
             beat_times_song_s: vec![0.0, 0.5, 1.0, 1.5],
-            count_in_frames: 0,
-            count_in_beat_frames: 0,
-            silent_count_in: false,
+            count_in: None,
             metronome_enabled: false,
         }
     }

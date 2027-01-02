@@ -13,6 +13,7 @@ use crate::audio_io::{
 };
 use crate::audio_settings::AudioMixSettings;
 use crate::click_audio::{ClickMixer, f32_to_i16, i16_to_f32};
+use crate::count_in::{CountInMode, CountInPlan};
 use crate::practice_groove::{GrooveAnalysis, analyze_groove_stereo};
 use crate::prefs::clamp_practice_latency_ms;
 use std::collections::BTreeMap;
@@ -785,6 +786,7 @@ pub enum PracticeEvent {
     StateChanged(EngineState),
     CountInTick {
         beat_index: usize,
+        total_beats: usize,
         accent: bool,
         silent: bool,
     },
@@ -833,9 +835,7 @@ pub struct CaptureConfig {
     pub mix_mode: String,
     pub latency_offset_ms: i32,
     pub beat_times_song_s: Vec<f64>,
-    pub count_in_frames: usize,
-    pub count_in_beat_frames: usize,
-    pub silent_count_in: bool,
+    pub count_in: Option<CountInPlan>,
     pub metronome_enabled: bool,
 }
 
@@ -1024,24 +1024,30 @@ impl PracticeSession {
             .round()
             .max(1.0) as usize;
 
-        // Pre-roll Count-In backing alignment with automatic Silent Count-In fallback near t = 0.
-        let count_in_song_s = (config.count_in_frames as f64 / SAMPLE_RATE as f64) * locked.speed;
-        let (effective_silent, backing_start_s, backing_duration_s, loop_start_frame) =
-            if config.count_in_frames > 0 && !config.silent_count_in {
-                if start_s < count_in_song_s {
-                    (true, start_s, duration_s, 0)
-                } else {
-                    (
-                        false,
-                        start_s - count_in_song_s,
-                        duration_s + count_in_song_s,
-                        config.count_in_frames,
-                    )
-                }
+        // Execute the pre-computed Count-In plan directly (mode, fallback, and timing are owned by CountInPlan).
+        let active_plan = config.count_in.as_ref().filter(|p| p.total_frames > 0);
+        let (
+            count_in_frames,
+            effective_silent,
+            backing_start_s,
+            backing_duration_s,
+            loop_start_frame,
+        ) = if let Some(plan) = active_plan {
+            let silent = plan.mode == CountInMode::Silent;
+            if silent {
+                (plan.total_frames, true, start_s, duration_s, 0)
             } else {
-                (config.silent_count_in, start_s, duration_s, 0)
-            };
-        config.silent_count_in = effective_silent;
+                (
+                    plan.total_frames,
+                    false,
+                    plan.pre_roll_start_s,
+                    duration_s + plan.duration_song_s,
+                    plan.total_frames,
+                )
+            }
+        } else {
+            (0, false, start_s, duration_s, 0)
+        };
 
         let backing = tracks.open(
             &config.mix_mode,
@@ -1060,10 +1066,10 @@ impl PracticeSession {
             .position(|&t| t >= start_s - 1e-6)
             .unwrap_or(config.beat_times_song_s.len());
 
-        let initial_state = if config.count_in_frames > 0 {
+        let initial_state = if count_in_frames > 0 {
             EngineState::CountIn {
                 silent: effective_silent,
-                remaining_frames: config.count_in_frames,
+                remaining_frames: count_in_frames,
             }
         } else {
             EngineState::Capturing {
@@ -1074,16 +1080,27 @@ impl PracticeSession {
         };
 
         let mut click_mixer = ClickMixer::new();
-        let count_in_next_beat_idx = if config.count_in_frames > 0 {
-            let sound = audio_settings.metronome_sound();
-            let gain = audio_settings.effective_click_gain();
-            click_mixer.trigger(sound, true, gain);
-            1
+        let mut initial_tick = None;
+        let count_in_next_beat_idx = if let Some(plan) = active_plan {
+            if plan.beat_frames.first() == Some(&0) {
+                let accent = plan.beats.first().is_some_and(|b| b.accent);
+                let sound = audio_settings.metronome_sound();
+                let gain = audio_settings.effective_click_gain();
+                click_mixer.trigger(sound, accent, gain);
+                initial_tick = Some(PracticeEvent::CountInTick {
+                    beat_index: 0,
+                    total_beats: plan.beats.len(),
+                    accent,
+                    silent: effective_silent,
+                });
+                1
+            } else {
+                0
+            }
         } else {
             0
         };
 
-        let count_in_frames = config.count_in_frames;
         self.active_capture = Some(ActiveCapture {
             config,
             resolved_scope,
@@ -1103,13 +1120,9 @@ impl PracticeSession {
 
         self.state = initial_state.clone();
         events.push(PracticeEvent::StateChanged(initial_state));
-        if count_in_frames > 0 {
-            events.push(PracticeEvent::CountInTick {
-                beat_index: 0,
-                accent: true,
-                silent: effective_silent,
-            });
-        } else {
+        if let Some(tick) = initial_tick {
+            events.push(tick);
+        } else if count_in_frames == 0 {
             events.push(PracticeEvent::SceneCue {
                 song_pos_s: start_s,
             });
@@ -1191,14 +1204,17 @@ impl PracticeSession {
         let mut offset = 0usize;
 
         // 1. Sample-counted Count-In phase (never captured into pass PCM).
-        if cap.count_in_remaining > 0 {
+        if cap.count_in_remaining > 0
+            && let Some(plan) = cap.config.count_in.clone()
+        {
             let start_s = cap.resolved_scope.start_s();
             let is_loop = cap.resolved_scope.is_loop();
+            let effective_silent = plan.mode == CountInMode::Silent;
             let ci_frames = cap.count_in_remaining.min(total_in_frames - offset);
-            let elapsed_before = cap.config.count_in_frames - cap.count_in_remaining;
+            let elapsed_before = plan.total_frames.saturating_sub(cap.count_in_remaining);
             let sample_len = ci_frames * CHANNELS;
             cap.scratch.resize(sample_len, 0.0);
-            if cap.config.silent_count_in {
+            if effective_silent {
                 cap.scratch[..sample_len].fill(0.0);
             } else {
                 match cap.backing.read_frames(&mut cap.scratch[..sample_len]) {
@@ -1216,16 +1232,17 @@ impl PracticeSession {
 
             for local_f in 0..ci_frames {
                 let elapsed = elapsed_before + local_f;
-                if cap.config.count_in_beat_frames > 0
-                    && cap.count_in_next_beat_idx * cap.config.count_in_beat_frames == elapsed
-                    && elapsed < cap.config.count_in_frames
+                while let Some(&bf) = plan.beat_frames.get(cap.count_in_next_beat_idx)
+                    && elapsed >= bf
                 {
-                    let accent = cap.count_in_next_beat_idx == 0;
+                    let idx = cap.count_in_next_beat_idx;
+                    let accent = plan.beats.get(idx).is_some_and(|b| b.accent);
                     cap.click_mixer.trigger(click_sound, accent, click_gain);
                     events.push(PracticeEvent::CountInTick {
-                        beat_index: cap.count_in_next_beat_idx,
+                        beat_index: idx,
+                        total_beats: plan.beats.len(),
                         accent,
-                        silent: cap.config.silent_count_in,
+                        silent: effective_silent,
                     });
                     cap.count_in_next_beat_idx += 1;
                 }
@@ -1255,7 +1272,7 @@ impl PracticeSession {
                 events.push(PracticeEvent::StateChanged(self.state.clone()));
             } else {
                 self.state = EngineState::CountIn {
-                    silent: cap.config.silent_count_in,
+                    silent: effective_silent,
                     remaining_frames: cap.count_in_remaining,
                 };
                 events.push(PracticeEvent::StateChanged(self.state.clone()));
@@ -1850,7 +1867,7 @@ pub type PracticeEventCallback = Arc<dyn Fn(PracticeEvent) + Send + Sync>;
 
 enum WorkerCommand {
     StartCapture {
-        config: CaptureConfig,
+        config: Box<CaptureConfig>,
         reply: mpsc::Sender<Result<Vec<PracticeEvent>, String>>,
     },
     StopCapture {
@@ -1994,7 +2011,7 @@ impl PracticeWorker {
                 let res = match self.wet_hub.subscribe() {
                     Ok(sub) => {
                         let start_res = self.session.start_capture(
-                            config,
+                            *config,
                             &self.backing_tracks,
                             self.playback.as_ref(),
                             &self.audio_settings,
@@ -2411,7 +2428,10 @@ impl PracticeRecEngine {
     pub fn start_capture(&self, config: CaptureConfig) -> Result<Vec<PracticeEvent>, String> {
         let (reply, rx) = mpsc::channel();
         self.cmd_tx
-            .send(WorkerCommand::StartCapture { config, reply })
+            .send(WorkerCommand::StartCapture {
+                config: Box::new(config),
+                reply,
+            })
             .map_err(|_| "practice worker stopped".to_string())?;
         rx.recv()
             .map_err(|_| "practice worker dropped reply".to_string())?
@@ -2650,9 +2670,7 @@ mod tests {
             mix_mode: "no_bass".to_string(),
             latency_offset_ms: 0,
             beat_times_song_s: vec![start_s, start_s + 0.5, start_s + 1.0, start_s + 1.5],
-            count_in_frames: 0,
-            count_in_beat_frames: 0,
-            silent_count_in: false,
+            count_in: None,
             metronome_enabled: false,
         }
     }
@@ -2889,9 +2907,7 @@ mod tests {
             mix_mode: "full".to_string(),
             latency_offset_ms: 0,
             beat_times_song_s: vec![7.0, 8.0, 9.0],
-            count_in_frames: 0,
-            count_in_beat_frames: 0,
-            silent_count_in: false,
+            count_in: None,
             metronome_enabled: false,
         };
         session
@@ -2982,9 +2998,10 @@ mod tests {
             mk_session_deps("no_bass", burst_stereo(SAMPLE_RATE as usize * 8, 0.25));
         let mut session = PracticeSession::with_temp_dir(dir.clone());
         let mut cfg = loop_config("s", 5.0, 7.0);
-        cfg.count_in_frames = SAMPLE_RATE as usize; // 1 s count-in
-        cfg.count_in_beat_frames = (SAMPLE_RATE / 2) as usize;
-        cfg.silent_count_in = true;
+        // 120 BPM, 2 beats = 1.0 s Silent Count-In
+        let plan =
+            crate::count_in::BeatSource::common_time(120.0).plan(5.0, 5.0, true, 1.0, Some(2));
+        cfg.count_in = Some(plan);
 
         let start_evs = session
             .start_capture(cfg, &factory.backing_tracks(), &fake_io, &settings)
@@ -2997,6 +3014,7 @@ mod tests {
             e,
             PracticeEvent::CountInTick {
                 beat_index: 0,
+                total_beats: 2,
                 silent: true,
                 ..
             }
@@ -3027,14 +3045,22 @@ mod tests {
         let ci_frames = SAMPLE_RATE as usize / 2; // 0.5 s
         let loop_frames = SAMPLE_RATE as usize; // 1.0 s
 
-        // 1. Loop start_s (0.25 s) < count-in (0.5 s) -> automatic Silent Count-In fallback.
+        // 1. Loop start_s (0.25 s) < count-in (0.5 s) -> automatic Silent Count-In fallback from planner.
         let (fake_io, factory, settings) =
             mk_session_deps("no_bass", burst_stereo(SAMPLE_RATE as usize * 2, 0.5));
         let mut session = PracticeSession::with_temp_dir(dir.clone());
         let mut cfg = loop_config("near-zero-session", 0.25, 1.25);
-        cfg.count_in_frames = ci_frames;
-        cfg.count_in_beat_frames = ci_frames / 2;
-        cfg.silent_count_in = false;
+        // 6/8 at 120 BPM with 2-beat override = 0.5 s count-in
+        let six_eight = crate::count_in::BeatSource::Constant {
+            bpm: 120.0,
+            numerator: 6,
+            denominator: 8,
+        };
+        let fallback_plan = six_eight.plan(0.25, 0.25, false, 1.0, Some(2));
+        assert_eq!(fallback_plan.mode, CountInMode::Silent);
+        assert!(fallback_plan.auto_fallback_silent);
+        assert_eq!(fallback_plan.total_frames, ci_frames);
+        cfg.count_in = Some(fallback_plan);
 
         let start_evs = session
             .start_capture(cfg, &factory.backing_tracks(), &fake_io, &settings)
@@ -3047,6 +3073,7 @@ mod tests {
             e,
             PracticeEvent::CountInTick {
                 beat_index: 0,
+                total_beats: 2,
                 silent: true,
                 ..
             }
@@ -3074,9 +3101,7 @@ mod tests {
         preroll_pcm.extend(burst_stereo(loop_frames, 0.6));
         let (fake_io2, factory2, settings2) = mk_session_deps("no_bass", preroll_pcm);
         let mut cfg2 = loop_config("preroll-session", 4.0, 5.0);
-        cfg2.count_in_frames = ci_frames;
-        cfg2.count_in_beat_frames = ci_frames / 2;
-        cfg2.silent_count_in = false;
+        cfg2.count_in = Some(six_eight.plan(4.0, 4.0, false, 1.0, Some(2)));
 
         session
             .start_capture(cfg2, &factory2.backing_tracks(), &fake_io2, &settings2)
@@ -3198,10 +3223,11 @@ mod tests {
         let settings = Arc::new(AudioMixSettings::new(1.0, 0.0, false));
         let engine =
             PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
+        let ci_plan =
+            crate::count_in::BeatSource::common_time(120.0).plan(4.0, 4.0, true, 1.0, Some(2));
+        let ci_frames = ci_plan.total_frames;
         let mut cfg = loop_config("ci-test", 4.0, 6.0);
-        cfg.count_in_frames = 64;
-        cfg.count_in_beat_frames = 32;
-        cfg.silent_count_in = true;
+        cfg.count_in = Some(ci_plan);
 
         engine.start_capture(cfg).unwrap();
         assert_eq!(factory.open_history().len(), 1);
@@ -3213,25 +3239,26 @@ mod tests {
         assert_eq!(fake_io.open_playback_count(), 1);
         assert!(engine.is_capture_worker_active());
 
-        // Push 64 silent count-in frames + 32 capturing frames = 96 frames total.
-        fake_io.push_frames(burst_stereo(96, 0.1));
-        for _ in 0..50 {
+        // Push silent count-in frames + 32 capturing frames.
+        let total = ci_frames + 32;
+        fake_io.push_frames(burst_stereo(total, 0.1));
+        for _ in 0..100 {
             let _ = engine.drain_events();
-            if fake_io.playback_frames().len() >= 96 * CHANNELS {
+            if fake_io.playback_frames().len() >= total * CHANNELS {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let played = fake_io.playback_frames();
-        assert_eq!(played.len(), 96 * CHANNELS);
+        assert_eq!(played.len(), total * CHANNELS);
         // Silent count-in frames must be muted (0.0).
         assert!(
-            played[..64 * CHANNELS].iter().all(|&s| s == 0.0),
+            played[..ci_frames * CHANNELS].iter().all(|&s| s == 0.0),
             "expected muted backing during silent count-in"
         );
         // Capture frames must contain backing PCM (0.35).
         assert!(
-            played[64 * CHANNELS..96 * CHANNELS]
+            played[ci_frames * CHANNELS..total * CHANNELS]
                 .iter()
                 .all(|&s| (s - 0.35).abs() < 1e-5),
             "expected backing PCM during capture"
@@ -3474,13 +3501,17 @@ mod tests {
             dir.clone(),
         );
 
-        let ci_frames = SAMPLE_RATE as usize / 2; // 0.5 s count-in (2 beats)
-        let ci_beat_frames = SAMPLE_RATE as usize / 4; // 0.25 s per beat
+        let six_eight = crate::count_in::BeatSource::Constant {
+            bpm: 120.0,
+            numerator: 6,
+            denominator: 8,
+        };
+        let ci_plan = six_eight.plan(4.0, 4.0, true, 1.0, Some(2));
+        let ci_frames = ci_plan.total_frames; // 0.5 s count-in (2 beats)
+        let ci_beat_frames = ci_plan.beat_frames[1]; // 0.25 s per beat
         let mut cfg = loop_config("clicks-test", 4.0, 5.0);
         cfg.beat_times_song_s = vec![4.0, 4.5];
-        cfg.count_in_frames = ci_frames;
-        cfg.count_in_beat_frames = ci_beat_frames;
-        cfg.silent_count_in = true;
+        cfg.count_in = Some(ci_plan);
         cfg.metronome_enabled = true;
 
         engine.start_capture(cfg).unwrap();
@@ -3561,10 +3592,13 @@ mod tests {
         let engine =
             PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
 
+        let six_eight = crate::count_in::BeatSource::Constant {
+            bpm: 120.0,
+            numerator: 6,
+            denominator: 8,
+        };
         let mut cfg = loop_config("preroll-align", 4.0, 5.0);
-        cfg.count_in_frames = ci_frames;
-        cfg.count_in_beat_frames = ci_frames / 2;
-        cfg.silent_count_in = false;
+        cfg.count_in = Some(six_eight.plan(4.0, 4.0, false, 1.0, Some(2)));
 
         engine.start_capture(cfg).unwrap();
 
@@ -3638,16 +3672,20 @@ mod tests {
         let engine =
             PracticeRecEngine::new(hub, fake_io.clone(), factory.backing_tracks(), settings);
 
+        let six_eight = crate::count_in::BeatSource::Constant {
+            bpm: 120.0,
+            numerator: 6,
+            denominator: 8,
+        };
         let mut cfg = loop_config("near-zero", 0.25, 1.25); // 0.25 s < 0.5 s count-in
-        cfg.count_in_frames = ci_frames;
-        cfg.count_in_beat_frames = ci_frames / 2;
-        cfg.silent_count_in = false;
+        cfg.count_in = Some(six_eight.plan(0.25, 0.25, false, 1.0, Some(2)));
 
         let start_evs = engine.start_capture(cfg).unwrap();
         assert!(start_evs.iter().any(|e| matches!(
             e,
             PracticeEvent::CountInTick {
                 beat_index: 0,
+                total_beats: 2,
                 silent: true,
                 ..
             }
