@@ -22,15 +22,81 @@ if [[ "${1:-}" == "--print-linux-rustflags" ]]; then
   exit 0
 fi
 
+has_package_selector() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --)
+        return 1
+        ;;
+      -p|--package|-p?*|--package=*|--workspace|--all)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+is_headless_package() {
+  case "$1" in
+    maple-core)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+is_headless_only_packages() {
+  local found=0
+  local expect_pkg=0
+  local arg pkg
+  for arg in "$@"; do
+    if [[ "$expect_pkg" == "1" ]]; then
+      expect_pkg=0
+      found=1
+      is_headless_package "$arg" || return 1
+      continue
+    fi
+    case "$arg" in
+      --)
+        break
+        ;;
+      --workspace|--all)
+        return 1
+        ;;
+      -p|--package)
+        expect_pkg=1
+        ;;
+      -p?*)
+        pkg="${arg#-p}"
+        found=1
+        is_headless_package "$pkg" || return 1
+        ;;
+      --package=*)
+        pkg="${arg#--package=}"
+        found=1
+        is_headless_package "$pkg" || return 1
+        ;;
+    esac
+  done
+  if [[ "$expect_pkg" == "1" ]]; then
+    return 1
+  fi
+  [[ "$found" == "1" ]]
+}
+
 resolve_test_cmd() {
   local mode="${1:-quiet}"
+  local headless="${2:-0}"
   local use_nextest=0
   local -a base_cmd=(cargo test --locked)
   if [[ -z "${MAPLE_USE_CARGO_TEST:-}" || "${MAPLE_USE_CARGO_TEST}" == "0" ]] && command -v cargo-nextest >/dev/null 2>&1; then
     use_nextest=1
     base_cmd=(cargo nextest run --locked)
   fi
-  if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+  if [[ "$headless" == "1" || -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     TEST_CMD=("${base_cmd[@]}")
   elif command -v xvfb-run >/dev/null 2>&1; then
     TEST_CMD=(xvfb-run -a "${base_cmd[@]}")
@@ -127,14 +193,22 @@ fi
 
 if [[ "${1:-}" == "--check" ]]; then
   shift
-  exec cargo check --locked --all-targets "$@"
+  SCOPE_ARGS=()
+  if ! has_package_selector "$@"; then
+    SCOPE_ARGS=(--workspace)
+  fi
+  exec cargo check --locked "${SCOPE_ARGS[@]}" --all-targets "$@"
 fi
 
 if [[ "${1:-}" == "--fast" ]]; then
   shift
   cargo fmt --check
   ./scripts/check-guardrails
-  cargo clippy --locked --all-targets "$@" -- -D warnings
+  SCOPE_ARGS=()
+  if ! has_package_selector "$@"; then
+    SCOPE_ARGS=(--workspace)
+  fi
+  cargo clippy --locked "${SCOPE_ARGS[@]}" --all-targets "$@" -- -D warnings
   exit 0
 fi
 
@@ -238,8 +312,16 @@ fi
 
 if [[ "${1:-}" == "--test" ]]; then
   shift
-  resolve_test_cmd verbose
-  exec "${TEST_CMD[@]}" "$@"
+  SCOPE_ARGS=()
+  if ! has_package_selector "$@"; then
+    SCOPE_ARGS=(--workspace)
+  fi
+  HEADLESS=0
+  if is_headless_only_packages "$@"; then
+    HEADLESS=1
+  fi
+  resolve_test_cmd verbose "$HEADLESS"
+  exec "${TEST_CMD[@]}" "${SCOPE_ARGS[@]}" "$@"
 fi
 
 FIX_FMT=0
@@ -248,7 +330,7 @@ if [[ "${1:-}" == "--fix-fmt" ]]; then
   shift
 fi
 
-resolve_test_cmd quiet
+resolve_test_cmd quiet 0
 
 if [[ "$FIX_FMT" == "1" ]]; then
   cargo fmt
@@ -347,12 +429,12 @@ run_shellcheck
 run_actionlint
 run_ruff
 ./scripts/check-guardrails
-cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 declare -A PRE_TEST_UNTRACKED=()
 UNTRACKED_CHECK_ACTIVE=0
 snapshot_untracked_files
 ./scripts/test-guardrails
-"${TEST_CMD[@]}"
+"${TEST_CMD[@]}" --workspace
 run_stems_tests
 check_no_new_untracked_files
 record_verified_tree

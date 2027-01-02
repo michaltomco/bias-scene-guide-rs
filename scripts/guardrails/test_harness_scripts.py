@@ -317,7 +317,7 @@ exit 0
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(
-            "nextest run --locked --cargo-quiet --status-level fail",
+            "nextest run --locked --cargo-quiet --status-level fail --workspace",
             cargo_log.read_text(encoding="utf-8").splitlines(),
         )
 
@@ -378,8 +378,8 @@ exit 0
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         lines = cargo_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("fmt --check", lines)
-        self.assertIn("clippy --locked --all-targets -- -D warnings", lines)
-        self.assertIn("test --locked -q", lines)
+        self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", lines)
+        self.assertIn("test --locked -q --workspace", lines)
 
         cargo_log.write_text("", encoding="utf-8")
         fail_proc = run_cmd([check_repo / "scripts/check"], env={**env, "CARGO_FAIL_TEST": "1"})
@@ -387,7 +387,7 @@ exit 0
         self.assertIn("failures:", fail_proc.stderr + fail_proc.stdout)
         self.assertIn("sample_failing_test", fail_proc.stderr + fail_proc.stdout)
 
-        # --check passes --locked --all-targets
+        # --check passes --locked --workspace --all-targets
         check_only_log = self.tmpdir / "check-only.log"
         check_only_log.write_text("", encoding="utf-8")
         proc = run_cmd(
@@ -395,7 +395,7 @@ exit 0
             env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", CARGO_LOG=str(check_only_log), PATH=f"{self.cargo_stub_bin}:{self.empty_bin}"),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(check_only_log.read_text(encoding="utf-8").strip(), "check --locked --all-targets")
+        self.assertEqual(check_only_log.read_text(encoding="utf-8").strip(), "check --locked --workspace --all-targets")
 
         # --test stays verbose (no -q)
         targeted_log = self.tmpdir / "targeted.log"
@@ -405,7 +405,7 @@ exit 0
             env=base_env("WAYLAND_DISPLAY", DISPLAY=":0", CARGO_LOG=str(targeted_log), PATH=f"{self.cargo_stub_bin}:{self.empty_bin}"),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(targeted_log.read_text(encoding="utf-8").strip(), "test --locked my_filter -- --nocapture")
+        self.assertEqual(targeted_log.read_text(encoding="utf-8").strip(), "test --locked --workspace my_filter -- --nocapture")
 
         xvfb_log_bin = self.tmpdir / "xvfb-log-bin"
         write_file(xvfb_log_bin / "xvfb-run", '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$XVFB_LOG"\nexit 0\n', executable=True)
@@ -416,7 +416,7 @@ exit 0
             env=base_env("DISPLAY", "WAYLAND_DISPLAY", XVFB_LOG=str(xvfb_log), PATH=f"{xvfb_log_bin}:{self.empty_bin}"),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(xvfb_log.read_text(encoding="utf-8").strip(), "-a cargo test --locked my_filter")
+        self.assertEqual(xvfb_log.read_text(encoding="utf-8").strip(), "-a cargo test --locked --workspace my_filter")
 
     def test_linked_worktree_target_dir_and_capture_ui_dry_run(self) -> None:
         wt_main = self.tmpdir / "wt-main"
@@ -1084,7 +1084,7 @@ exit 0
             [
                 "cargo fmt --check",
                 "guardrails",
-                "cargo clippy --locked --all-targets -- -D warnings",
+                "cargo clippy --locked --workspace --all-targets -- -D warnings",
             ],
         )
 
@@ -1181,7 +1181,7 @@ exit 0
         cargo_log.write_text("", encoding="utf-8")
         proc = run_cmd([repo / "scripts/check"], env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("test --locked -q --workspace", cargo_log.read_text(encoding="utf-8").splitlines())
         self.assertTrue(cache.exists(), "full clean check must write verified-tree cache")
         self.assertEqual(cache.read_text(encoding="utf-8").splitlines(), [tree_a])
 
@@ -1225,7 +1225,7 @@ exit 0
         cargo_log.write_text("", encoding="utf-8")
         proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=push_fmt)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("test --locked -q --workspace", cargo_log.read_text(encoding="utf-8").splitlines())
 
         # 8. Linked worktree shares cache and skips without re-running.
         linked = self.tmpdir / "prepush-cache-linked"
@@ -1255,7 +1255,7 @@ exit 0
         )
         proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=mixed_push)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("test --locked -q --workspace", cargo_log.read_text(encoding="utf-8").splitlines())
         self.assertIn(tree_unv, cache.read_text(encoding="utf-8").splitlines())
 
     def test_dirty_tree_pre_commit_oid_and_partial_staging(self) -> None:
@@ -1306,7 +1306,7 @@ exit 0
         push_partial = f"refs/heads/partial {head_partial} refs/heads/partial {head_init}\n"
         proc = run_cmd([partial_wt / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=partial_wt, env=env, input=push_partial)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("test --locked -q", cargo_log.read_text(encoding="utf-8").splitlines())
+        self.assertIn("test --locked -q --workspace", cargo_log.read_text(encoding="utf-8").splitlines())
 
         # Now stage and commit the remaining files from the tested dirty working tree -> matches pre-commit OID and skips!
         run_cmd(["git", "-C", repo, "add", "-A"])
@@ -1486,6 +1486,125 @@ exit 0
         proc_ok = run_cmd([repo / "scripts/check"], env=base_pre_push_env)
         self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
         self.assertTrue(cache.exists())
+
+    def test_workspace_default_injection_and_headless_core_selection(self) -> None:
+        cargo_log = self.tmpdir / "ws-cargo.log"
+        xvfb_log = self.tmpdir / "ws-xvfb.log"
+        xvfb_bin = self.tmpdir / "ws-xvfb-bin"
+        write_file(
+            xvfb_bin / "xvfb-run",
+            '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >>"$XVFB_LOG"\nexit 0\n',
+            executable=True,
+        )
+        nextest_bin = self.tmpdir / "ws-nextest-bin"
+        write_file(nextest_bin / "cargo-nextest", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+
+        headless_env = base_env(
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "MAPLE_USE_CARGO_TEST",
+            CARGO_LOG=str(cargo_log),
+            PATH=f"{self.cargo_stub_bin}:{self.empty_bin}",
+        )
+        xvfb_env = base_env(
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "MAPLE_USE_CARGO_TEST",
+            CARGO_LOG=str(cargo_log),
+            XVFB_LOG=str(xvfb_log),
+            PATH=f"{xvfb_bin}:{self.cargo_stub_bin}:{self.empty_bin}",
+        )
+
+        # 1. Headless maple-core selector forms skip xvfb-run and succeed with no display / no xvfb-run.
+        for args, expected in (
+            (["--test", "-p", "maple-core"], "test --locked -p maple-core"),
+            (["--test", "-p", "maple-core", "my_filter"], "test --locked -p maple-core my_filter"),
+            (["--test", "-pmaple-core"], "test --locked -pmaple-core"),
+            (["--test", "--package", "maple-core"], "test --locked --package maple-core"),
+            (["--test", "--package=maple-core"], "test --locked --package=maple-core"),
+        ):
+            with self.subTest(headless_args=args):
+                cargo_log.write_text("", encoding="utf-8")
+                proc = run_cmd([CHECK_SCRIPT, *args], env=headless_env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), expected)
+
+        # 2. Headless maple-core with cargo-nextest also skips xvfb-run.
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [CHECK_SCRIPT, "--test", "-p", "maple-core", "my_filter"],
+            env={**headless_env, "PATH": f"{self.cargo_stub_bin}:{nextest_bin}:{self.empty_bin}"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            cargo_log.read_text(encoding="utf-8").strip(),
+            "nextest run --locked -p maple-core my_filter",
+        )
+
+        # 3. Full-workspace, -p maple, mixed, and post-'--' selectors retain xvfb-run.
+        for args, expected in (
+            (["--test"], "-a cargo test --locked --workspace"),
+            (["--test", "my_filter"], "-a cargo test --locked --workspace my_filter"),
+            (["--test", "-p", "maple"], "-a cargo test --locked -p maple"),
+            (["--test", "-pmaple"], "-a cargo test --locked -pmaple"),
+            (["--test", "--package", "maple"], "-a cargo test --locked --package maple"),
+            (["--test", "--package=maple"], "-a cargo test --locked --package=maple"),
+            (["--test", "-p", "maple-core", "-p", "maple"], "-a cargo test --locked -p maple-core -p maple"),
+            (["--test", "my_filter", "--", "-p", "maple-core"], "-a cargo test --locked --workspace my_filter -- -p maple-core"),
+        ):
+            with self.subTest(xvfb_args=args):
+                xvfb_log.write_text("", encoding="utf-8")
+                proc = run_cmd([CHECK_SCRIPT, *args], env=xvfb_env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(xvfb_log.read_text(encoding="utf-8").strip(), expected)
+
+        # 4. Without display and without xvfb-run, -p maple fails loudly.
+        proc = run_cmd([CHECK_SCRIPT, "--test", "-p", "maple"], env=headless_env)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("xvfb-run", proc.stderr)
+
+        # 5. Default --check, --fast, and full check inject --workspace when no -p/--package is passed.
+        check_repo = self._make_stub_check_repo("check-ws-default")
+        py_ok_bin = self.tmpdir / "ws-py-ok-bin"
+        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([CHECK_SCRIPT, "--check"], env=headless_env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "check --locked --workspace --all-targets")
+
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd([check_repo / "scripts/check", "--fast"], env={**headless_env, "HOME": str(self.no_venv_home)})
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            cargo_log.read_text(encoding="utf-8").splitlines(),
+            [
+                "fmt --check",
+                "clippy --locked --workspace --all-targets -- -D warnings",
+            ],
+        )
+
+        cargo_log.write_text("", encoding="utf-8")
+        proc = run_cmd(
+            [check_repo / "scripts/check"],
+            env=base_env(
+                "CI",
+                "WAYLAND_DISPLAY",
+                "MAPLE_USE_CARGO_TEST",
+                "RUSTC_WRAPPER",
+                "CARGO_BUILD_RUSTC_WRAPPER",
+                "CARGO_TARGET_DIR",
+                "CARGO_BUILD_TARGET_DIR",
+                HOME=str(self.no_venv_home),
+                DISPLAY=":0",
+                CARGO_LOG=str(cargo_log),
+                PATH=f"{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
+            ),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        full_lines = cargo_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("clippy --locked --workspace --all-targets -- -D warnings", full_lines)
+        self.assertIn("test --locked -q --workspace", full_lines)
 
 
 if __name__ == "__main__":
