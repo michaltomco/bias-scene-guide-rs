@@ -5,6 +5,10 @@
 use crate::click_audio::SAMPLE_RATE;
 use crate::tab_timing::{BeatEvent, TabTimingMap, normalize_tempo};
 
+fn seconds_to_frames(offset_s: f64, speed: f64) -> usize {
+    (offset_s / speed * SAMPLE_RATE as f64).round() as usize
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CountInMode {
     PreRoll,
@@ -49,15 +53,11 @@ impl CountInPlan {
             for (beat, candidate) in self.beats.iter_mut().zip(candidates) {
                 beat.time_s = candidate.time_s;
             }
+            let speed = self.duration_song_s / self.duration_wall_s;
             self.beat_frames = self
                 .beats
                 .iter()
-                .map(|beat| {
-                    ((beat.time_s - self.pre_roll_start_s) * self.duration_wall_s
-                        / self.duration_song_s
-                        * SAMPLE_RATE as f64)
-                        .round() as usize
-                })
+                .map(|beat| seconds_to_frames(beat.time_s - self.pre_roll_start_s, speed))
                 .collect();
         }
         self
@@ -134,7 +134,6 @@ impl BeatSource {
         } else {
             1.0
         };
-        let frames = |offset: f64| (offset / speed * SAMPLE_RATE as f64).round() as usize;
         let duration_song_s = count as f64 * interval;
         let target_s = target_s.max(0.0);
         let auto_fallback_silent =
@@ -152,8 +151,10 @@ impl BeatSource {
             pre_roll_start_s,
             duration_song_s,
             duration_wall_s: duration_song_s / speed,
-            total_frames: frames(duration_song_s),
-            beat_frames: (0..count).map(|i| frames(i as f64 * interval)).collect(),
+            total_frames: seconds_to_frames(duration_song_s, speed),
+            beat_frames: (0..count)
+                .map(|i| seconds_to_frames(i as f64 * interval, speed))
+                .collect(),
             beats: (0..count)
                 .map(|i| BeatEvent {
                     time_s: origin + i as f64 * interval,

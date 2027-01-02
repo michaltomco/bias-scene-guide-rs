@@ -10,7 +10,7 @@ use crate::song_catalog::{
     track_title,
 };
 use crate::stems;
-use crate::tab_timing::{SyncAnchor, normalize_anchors};
+use crate::tab_timing::{SyncAnchor, normalize_anchors, round_cs};
 use crate::util;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -562,10 +562,6 @@ fn resolve_source_tab(songs_dir: &Path, slug: &str, tabs: &TabsCfg) -> Option<(P
 
 fn round_ms(t: f64) -> f64 {
     (t.max(0.0) * 1000.0).round() / 1000.0
-}
-
-fn round_cs(t: f64) -> f64 {
-    (t * 100.0).round() / 100.0
 }
 
 fn loop_coord_to_json(coord: Option<&LoopCoord>) -> Option<BundleLoopCoordJson> {

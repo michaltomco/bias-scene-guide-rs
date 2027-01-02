@@ -235,17 +235,28 @@ pub(crate) fn detect_entry_and_bpm(stereo_interleaved: &[f32]) -> (f64, f64) {
     (((entry_s * 1000.0).round() / 1000.0), normalize_tempo(bpm))
 }
 
-#[allow(clippy::too_many_arguments)] // Explicit timing inputs for slot layout & Count-In plan.
-fn prepare_slot_timing(
+struct SlotTimingInput<'a> {
     raw_frames: usize,
     orig_entry_s: f64,
     bpm: f64,
     count_in_beats: usize,
     sound: MetronomeSound,
     song_start_s: Option<f64>,
-    tab_timing: &TabTimingMap,
+    tab_timing: &'a TabTimingMap,
     silent_count_in: bool,
-) -> PreparedSlotLayout {
+}
+
+fn prepare_slot_timing(input: SlotTimingInput<'_>) -> PreparedSlotLayout {
+    let SlotTimingInput {
+        raw_frames,
+        orig_entry_s,
+        bpm,
+        count_in_beats,
+        sound,
+        song_start_s,
+        tab_timing,
+        silent_count_in,
+    } = input;
     let orig_entry_s = orig_entry_s.max(0.0);
     let max_click_len = crate::click_audio::make_click(sound, true, 1.0)
         .len()
@@ -260,7 +271,7 @@ fn prepare_slot_timing(
                             .abs()
                             < 0.5 =>
                 {
-                    (BeatSource::Tabs(tab_timing.clone()), ss + orig_entry_s)
+                    (BeatSource::from_timing(tab_timing, bpm), ss + orig_entry_s)
                 }
                 _ => (BeatSource::common_time(bpm), orig_entry_s),
             };
@@ -355,20 +366,6 @@ fn backing_sample(
     } else {
         (0.0, 0.0)
     }
-}
-
-fn tab_timing_differs(a: &TabTimingMap, b: &TabTimingMap) -> bool {
-    let sa = a.slots();
-    let sb = b.slots();
-    if sa.len() != sb.len() {
-        return true;
-    }
-    sa.iter().zip(sb.iter()).any(|(x, y)| {
-        x.bar_number != y.bar_number
-            || x.pass_num != y.pass_num
-            || x.start_time.to_bits() != y.start_time.to_bits()
-            || x.end_time.to_bits() != y.end_time.to_bits()
-    })
 }
 
 fn pad_backing_with_prefix(
@@ -1464,16 +1461,16 @@ impl ControllerWorker {
                 match raw_res {
                     Ok(raw) => {
                         let raw_frames = raw.len() / 2;
-                        let layout = Arc::new(prepare_slot_timing(
+                        let layout = Arc::new(prepare_slot_timing(SlotTimingInput {
                             raw_frames,
-                            rec_start_s,
+                            orig_entry_s: rec_start_s,
                             bpm,
                             count_in_beats,
                             sound,
                             song_start_s,
-                            &tab_timing,
+                            tab_timing: &tab_timing,
                             silent_count_in,
-                        ));
+                        }));
                         let padded = Arc::new(pad_backing_with_prefix(
                             &raw,
                             layout.prefix_frames,
@@ -1931,7 +1928,7 @@ impl ControllerWorker {
                 match session.add_loop(start_s, song_dur_s, &tab_timing) {
                     Ok(added) => {
                         if !tab_timing.slots().is_empty()
-                            && tab_timing_differs(&self.tab_timing, &tab_timing)
+                            && !self.tab_timing.same_timing(&tab_timing)
                         {
                             self.tab_timing = tab_timing;
                             self.prepared_cache.clear();
@@ -2774,16 +2771,16 @@ mod tests {
     fn test_prefix_padding_timing() {
         // At 120 BPM (0.5s/beat), 4 beats need 2.0s Count-In; Recording Start at 0.5s requires exact 1.5s prefix
         let raw_frames = SR as usize * 10;
-        let layout = prepare_slot_timing(
+        let layout = prepare_slot_timing(SlotTimingInput {
             raw_frames,
-            0.5,
-            120.0,
-            4,
-            MetronomeSound::Woodblock,
-            None,
-            &TabTimingMap::default(),
-            false,
-        );
+            orig_entry_s: 0.5,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
         assert_eq!(layout.prefix_frames, (1.5 * SR as f64).round() as usize);
         assert!((layout.prefix_s - 1.5).abs() < 1e-9);
         assert_eq!(layout.countin_times.len(), 4);
@@ -2799,16 +2796,16 @@ mod tests {
     fn test_prepare_slot_timing_uses_tabs_meter_with_count_in_override() {
         let timing = crate::tab_timing::test_timing(0.0, &[(1, 4, 4), (2, 6, 8), (3, 4, 4)]);
         // Bar 2 starts at 2.0s in 6/8 at 120 BPM -> eighth-note interval = 0.25s.
-        let layout = prepare_slot_timing(
-            SR as usize * 6,
-            2.0,
-            120.0,
-            4,
-            MetronomeSound::Woodblock,
-            Some(0.0),
-            &timing,
-            false,
-        );
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames: SR as usize * 6,
+            orig_entry_s: 2.0,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: Some(0.0),
+            tab_timing: &timing,
+            silent_count_in: false,
+        });
         assert_eq!(layout.countin_times.len(), 4);
         assert_eq!(layout.count_in_mode, CountInMode::PreRoll);
         assert_eq!(layout.prefix_frames, 0);
@@ -2820,32 +2817,32 @@ mod tests {
     fn test_prepare_slot_timing_preroll_and_silent_modes() {
         let raw_frames = SR as usize * 6;
         // PreRoll when orig_entry_s (2.0s) >= count-in duration (2.0s at 120 BPM, 4 beats)
-        let preroll = prepare_slot_timing(
+        let preroll = prepare_slot_timing(SlotTimingInput {
             raw_frames,
-            2.0,
-            120.0,
-            4,
-            MetronomeSound::Woodblock,
-            None,
-            &TabTimingMap::default(),
-            false,
-        );
+            orig_entry_s: 2.0,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
         assert_eq!(preroll.count_in_mode, CountInMode::PreRoll);
         assert_eq!(preroll.prefix_frames, 0);
         let backing = vec![0.4f32; preroll.total_frames * 2];
         assert_eq!(backing_sample(&backing, 0, 1.0, true, &preroll), (0.4, 0.4));
 
         // Automatic Silent fallback when orig_entry_s (0.5s) < count-in duration (2.0s)
-        let fallback = prepare_slot_timing(
+        let fallback = prepare_slot_timing(SlotTimingInput {
             raw_frames,
-            0.5,
-            120.0,
-            4,
-            MetronomeSound::Woodblock,
-            None,
-            &TabTimingMap::default(),
-            false,
-        );
+            orig_entry_s: 0.5,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
         assert_eq!(fallback.count_in_mode, CountInMode::Silent);
         assert_eq!(
             backing_sample(&backing, 0, 1.0, true, &fallback),
@@ -2856,16 +2853,16 @@ mod tests {
             (0.4, 0.4)
         );
         // Explicit silent_count_in = true mutes backing before entry_frame even with enough lead-in
-        let explicit_silent = prepare_slot_timing(
+        let explicit_silent = prepare_slot_timing(SlotTimingInput {
             raw_frames,
-            2.0,
-            120.0,
-            4,
-            MetronomeSound::Woodblock,
-            None,
-            &TabTimingMap::default(),
-            true,
-        );
+            orig_entry_s: 2.0,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: true,
+        });
         assert_eq!(explicit_silent.count_in_mode, CountInMode::Silent);
         assert_eq!(
             backing_sample(&backing, 0, 1.0, true, &explicit_silent),
@@ -2896,16 +2893,16 @@ mod tests {
     fn test_prepare_slot_timing_manual_bpm_overrides_tab_tempo() {
         let timing = crate::tab_timing::test_timing(0.0, &[(1, 4, 4), (2, 6, 8), (3, 4, 4)]);
         // Tab tempo at 2.0s is 120 BPM (6/8 -> 0.25s). Manual BPM 90 overrides to common-time 60/90s.
-        let layout = prepare_slot_timing(
-            SR as usize * 6,
-            2.0,
-            90.0,
-            4,
-            MetronomeSound::Woodblock,
-            Some(0.0),
-            &timing,
-            false,
-        );
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames: SR as usize * 6,
+            orig_entry_s: 2.0,
+            bpm: 90.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: Some(0.0),
+            tab_timing: &timing,
+            silent_count_in: false,
+        });
         assert_eq!(layout.countin_times.len(), 4);
         assert!((layout.countin_times[1] - layout.countin_times[0] - (60.0 / 90.0)).abs() < 1e-4);
     }
@@ -2957,16 +2954,16 @@ mod tests {
 
     #[test]
     fn test_live_click_player_switches_sound_in_place() {
-        let layout = prepare_slot_timing(
-            SR as usize * 4,
-            0.5,
-            120.0,
-            4,
-            MetronomeSound::Woodblock,
-            None,
-            &TabTimingMap::default(),
-            false,
-        );
+        let layout = prepare_slot_timing(SlotTimingInput {
+            raw_frames: SR as usize * 4,
+            orig_entry_s: 0.5,
+            bpm: 120.0,
+            count_in_beats: 4,
+            sound: MetronomeSound::Woodblock,
+            song_start_s: None,
+            tab_timing: &TabTimingMap::default(),
+            silent_count_in: false,
+        });
         let render = |sound: MetronomeSound| {
             let mut player = LiveClickPlayer::new(&layout);
             (0..layout.total_frames)

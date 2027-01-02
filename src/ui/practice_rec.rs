@@ -346,7 +346,7 @@ pub(super) fn fold_practice_events(events: &[PracticeEvent]) -> PracticeEventEff
                 ..
             } => {
                 eff.count_in_text =
-                    Some(Some(format!("Count-in {}/{}", beat_index + 1, total_beats)));
+                    Some(Some(format!("Count-In {}/{}", beat_index + 1, total_beats)));
                 eff.need_refresh = true;
             }
             PracticeEvent::CountInComplete => {
@@ -1649,7 +1649,7 @@ mod tests {
         }]);
         assert_eq!(
             waltz_tick.count_in_text,
-            Some(Some("Count-in 1/3".to_string()))
+            Some(Some("Count-In 1/3".to_string()))
         );
 
         let events = vec![

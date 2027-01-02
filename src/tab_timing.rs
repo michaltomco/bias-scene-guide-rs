@@ -194,6 +194,18 @@ impl TabTimingMap {
         &self.slots
     }
 
+    pub fn same_timing(&self, other: &Self) -> bool {
+        self.beats_per_measure == other.beats_per_measure
+            && self.slots.len() == other.slots.len()
+            && self.slots.iter().zip(other.slots.iter()).all(|(x, y)| {
+                x.bar_number == y.bar_number
+                    && x.pass_num == y.pass_num
+                    && x.start_time.to_bits() == y.start_time.to_bits()
+                    && x.end_time.to_bits() == y.end_time.to_bits()
+                    && x.beat_quarters.to_bits() == y.beat_quarters.to_bits()
+            })
+    }
+
     /// The bar number, pass and metric beat are all one-based.
     pub fn beat_time(&self, bar: i32, pass: i32, beat: usize) -> Option<f64> {
         let slot = self
