@@ -1085,12 +1085,65 @@ mod tests {
         SongCatalog::new(songs_file, songs_dir)
     }
 
-    fn make_headless_state_with_codec(
+    fn seed_catalog_with_tabs(
         root: &std::path::Path,
+        preset_tab_parts: serde_json::Value,
+    ) -> SongCatalog {
+        let songs_dir = root.join("songs");
+        fs::create_dir_all(songs_dir.join("song-a")).expect("song-a dir");
+        fs::create_dir_all(songs_dir.join("song-b")).expect("song-b dir");
+        fs::write(songs_dir.join("song-a/full.wav"), b"stub").expect("full a");
+        fs::write(songs_dir.join("song-a/no_bass.wav"), b"stub").expect("nb a");
+        fs::write(songs_dir.join("song-a/no_guitar.wav"), b"stub").expect("ng a");
+        fs::write(songs_dir.join("song-b/full.wav"), b"stub").expect("full b");
+        crate::tabs_session::write_minimal_gp_fixture(&songs_dir.join("song-a/tab.gp"));
+        crate::tabs_session::write_minimal_gp_fixture(&songs_dir.join("song-b/tab.gp"));
+
+        let songs_json = serde_json::json!({
+            "songs": [
+                {
+                    "slug": "song-a",
+                    "title": "Song A",
+                    "duration": 180.0,
+                    "tracks": {
+                        "full": "song-a/full.wav",
+                        "no_bass": "song-a/no_bass.wav",
+                        "no_guitar": "song-a/no_guitar.wav"
+                    },
+                    "tabs": {
+                        "file": "song-a/tab.gp",
+                        "default_part": 0
+                    }
+                },
+                {
+                    "slug": "song-b",
+                    "title": "Song B",
+                    "duration": 210.0,
+                    "tracks": {
+                        "full": "song-b/full.wav"
+                    },
+                    "tabs": {
+                        "file": "song-b/tab.gp",
+                        "default_part": 1
+                    }
+                }
+            ],
+            "preset_tab_parts": preset_tab_parts
+        });
+        let songs_file = root.join("songs.json");
+        fs::write(
+            &songs_file,
+            serde_json::to_string_pretty(&songs_json).unwrap(),
+        )
+        .expect("write songs.json");
+        SongCatalog::new(songs_file, songs_dir)
+    }
+
+    fn make_headless_state_with_catalog(
+        catalog: SongCatalog,
         codec: Arc<FakeAudioCodec>,
     ) -> (TempDir, AppState<FakePlayer>) {
         let tmp = TempDir::new("headless");
-        let catalog = seed_catalog(root);
         let fake_io = Arc::new(FakeAudioIo::ready_bias());
         let bias_library = BiasLibrarySnapshot {
             presets: vec![
@@ -1124,6 +1177,35 @@ mod tests {
             auto_switch: true,
         });
         (tmp, state)
+    }
+
+    fn make_headless_state_with_codec(
+        root: &std::path::Path,
+        codec: Arc<FakeAudioCodec>,
+    ) -> (TempDir, AppState<FakePlayer>) {
+        make_headless_state_with_catalog(seed_catalog(root), codec)
+    }
+
+    fn make_headless_state_with_tabs(
+        root: &std::path::Path,
+        preset_tab_parts: serde_json::Value,
+    ) -> (TempDir, AppState<FakePlayer>) {
+        let codec = Arc::new(FakeAudioCodec::with_default_duration_s(10.0));
+        make_headless_state_with_catalog(seed_catalog_with_tabs(root, preset_tab_parts), codec)
+    }
+
+    fn active_part_summary(state: &AppState<FakePlayer>) -> Option<(usize, String)> {
+        state
+            .tabs_session
+            .active_part()
+            .map(|part| (part.index, part.name.clone()))
+    }
+
+    fn player_load_count(state: &AppState<FakePlayer>) -> usize {
+        player_log(state)
+            .iter()
+            .filter(|call| call.starts_with("load("))
+            .count()
     }
 
     fn make_headless_state(root: &std::path::Path) -> (TempDir, AppState<FakePlayer>) {
@@ -1958,5 +2040,216 @@ mod tests {
         assert!(!state.tuner.muted_bias());
         assert!(switch_plan.activation.tuner_restored_bias_mute);
         assert_eq!(state.playback.state().transpose, 0);
+    }
+
+    #[test]
+    fn headless_initial_song_switch_resolves_tabs_part_or_default() {
+        let root = TempDir::new("tabs-initial-switch");
+        let (_tmp, mut state) = make_headless_state_with_tabs(
+            &root.0,
+            serde_json::json!({
+                "song-a": {
+                    "bass-uuid": 1
+                }
+            }),
+        );
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(PresetInfo {
+                uuid: "bass-uuid".to_string(),
+                name: "Bass Tone".to_string(),
+                bank: "AI Bass".to_string(),
+            }),
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        );
+        assert_eq!(plan.activation.kind, SongActivationKind::Switch);
+        assert_eq!(
+            active_part_summary(&state),
+            Some((1, "Bass".to_string())),
+            "initial Song switch must select the Preset's preferred Part"
+        );
+        assert_eq!(player_load_count(&state), 1);
+
+        let plan = activate_song_default(&mut state, "song-b");
+        assert_eq!(plan.activation.kind, SongActivationKind::Switch);
+        assert_eq!(
+            active_part_summary(&state),
+            Some((1, "Bass".to_string())),
+            "initial Song switch without preset_tab_parts must fall back to default_part"
+        );
+        assert_eq!(player_load_count(&state), 2);
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(PresetInfo {
+                uuid: "guitar-uuid".to_string(),
+                name: "Guitar Tone".to_string(),
+                bank: "AI Guitar".to_string(),
+            }),
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        );
+        assert_eq!(plan.activation.kind, SongActivationKind::Switch);
+        assert_eq!(
+            active_part_summary(&state),
+            Some((0, "Lead Guitar".to_string())),
+            "initial Song switch with unmapped Preset must fall back to default_part"
+        );
+        assert_eq!(player_load_count(&state), 3);
+    }
+
+    #[test]
+    fn headless_same_song_preset_refresh_switches_and_clears_tabs_part() {
+        let root = TempDir::new("tabs-preset-refresh");
+        let (_tmp, mut state) = make_headless_state_with_tabs(
+            &root.0,
+            serde_json::json!({
+                "song-a": {
+                    "bass-uuid": 1,
+                    "guitar-uuid": 0
+                }
+            }),
+        );
+        let neutral_preset = PresetInfo {
+            uuid: "neutral-uuid".to_string(),
+            name: "Neutral Tone".to_string(),
+            bank: "AI Guitar".to_string(),
+        };
+        state.bias_library.presets.push(neutral_preset.clone());
+
+        let _ = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(PresetInfo {
+                uuid: "bass-uuid".to_string(),
+                name: "Bass Tone".to_string(),
+                bank: "AI Bass".to_string(),
+            }),
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        );
+        assert_eq!(active_part_summary(&state), Some((1, "Bass".to_string())));
+        let loads_before = player_load_count(&state);
+        assert_eq!(loads_before, 1);
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(PresetInfo {
+                uuid: "guitar-uuid".to_string(),
+                name: "Guitar Tone".to_string(),
+                bank: "AI Guitar".to_string(),
+            }),
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        );
+        assert_eq!(plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&state),
+            Some((0, "Lead Guitar".to_string())),
+            "same-Song Preset refresh must switch to newly preferred Part"
+        );
+        assert_eq!(player_load_count(&state), loads_before);
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(PresetInfo {
+                uuid: "bass-uuid".to_string(),
+                name: "Bass Tone".to_string(),
+                bank: "AI Bass".to_string(),
+            }),
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        );
+        assert_eq!(plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&state),
+            Some((1, "Bass".to_string())),
+            "same-Song Preset refresh must switch back to Bass preferred Part"
+        );
+        assert_eq!(player_load_count(&state), loads_before);
+
+        let plan = state.switch_song(
+            "song-a",
+            ActivationTarget::StandalonePreset(neutral_preset),
+            NavigationOrigin::UserNavigation,
+            false,
+            false,
+        );
+        assert_eq!(plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&state),
+            Some((0, "Lead Guitar".to_string())),
+            "same-Song Preset refresh to unmapped Preset must clear back to default_part"
+        );
+        assert_eq!(player_load_count(&state), loads_before);
+    }
+
+    #[test]
+    fn headless_instrument_detection_switch_updates_tabs_part_preferred_and_fallback() {
+        // Preferred Part path: intentionally inverted mapping proves preset_tab_parts wins.
+        let pref_root = TempDir::new("tabs-inst-detect-pref");
+        let (_tmp, mut pref_state) = make_headless_state_with_tabs(
+            &pref_root.0,
+            serde_json::json!({
+                "song-a": {
+                    "bass-uuid": 0,
+                    "guitar-uuid": 1
+                }
+            }),
+        );
+        pref_state
+            .setup_session
+            .set_last_preset_fallbacks("bass-uuid", "guitar-uuid");
+        let _ = activate_song_default(&mut pref_state, "song-a");
+        let pref_loads = player_load_count(&pref_state);
+
+        let bass_plan = pref_state.apply_detected_instrument_switch(DetectedInstrument::Bass);
+        assert_eq!(bass_plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&pref_state),
+            Some((0, "Lead Guitar".to_string())),
+            "Bass Instrument Detection switch must honor bass-uuid preferred Part"
+        );
+        assert_eq!(player_load_count(&pref_state), pref_loads);
+
+        let gtr_plan = pref_state.apply_detected_instrument_switch(DetectedInstrument::Guitar);
+        assert_eq!(gtr_plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&pref_state),
+            Some((1, "Bass".to_string())),
+            "Guitar Instrument Detection switch must honor guitar-uuid preferred Part"
+        );
+        assert_eq!(player_load_count(&pref_state), pref_loads);
+
+        // Fallback path: with no preset_tab_parts entry, Instrument name selects Part.
+        let fallback_root = TempDir::new("tabs-inst-detect-fallback");
+        let (_tmp, mut fallback_state) =
+            make_headless_state_with_tabs(&fallback_root.0, serde_json::json!({}));
+        let _ = activate_song_default(&mut fallback_state, "song-a");
+        let fallback_loads = player_load_count(&fallback_state);
+
+        let bass_plan = fallback_state.apply_detected_instrument_switch(DetectedInstrument::Bass);
+        assert_eq!(bass_plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&fallback_state),
+            Some((1, "Bass".to_string())),
+            "Bass Instrument Detection without preset_tab_parts must fall back to Bass Part"
+        );
+        assert_eq!(player_load_count(&fallback_state), fallback_loads);
+
+        let gtr_plan = fallback_state.apply_detected_instrument_switch(DetectedInstrument::Guitar);
+        assert_eq!(gtr_plan.activation.kind, SongActivationKind::Refresh);
+        assert_eq!(
+            active_part_summary(&fallback_state),
+            Some((0, "Lead Guitar".to_string())),
+            "Guitar Instrument Detection without preset_tab_parts must fall back to Guitar Part"
+        );
+        assert_eq!(player_load_count(&fallback_state), fallback_loads);
     }
 }
