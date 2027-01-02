@@ -363,14 +363,15 @@ fn collect_buttons_with_label(root: &Widget, target: &str, out: &mut Vec<Button>
     }
 }
 
-fn pump_gtk() {
+pub(in crate::ui) fn pump_gtk() {
     let ctx = glib::MainContext::default();
     while ctx.iteration(false) {}
 }
 
-#[test]
-fn test_recording_mode_reentrancy_and_ui_boundary() {
-    crate::tab_view::tests::with_gtk_thread(|| {
+pub(in crate::ui) fn with_test_rec_app(
+    f: impl FnOnce(Rc<RefCell<App>>, &std::path::Path) + Send + 'static,
+) {
+    crate::tab_view::tests::with_gtk_thread(move || {
         let tmp = std::env::temp_dir().join(format!(
             "maple-rec-ui-test-{}-{}",
             std::process::id(),
@@ -380,8 +381,17 @@ fn test_recording_mode_reentrancy_and_ui_boundary() {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let _reset = shell::TestUiReset;
         let app = build_test_rec_app(&tmp);
-        let (_rec_dir, t1_id, t2_id) = seed_test_rec_song(&app, &tmp);
+        f(app, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+    });
+}
+
+#[test]
+fn test_recording_mode_reentrancy_and_ui_boundary() {
+    with_test_rec_app(|app, tmp| {
+        let (_rec_dir, t1_id, t2_id) = seed_test_rec_song(&app, tmp);
         app.borrow_mut().core.setup_session.set_auto_switch(true);
 
         let reentrant_hits = Rc::new(Cell::new(0usize));
@@ -509,13 +519,24 @@ fn test_recording_mode_reentrancy_and_ui_boundary() {
             "expected loop 1 ungrouped back to its own scene"
         );
 
-        // 6. Toggle Recording Mode closed.
+        // 6. The picker close signal must already see Recording Mode closed.
+        let views = shell::try_ui_shell().unwrap();
+        let rec = &views.recording;
+        set_rec_scene_picker_open(&app, true);
+        assert!(rec.scene_picker_box.get_visible());
+        let open_at_picker_close = Rc::new(Cell::new(None));
+        rec.scene_picker_box.connect_visible_notify({
+            let app = app.clone();
+            let observed = open_at_picker_close.clone();
+            move |_| observed.set(Some(app.borrow().rec_open()))
+        });
         set_rec_open(&app, false);
+        assert_eq!(open_at_picker_close.get(), Some(false));
+        assert!(!rec.scene_picker_box.get_visible());
+        assert!(!rec.drawer.get_visible());
         pump_gtk();
         assert!(!app.borrow().rec_open());
         assert!(!app.borrow().core.setup_session.is_rec_dry_monitor_active());
-
-        let _ = std::fs::remove_dir_all(&tmp);
     });
 }
 
@@ -525,6 +546,7 @@ fn recording_plain_di_drawer_dispatches_only_dry_and_restore_switches() {
     use crate::setup_session::test_support::{activate_preset, dry_library, recording_fixture};
 
     crate::tab_view::tests::with_gtk_thread(|| {
+        let _reset = shell::TestUiReset;
         let fx = recording_fixture("plain_di_drawer");
         let app = build_test_rec_app(&fx.dir);
         app.borrow_mut().core.setup_session.set_auto_switch(true);

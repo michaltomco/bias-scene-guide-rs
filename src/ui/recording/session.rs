@@ -70,46 +70,38 @@ pub(in crate::ui) fn handle_rec_event(app: &Rc<RefCell<App>>, ev: RecordingContr
             refresh_rec_controls_app(app);
         }
         RecordingControllerEvent::CaptureStopped => {
-            let (wf_opt, deferred) = {
+            let wf_opt = {
                 let mut a = app.borrow_mut();
                 a.rec_play_pos_s = None;
                 a.rec_play_mode = WaveformPlayMode::Idle;
                 a.rec_anim_active = false;
-                let wf_opt = shell::try_ui_shell().map(|v| v.recording.waveform.clone());
-                let outcome =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingCaptureEnded);
-                let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-                (wf_opt, deferred)
+                shell::try_ui_shell().map(|v| v.recording.waveform.clone())
             };
             update_rec_meter_app(-99.0);
             if let Some(wf) = wf_opt {
                 wf.set_playhead(None, WaveformPlayMode::Idle);
             }
-            run_deferred_ui_actions(app, deferred);
+            dispatch_playback(app, PlaybackIntent::RecordingCaptureEnded);
             rebuild_rec_slot_pills(app);
             rebuild_rec_takes(app);
         }
         RecordingControllerEvent::PreviewStopped => {
-            let (wf_opt, deferred) = {
+            let wf_opt = {
                 let mut a = app.borrow_mut();
                 let snap = a.rec_controller().snapshot();
-                let wf_opt = if snap.playing_preview_id.is_none() {
+                if snap.playing_preview_id.is_none() {
                     a.rec_play_pos_s = None;
                     a.rec_play_mode = WaveformPlayMode::Idle;
                     a.rec_anim_active = false;
                     shell::try_ui_shell().map(|v| v.recording.waveform.clone())
                 } else {
                     None
-                };
-                let outcome =
-                    dispatch_playback_borrowed(&mut a, PlaybackIntent::RecordingPreviewEnded);
-                let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-                (wf_opt, deferred)
+                }
             };
             if let Some(wf) = wf_opt {
                 wf.set_playhead(None, WaveformPlayMode::Idle);
             }
-            run_deferred_ui_actions(app, deferred);
+            dispatch_playback(app, PlaybackIntent::RecordingPreviewEnded);
             rebuild_rec_takes(app);
         }
     }
@@ -189,20 +181,12 @@ pub(in crate::ui) fn set_rec_open_with(
         if app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, false);
         }
-        let (drawer_opt, deferred) = {
-            let mut a = app.borrow_mut();
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::OpenRecordingDrawer);
-            let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            (drawer_opt, deferred)
-        };
-        if let Some(d) = drawer_opt {
-            d.set_visible(true);
+        dispatch_playback(app, PlaybackIntent::OpenRecordingDrawer);
+        if let Some(views) = shell::try_ui_shell() {
+            views.recording.drawer.set_visible(true);
         }
-        refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
         refresh_rec_layout_app();
-        run_deferred_ui_actions(app, deferred);
         load_rec_slots_for_song(app, None);
         let snap = app.borrow().rec_controller().snapshot();
         apply_rec_loop_scene(app, &snap, snap.selected_loop_idx, send);
@@ -212,34 +196,19 @@ pub(in crate::ui) fn set_rec_open_with(
         update_window_geometry(app);
     } else {
         stop_nudge_repeat();
-        set_rec_scene_picker_open(app, false);
-        let (drawer_opt, tl_opt, deferred, close_plan) = {
+        {
             let mut a = app.borrow_mut();
-            let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::CloseRecordingDrawer);
-            a.rec_anim_active = false;
-            let close_plan = a.core.dropdowns.close_overlay(OverlayId::RecTabParts);
             a.rec_explicit_dir = None;
             a.rec_play_pos_s = None;
             a.rec_play_mode = WaveformPlayMode::Idle;
-            let drawer_opt = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
-            let tl_opt = shell::try_ui_shell().map(|v| v.transport.timeline.clone());
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            (drawer_opt, tl_opt, deferred, close_plan)
-        };
-        execute_dropdown_plan(app, close_plan);
-        if let Some(d) = drawer_opt {
-            d.set_visible(false);
         }
-        if let Some(tl) = tl_opt {
-            tl.queue_draw();
+        dispatch_playback(app, PlaybackIntent::CloseRecordingDrawer);
+        if let Some(views) = shell::try_ui_shell() {
+            views.transport.timeline.queue_draw();
         }
-        refresh_rec_btn_app(app);
         refresh_tab_toolbar_btn_visibility(&app.borrow());
-        run_deferred_ui_actions(app, deferred);
         if !app.borrow().core.dropdowns.is_tabs_open() {
             set_tabs_open(app, true);
-        } else {
-            update_window_geometry(app);
         }
     }
 }
@@ -260,25 +229,16 @@ pub(in crate::ui) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: Re
         );
     }
     // Default Audio Mix to no_<instrument> when launched via --record
-    let deferred = {
-        let mut a = app.borrow_mut();
-        if let Some(s) = a.core.setup_session.song() {
-            let no_inst = format!("no_{}", a.core.setup_session.timeline_inst());
-            if s.tracks.contains_key(&no_inst) {
-                let outcome = dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::SetAudioMix { mix_mode: no_inst },
-                );
-                Some(apply_dirty_ui_borrowed(&mut a, &outcome))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+    let mix_mode = {
+        let a = app.borrow();
+        let setup = &a.core.setup_session;
+        setup.song().and_then(|song| {
+            let mode = format!("no_{}", setup.timeline_inst());
+            song.tracks.contains_key(&mode).then_some(mode)
+        })
     };
-    if let Some(d) = deferred {
-        run_deferred_ui_actions(app, d);
+    if let Some(mix_mode) = mix_mode {
+        dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode });
     }
     app.borrow_mut().rec_explicit_dir = req.explicit_dir.clone();
     set_rec_open(app, true);

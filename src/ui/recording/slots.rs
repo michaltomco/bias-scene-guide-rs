@@ -491,23 +491,20 @@ pub(in crate::ui) fn select_rec_slot_inner(
     idx: usize,
     preserve_status: bool,
 ) {
-    let (deferred, snap) = {
+    let snap = {
         let mut a = app.borrow_mut();
         if a.rec_running() {
             return;
         }
         let outcome = a.core.stop_take_preview();
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
+        a.apply_playback_outcome(&outcome);
         let Ok(snap) = a.rec_controller().select_loop(idx, preserve_status) else {
-            drop(a);
-            run_deferred_ui_actions(app, deferred);
             return;
         };
         a.rec_play_pos_s = None;
         a.rec_play_mode = WaveformPlayMode::Idle;
-        (deferred, snap)
+        snap
     };
-    run_deferred_ui_actions(app, deferred);
     apply_rec_loop_scene(app, &snap, idx, send_target);
     if let Some(views) = shell::try_ui_shell() {
         views

@@ -189,7 +189,7 @@ pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
-        let deferred = {
+        let snap = {
             let mut a = app_c.borrow_mut();
             if a.play_metro().is_count_in_active() {
                 refresh_count_in_badge(&a);
@@ -202,22 +202,15 @@ pub(super) fn ensure_count_in_ui_timer(app: &Rc<RefCell<App>>) {
             if snap.playing {
                 snap_tab_clock(&mut a, Some(snap.pos));
             }
-            let outcome = dispatch_playback_borrowed(
-                &mut a,
-                PlaybackIntent::CountInFinished {
-                    pos_s: snap.pos,
-                    playing: snap.playing,
-                },
-            );
-            apply_dirty_ui_borrowed(&mut a, &outcome)
+            snap
         };
-        let mut adjusted = deferred;
-        if adjusted.dirty.contains(DirtyUi::TAB_ANIM)
-            && !app_c.borrow().core.dropdowns.is_tabs_open()
-        {
-            adjusted.skip_tab_anim = true;
-        }
-        run_deferred_ui_actions(&app_c, adjusted);
+        dispatch_playback(
+            &app_c,
+            PlaybackIntent::CountInFinished {
+                pos_s: snap.pos,
+                playing: snap.playing,
+            },
+        );
         ControlFlow::Break
     });
     if let Some(rt) = shell::try_ui_runtime() {
@@ -297,16 +290,16 @@ pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
         if !enabled {
             app.borrow_mut().licks.ephemeral_loop_draft.clear();
         }
-        let _ = dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
+        dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
         refresh_lick_ab_controls(&app.borrow());
         return;
     }
-    let _ = dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
+    dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
     rebuild_loop_rows(app);
 }
 
 pub(super) fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
-    let _ = dispatch_playback(
+    dispatch_playback(
         app,
         PlaybackIntent::SelectLoop {
             loop_id: loop_id.to_string(),
@@ -322,82 +315,70 @@ pub(super) fn add_loop_from_range(
     seek: bool,
     custom_label: Option<String>,
 ) {
-    let (added, deferred_opt) = {
+    if app.borrow().licks.in_lick_mode() {
+        let outcome = dispatch_playback(
+            app,
+            PlaybackIntent::SetLickEphemeralLoop {
+                start_s: raw_start,
+                end_s: raw_end,
+                seek,
+            },
+        );
         let mut a = app.borrow_mut();
-        if a.licks.in_lick_mode() {
-            let outcome = dispatch_playback_borrowed(
-                &mut a,
-                PlaybackIntent::SetLickEphemeralLoop {
-                    start_s: raw_start,
-                    end_s: raw_end,
-                    seek,
-                },
-            );
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            a.licks.ephemeral_loop_draft.mark_a = a.pb().loop_range.map(|(la, _)| la);
-            (outcome.rejected_reason.is_none(), Some(deferred))
-        } else {
-            let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
-                return;
-            };
-            ensure_song_tabs_loaded(&mut a);
-            let grid = current_beat_grid(&a);
-            let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
-                return;
-            };
-            let label = custom_label
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
-            let start_s = s_step.start_s;
-            let item = SavedLoop {
-                id: String::new(),
-                label,
-                start_s,
-                end_s: e_step.end_s,
-                start_coord: s_step.to_coord(),
-                end_coord: e_step.to_coord(),
-                mastery: crate::song_catalog::MasteryState::NotStarted,
-                best_clean_speed_pct: None,
-                practice_time_s: 0,
-                last_practiced_at: None,
-            };
-            match a.core.catalog.add_song_loop(&slug, item) {
-                Ok(saved) => {
-                    a.refresh_active_song_loops();
-                    let added_spec = saved.last().map(|l| LoopSpec {
-                        id: l.id.clone(),
-                        start_s: l.start_s,
-                        end_s: l.end_s,
-                    });
-                    a.editing_loop_id = None;
-                    if let Some(sw) = shell::ui_widgets() {
-                        *sw.editing_loop_entry.borrow_mut() = None;
-                    }
-                    if let Some(loop_spec) = added_spec {
-                        let outcome = dispatch_playback_borrowed(
-                            &mut a,
-                            PlaybackIntent::AddLoop { loop_spec, seek },
-                        );
-                        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-                        (true, Some(deferred))
-                    } else {
-                        (true, None)
-                    }
-                }
-                Err(e) => {
-                    eprintln!("failed to add Loop for '{slug}': {e}");
-                    (false, None)
-                }
-            }
+        a.licks.ephemeral_loop_draft.mark_a = a.pb().loop_range.map(|(la, _)| la);
+        if outcome.rejected_reason.is_some() {
+            return;
         }
-    };
-    if let Some(deferred) = deferred_opt {
-        run_deferred_ui_actions(app, deferred);
+    } else {
+        let mut a = app.borrow_mut();
+        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
+            return;
+        };
+        ensure_song_tabs_loaded(&mut a);
+        let grid = current_beat_grid(&a);
+        let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
+            return;
+        };
+        let label = custom_label
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| metronome::format_default_loop_label(s_step, e_step));
+        let start_s = s_step.start_s;
+        let item = SavedLoop {
+            id: String::new(),
+            label,
+            start_s,
+            end_s: e_step.end_s,
+            start_coord: s_step.to_coord(),
+            end_coord: e_step.to_coord(),
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
+        };
+        let saved = match a.core.catalog.add_song_loop(&slug, item) {
+            Ok(saved) => saved,
+            Err(e) => {
+                eprintln!("failed to add Loop for '{slug}': {e}");
+                return;
+            }
+        };
+        a.refresh_active_song_loops();
+        let added_spec = saved.last().map(|l| LoopSpec {
+            id: l.id.clone(),
+            start_s: l.start_s,
+            end_s: l.end_s,
+        });
+        a.editing_loop_id = None;
+        if let Some(sw) = shell::ui_widgets() {
+            *sw.editing_loop_entry.borrow_mut() = None;
+        }
+        drop(a);
+        if let Some(loop_spec) = added_spec {
+            dispatch_playback(app, PlaybackIntent::AddLoop { loop_spec, seek });
+        }
     }
-    if added {
-        rebuild_loop_rows(app);
-        reposition_open_toolbar_dropdowns(&app.borrow());
-    }
+    rebuild_loop_rows(app);
+    reposition_open_toolbar_dropdowns(&app.borrow());
 }
 
 pub(super) fn compute_nudged_loop(
@@ -457,15 +438,11 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
             Ok(saved) => {
                 let _ = saved;
                 a.refresh_active_song_loops();
-                let outcome = dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::NudgeSelectedLoop {
-                        is_start,
-                        new_start_s,
-                        new_end_s,
-                    },
-                );
-                let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+                a.dispatch_playback(PlaybackIntent::NudgeSelectedLoop {
+                    is_start,
+                    new_start_s,
+                    new_end_s,
+                });
                 true
             }
             Err(e) => {
@@ -543,13 +520,9 @@ pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
                         *sw.editing_loop_entry.borrow_mut() = None;
                     }
                 }
-                let outcome = dispatch_playback_borrowed(
-                    &mut a,
-                    PlaybackIntent::DeleteLoop {
-                        loop_id: loop_id.to_string(),
-                    },
-                );
-                let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+                a.dispatch_playback(PlaybackIntent::DeleteLoop {
+                    loop_id: loop_id.to_string(),
+                });
                 sync_tab_loops(&a);
                 refresh_player_widgets(&a);
                 true
@@ -912,14 +885,10 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
         }
         let snapped =
             crate::playback_coordinator::clamp_speed_for_mode(pct / 100.0, a.licks.in_lick_mode());
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::SetLoopSpeed {
-                speed: snapped,
-                source: SpeedChangeSource::Slider,
-            },
-        );
-        let _ = apply_dirty_ui_borrowed(&mut a, &outcome);
+        let outcome = a.dispatch_playback(PlaybackIntent::SetLoopSpeed {
+            speed: snapped,
+            source: SpeedChangeSource::Slider,
+        });
         if outcome.speed_locked {
             refresh_loop_speed_widgets(&a);
         }

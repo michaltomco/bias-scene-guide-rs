@@ -7,7 +7,7 @@ mod takes;
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) use controls::{
     refresh_rec_btn_app, refresh_rec_controls_app, refresh_rec_layout, refresh_rec_layout_app,

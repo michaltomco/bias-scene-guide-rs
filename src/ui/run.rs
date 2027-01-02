@@ -370,7 +370,7 @@ pub fn run(
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::StopLickPreview => {
-                    let _ = dispatch_playback(&app_k, PlaybackIntent::StopLickPreview);
+                    dispatch_playback(&app_k, PlaybackIntent::StopLickPreview);
                     return glib::Propagation::Stop;
                 }
                 EscapeAction::CancelTabLoopPick => {
@@ -581,10 +581,10 @@ pub fn run(
     let rt_cl = ui_runtime.clone();
     win.connect_close_request(move |_| {
         flush_prefs_save(&app_cl);
-        let (close_plan, monitor_plan) = {
+        let monitor_plan = app_cl.borrow_mut().core.setup_session.close_rec_drawer();
+        dispatch_playback(&app_cl, PlaybackIntent::Shutdown);
+        let close_plan = {
             let mut a = app_cl.borrow_mut();
-            let monitor_plan = a.core.setup_session.close_rec_drawer();
-            let _ = dispatch_playback_borrowed(&mut a, PlaybackIntent::Shutdown);
             a.recall.shutdown();
             a.core.tuner.shutdown();
             a.stem_runner.cancel();
@@ -597,7 +597,7 @@ pub fn run(
             if let Some(h) = a.inst_detect.cal_handle.take() {
                 h.cancel();
             }
-            (a.core.dropdowns.force_close_all(), monitor_plan)
+            a.core.dropdowns.force_close_all()
         };
         if monitor_plan.midi_switch.is_some() {
             execute_scene_plan(&app_cl, monitor_plan);

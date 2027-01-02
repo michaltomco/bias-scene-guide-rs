@@ -309,8 +309,14 @@ fn runtime_rolls_back_and_surfaces_typed_rejections_and_banners() {
     let o = h.rt.handle(PlaybackIntent::StartPracticeCapture(
         PracticeCaptureStart::BiasUnavailable,
     ));
-    assert_eq!(o.rejected_reason, Some(RejectReason::BiasUnavailable));
-    assert!(o.bias_banner);
+    assert_eq!(
+        o,
+        RuntimeOutcome {
+            rejected_reason: Some(RejectReason::BiasUnavailable),
+            bias_banner: true,
+            ..Default::default()
+        }
+    );
 
     // PracticeEngine unavailable rolls back cleanly after preempting LickPreview.
     let _ =
@@ -388,6 +394,16 @@ fn runtime_fans_out_volume_mute_metronome_transpose_and_live_rec_mix_decode() {
     assert_eq!(o.dirty, DirtyUi::TRANSPORT | DirtyUi::TAB_TRANSPOSE);
     assert_eq!(h.rt.state().transpose, 12);
     assert_eq!(h.rt.engines().player.transposes.last(), Some(&12));
+    let reset = h.rt.handle(PlaybackIntent::SetTranspose {
+        semitones: DEFAULT_TRANSPOSE,
+    });
+    assert_eq!(
+        reset,
+        RuntimeOutcome {
+            dirty: DirtyUi::TRANSPORT | DirtyUi::TAB_TRANSPOSE,
+            ..Default::default()
+        }
+    );
 
     // Metronome toggle fans out directly to RecordingController + PlayMetronome.
     let o = h.rt.handle(PlaybackIntent::ToggleMetronome);
@@ -431,6 +447,85 @@ fn runtime_fans_out_volume_mute_metronome_transpose_and_live_rec_mix_decode() {
             .contains(DirtyUi::WAVEFORM | DirtyUi::RECORDING | DirtyUi::TRANSPORT)
     );
     assert_eq!(h.rt.engines().player.mixes, vec!["no_bass".to_string()]);
+}
+
+#[test]
+fn runtime_loop_edits_refresh_controls_without_starting_playback() {
+    let mut h = loaded_runtime();
+    h.rt.handle(PlaybackIntent::SelectLoop {
+        loop_id: "l1".into(),
+    });
+    let speed = h.rt.handle(PlaybackIntent::SetLoopSpeed {
+        speed: 0.8,
+        source: SpeedChangeSource::Slider,
+    });
+    assert_eq!(
+        speed,
+        RuntimeOutcome {
+            dirty: DirtyUi::LOOP,
+            ..Default::default()
+        }
+    );
+
+    let sync = h.rt.handle(PlaybackIntent::SyncLoops {
+        loops: vec![LoopSpec {
+            id: "l1".into(),
+            start_s: 19.0,
+            end_s: 30.0,
+        }],
+        seek_to_start: false,
+    });
+    let refresh = RuntimeOutcome {
+        dirty: DirtyUi::LOOP | DirtyUi::TRANSPORT,
+        ..Default::default()
+    };
+    assert_eq!(sync, refresh);
+    assert_eq!(h.rt.state().loop_range, Some((19.0, 30.0)));
+
+    let delete = h.rt.handle(PlaybackIntent::DeleteLoop {
+        loop_id: "l1".into(),
+    });
+    assert_eq!(delete, refresh);
+    assert!(!h.rt.state().loop_enabled);
+}
+
+#[test]
+fn runtime_nudging_the_loop_start_cancels_a_silent_count_in_without_restarting_it() {
+    let mut h = loaded_runtime();
+    h.rt.handle(PlaybackIntent::SelectLoop {
+        loop_id: "l1".into(),
+    });
+    h.rt.handle(PlaybackIntent::ToggleSilentCountIn);
+    let start = h.rt.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert_eq!(start.start_count_in_at, Some(20.0));
+
+    let nudge = h.rt.handle(PlaybackIntent::NudgeSelectedLoop {
+        is_start: true,
+        new_start_s: 21.0,
+        new_end_s: 30.0,
+    });
+    assert_eq!(
+        nudge,
+        RuntimeOutcome {
+            dirty: DirtyUi::LOOP | DirtyUi::TRANSPORT | DirtyUi::TAB_ANIM,
+            snap_pos: Some(21.0),
+            cancel_count_in: true,
+            ..Default::default()
+        }
+    );
+    assert!(!h.rt.state().playing);
+}
+
+#[test]
+fn runtime_update_scene_markers_emits_no_outcome_follow_ups() {
+    let mut h = loaded_runtime();
+    let o = h.rt.handle(PlaybackIntent::UpdateSceneMarkers {
+        times: vec![5.0, 12.0],
+    });
+    assert_eq!(o, RuntimeOutcome::default());
+    assert_eq!(h.rt.state().scene_marker_times, vec![5.0, 12.0]);
 }
 
 #[test]

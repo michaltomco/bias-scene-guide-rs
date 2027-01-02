@@ -1473,9 +1473,20 @@ where
     }
 
     fn request_loop_count_in(&mut self, loop_start_s: f64, outcome: &mut RuntimeOutcome) {
+        let mode = if self.state.loop_silent_count_in {
+            CountInMode::Silent
+        } else {
+            CountInMode::PreRoll
+        };
         self.engines.player.clear_ab_loop(false);
         outcome.cancel_count_in = false;
         outcome.start_count_in_at = Some(loop_start_s);
+        self.state.last_loop_check_pos = Some(loop_start_s);
+        self.state.owner = AudioOwner::LoopCountIn { mode };
+        self.state.playing = true;
+        if mode == CountInMode::Silent {
+            self.state.position_s = loop_start_s;
+        }
         outcome.dirty |= DirtyUi::TRANSPORT
             | DirtyUi::TAB_ANIM
             | DirtyUi::AUTO_SCENE

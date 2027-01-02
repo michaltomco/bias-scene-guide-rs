@@ -25,169 +25,11 @@ pub(super) struct TransportView {
     pub(super) metro: MetronomePopoverView,
 }
 
-#[derive(Default)]
-pub(super) struct DeferredUiActions {
-    pub(super) dirty: DirtyUi,
-    pub(super) start_count_in_at: Option<f64>,
-    pub(super) rec_mix_decode: Option<String>,
-    pub(super) rebuild_practice_pills: bool,
-    pub(super) skip_tab_anim: bool,
-}
-
-pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> DeferredUiActions {
-    let dirty = outcome.dirty;
-    if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
-        // A Song change can close the drawer without a user close action.
-        // Never restore the previous Song over the new setup.
-        a.core.setup_session.reset_recording_on_song_reload();
-    }
-    let mut deferred = DeferredUiActions {
-        dirty,
-        ..DeferredUiActions::default()
-    };
-
-    if let Some(pos_s) = outcome.snap_pos {
-        snap_tab_clock(a, Some(pos_s));
-    }
-    if outcome.cancel_count_in {
-        cancel_loop_count_in(a);
-    }
-    if outcome.cleared_practice_passes {
-        a.practice_count_in_text = None;
-        a.practice_error_msg = None;
-        deferred.rebuild_practice_pills = true;
-    }
-    if outcome.bias_banner {
-        a.practice_banner_override = Some(crate::practice_rec::BIAS_UNAVAILABLE_BANNER.to_string());
-    }
-    deferred.start_count_in_at = outcome.start_count_in_at;
-    deferred.rec_mix_decode = outcome.rec_mix_decode.clone();
-
-    if dirty.contains(DirtyUi::WAVEFORM) {
-        let mix_mode = a.pb().mix_mode.clone();
-        if mix_mode != "full" {
-            a.core.mix_inst = mix_mode
-                .strip_prefix("no_")
-                .unwrap_or(&mix_mode)
-                .to_string();
-        }
-        sync_timeline_waveform_borrowed(a);
-    }
-    if dirty.contains(DirtyUi::TAB_TRANSPOSE) {
-        let tr = a.pb().transpose;
-        let plan = a.core.tabs_session.set_transpose(tr);
-        execute_tabs_plan(a, plan);
-        if let Some(views) = shell::try_ui_shell() {
-            views.tabs.canvas.set_transpose(tr);
-        }
-    }
-    if dirty.contains(DirtyUi::TRANSPORT) {
-        super::instrument_detection::sync_detector_session_busy(a);
-    }
-    if dirty.contains(DirtyUi::TAB_ANIM) && !a.pb().playing {
-        a.anim_active = false;
-    }
-    if dirty.contains(DirtyUi::LOOP) {
-        update_loop_controls(a);
-        refresh_loop_speed_widgets(a);
-        refresh_loop_btn(a);
-        refresh_tab_loop_widgets(a);
-    }
-    if dirty.contains(DirtyUi::PRACTICE) {
-        refresh_practice_ui(a);
-    }
-    if dirty.contains(DirtyUi::TRANSPORT) {
-        refresh_count_in_badge(a);
-        refresh_player_widgets(a);
-        refresh_playback_vol_widgets(a);
-        refresh_transpose_widgets(a);
-    }
-
-    deferred
-}
-
-pub(super) fn run_deferred_ui_actions(app: &Rc<RefCell<App>>, deferred: DeferredUiActions) {
-    let dirty = deferred.dirty;
-    if deferred.rebuild_practice_pills {
-        rebuild_practice_pass_pills(app);
-    }
-    if dirty.contains(DirtyUi::LICKS) {
-        rebuild_lick_rows(app);
-    }
-    if dirty.contains(DirtyUi::RECORDING) {
-        refresh_rec_controls_app(app);
-    }
-    if dirty.contains(DirtyUi::RECALL) {
-        refresh_recall_ui(&app.borrow());
-    }
-    if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
-        let (drawer, close_plans) = {
-            let mut a = app.borrow_mut();
-            a.rec_anim_active = false;
-            let p1 = a.core.dropdowns.close_overlay(OverlayId::RecTabParts);
-            let p2 = a.core.dropdowns.close_overlay(OverlayId::RecScenePicker);
-            let drawer = shell::try_ui_shell().map(|v| v.recording.drawer.clone());
-            (drawer, (p1, p2))
-        };
-        execute_dropdown_plan(app, close_plans.0);
-        execute_dropdown_plan(app, close_plans.1);
-        if let Some(d) = drawer {
-            d.set_visible(false);
-        }
-        refresh_rec_btn_app(app);
-        update_window_geometry(app);
-    }
-    if let Some(mix_mode) = deferred.rec_mix_decode {
-        request_rec_mix_decode(app, &mix_mode, false);
-    }
-    if let Some(la) = deferred.start_count_in_at {
-        start_loop_count_in(app, la);
-    } else {
-        if dirty.contains(DirtyUi::AUTO_SCENE_FORCE) {
-            maybe_auto_switch(app, true);
-        } else if dirty.contains(DirtyUi::AUTO_SCENE) {
-            maybe_auto_switch(app, false);
-        }
-        if dirty.contains(DirtyUi::TAB_ANIM) && !deferred.skip_tab_anim && app.borrow().pb().playing
-        {
-            ensure_tab_anim(app);
-        }
-    }
-}
-
-pub(super) fn apply_dirty_ui(app: &Rc<RefCell<App>>, outcome: &RuntimeOutcome) {
-    let deferred = {
-        let mut a = app.borrow_mut();
-        apply_dirty_ui_borrowed(&mut a, outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
-}
-
-pub(super) fn dispatch_playback_borrowed(a: &mut App, intent: PlaybackIntent) -> RuntimeOutcome {
-    a.core.playback.handle(intent)
-}
-
-pub(super) fn dispatch_playback(app: &Rc<RefCell<App>>, intent: PlaybackIntent) -> RuntimeOutcome {
-    let (outcome, deferred) = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, intent);
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-        (outcome, deferred)
-    };
-    run_deferred_ui_actions(app, deferred);
-    outcome
-}
-
 pub(super) fn seek_to(app: &Rc<RefCell<App>>, target_s: f64, reset_tab_follow: bool) {
-    let deferred = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekTo { target_s });
-        if reset_tab_follow && let Some(views) = shell::try_ui_shell() {
-            views.tabs.canvas.set_auto_follow(true);
-        }
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    if reset_tab_follow && let Some(views) = shell::try_ui_shell() {
+        views.tabs.canvas.set_auto_follow(true);
+    }
+    dispatch_playback(app, PlaybackIntent::SeekTo { target_s });
 }
 
 pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
@@ -208,27 +50,17 @@ pub(super) fn toggle_play(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn seek_by(app: &Rc<RefCell<App>>, delta: f64) {
-    let deferred = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::SeekBy { delta_s: delta });
-        if let Some(views) = shell::try_ui_shell() {
-            views.tabs.canvas.set_auto_follow(true);
-        }
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    if let Some(views) = shell::try_ui_shell() {
+        views.tabs.canvas.set_auto_follow(true);
+    }
+    dispatch_playback(app, PlaybackIntent::SeekBy { delta_s: delta });
 }
 
 pub(super) fn jump_marker(app: &Rc<RefCell<App>>, delta: i32) {
-    let deferred = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::JumpSceneMarker { delta });
-        if let Some(views) = shell::try_ui_shell() {
-            views.tabs.canvas.set_auto_follow(true);
-        }
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    if let Some(views) = shell::try_ui_shell() {
+        views.tabs.canvas.set_auto_follow(true);
+    }
+    dispatch_playback(app, PlaybackIntent::JumpSceneMarker { delta });
 }
 
 pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
@@ -239,7 +71,7 @@ pub(super) fn adjust_volume(app: &Rc<RefCell<App>>, delta: f64) {
     if let Some(sc) = scale_opt {
         sc.set_value(new_v);
     } else {
-        let _ = dispatch_playback(app, PlaybackIntent::SetVolume { volume: new_v });
+        dispatch_playback(app, PlaybackIntent::SetVolume { volume: new_v });
     }
 }
 
@@ -424,7 +256,7 @@ pub(super) fn refresh_transpose_widgets(a: &App) {
 
 pub(super) fn set_transpose(app: &Rc<RefCell<App>>, semitones: i32) {
     let clamped = crate::mpv::clamp_transpose(semitones);
-    let _ = dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
+    dispatch_playback(app, PlaybackIntent::SetTranspose { semitones: clamped });
     let (refresh_parts, refresh_tuner) = {
         let a = app.borrow();
         (
@@ -467,11 +299,11 @@ pub(super) fn refresh_sound_btn_style(a: &App) {
 }
 
 pub(super) fn toggle_mute(app: &Rc<RefCell<App>>) {
-    let _ = dispatch_playback(app, PlaybackIntent::ToggleMute);
+    dispatch_playback(app, PlaybackIntent::ToggleMute);
 }
 
 pub(super) fn cycle_mode(app: &Rc<RefCell<App>>, delta: i32) {
-    let _ = dispatch_playback(app, PlaybackIntent::CycleAudioMix { delta });
+    dispatch_playback(app, PlaybackIntent::CycleAudioMix { delta });
 }
 
 pub(super) fn toggle_auto(app: &Rc<RefCell<App>>) {
@@ -496,8 +328,8 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
     }
     let app_c = app.clone();
     let tid = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let (deferred, eof_seq) = {
-            let mut a = app_c.borrow_mut();
+        let (was_playing, ci_mode, snap) = {
+            let a = app_c.borrow();
             if a.core.setup_session.song().is_none() {
                 if let Some(rt) = shell::try_ui_runtime() {
                     rt.borrow_mut().tick_id = None;
@@ -508,36 +340,33 @@ pub(super) fn ensure_timer(app: &Rc<RefCell<App>>) {
                 refresh_player_widgets(&a);
                 return ControlFlow::Continue;
             }
-            let was_playing = a.pb().playing;
-            let ci_mode = a.play_metro().active_count_in_mode();
-            let snap = a.player().snapshot();
-            let outcome = dispatch_playback_borrowed(
-                &mut a,
-                PlaybackIntent::PollTick {
-                    pos_s: snap.pos,
-                    extrapolated_pos_s: snap.extrapolated_pos(),
-                    duration_s: snap.duration,
-                    mpv_playing: snap.playing,
-                },
-            );
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            if ci_mode.is_none() && deferred.start_count_in_at.is_none() {
-                if snap.playing && !was_playing {
-                    snap_tab_clock(&mut a, Some(snap.pos));
-                } else if !snap.playing {
-                    a.core.tabs_session.set_paused_playhead(snap.pos);
-                }
-            }
-            (deferred, snap.eof_seq)
+            (
+                a.pb().playing,
+                a.play_metro().active_count_in_mode(),
+                a.player().snapshot(),
+            )
         };
-        let mut adjusted = deferred;
-        if adjusted.dirty.contains(DirtyUi::TAB_ANIM)
-            && !app_c.borrow().core.dropdowns.is_tabs_open()
-        {
-            adjusted.skip_tab_anim = true;
+        let outcome = dispatch_playback(
+            &app_c,
+            PlaybackIntent::PollTick {
+                pos_s: snap.pos,
+                extrapolated_pos_s: snap.extrapolated_pos(),
+                duration_s: snap.duration,
+                mpv_playing: snap.playing,
+            },
+        );
+        if ci_mode.is_none() && outcome.start_count_in_at.is_none() {
+            if snap.playing && !was_playing {
+                snap_tab_clock(&mut app_c.borrow_mut(), Some(snap.pos));
+            } else if !snap.playing {
+                app_c
+                    .borrow_mut()
+                    .core
+                    .tabs_session
+                    .set_paused_playhead(snap.pos);
+            }
         }
-        run_deferred_ui_actions(&app_c, adjusted);
-        poll_routines_and_playlists(&app_c, eof_seq);
+        poll_routines_and_playlists(&app_c, snap.eof_seq);
         ControlFlow::Continue
     });
     if let Some(rt) = shell::try_ui_runtime() {
@@ -690,25 +519,21 @@ pub(super) fn toggle_metronome_mute(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn toggle_global_metronome(app: &Rc<RefCell<App>>) {
-    let deferred = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(&mut a, PlaybackIntent::ToggleMetronome);
-        let on = a.pb().metronome_enabled;
-        if on && !a.core.tabs_session.has_score() {
-            load_song_tabs_state(&mut a, false);
-        }
-        refresh_play_metronome_beats(&a);
-        if let Some(views) = shell::try_ui_shell() {
-            let snap = a.rec_controller().snapshot();
-            views
-                .recording
-                .waveform
-                .set_flags(on, snap.count_in_enabled, snap.is_capturing);
-        }
-        refresh_metro_dropdown_widgets(&a);
-        apply_dirty_ui_borrowed(&mut a, &outcome)
-    };
-    run_deferred_ui_actions(app, deferred);
+    let mut a = app.borrow_mut();
+    a.dispatch_playback(PlaybackIntent::ToggleMetronome);
+    let on = a.pb().metronome_enabled;
+    if on && !a.core.tabs_session.has_score() {
+        load_song_tabs_state(&mut a, false);
+    }
+    refresh_play_metronome_beats(&a);
+    if let Some(views) = shell::try_ui_shell() {
+        let snap = a.rec_controller().snapshot();
+        views
+            .recording
+            .waveform
+            .set_flags(on, snap.count_in_enabled, snap.is_capturing);
+    }
+    refresh_metro_dropdown_widgets(&a);
 }
 
 // =========================================================================

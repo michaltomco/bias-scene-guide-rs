@@ -168,188 +168,145 @@ fn rebuild_rec_takes_inner(app: &Rc<RefCell<App>>) {
     }
 }
 
-pub(in crate::ui) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRecord) {
-    let (already, deferred) = {
+fn start_rec_playhead(app: &Rc<RefCell<App>>, mode: WaveformPlayMode, total_s: f64) {
+    let mut a = app.borrow_mut();
+    a.rec_play_pos_s = Some(0.0);
+    a.rec_play_pos_mono = Some(Instant::now());
+    a.rec_play_total_s = total_s;
+    a.rec_play_mode = mode;
+}
+
+fn reset_rec_playhead(app: &Rc<RefCell<App>>) {
+    {
         let mut a = app.borrow_mut();
-        let snap = a.rec_controller().snapshot();
-        if snap.is_capturing {
-            return;
-        }
-        let already = snap.playing_preview_id.as_deref() == Some(take.id.as_str());
-        if already {
-            let outcome = a.core.stop_take_preview();
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            (true, deferred)
-        } else {
-            let outcome = dispatch_playback_borrowed(
-                &mut a,
-                PlaybackIntent::StartRecordingPreview {
-                    target: crate::playback_coordinator::RecordingPreviewTarget::Take(
-                        take.id.clone(),
-                    ),
-                    has_layout: true,
-                },
-            );
-            let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-            if outcome.rejected_reason.is_some() || outcome.error.is_some() {
-                drop(a);
-                run_deferred_ui_actions(app, deferred);
-                return;
-            }
-            a.rec_play_pos_s = Some(0.0);
-            a.rec_play_pos_mono = Some(Instant::now());
-            a.rec_play_total_s = snap
-                .layout
-                .as_ref()
-                .map(|l| l.total_s)
-                .unwrap_or(take.duration);
-            a.rec_play_mode = WaveformPlayMode::Preview;
-            (false, deferred)
-        }
-    };
-    run_deferred_ui_actions(app, deferred);
-    if already {
-        let wf_opt = {
-            let mut a = app.borrow_mut();
-            a.rec_play_pos_s = None;
-            a.rec_play_mode = WaveformPlayMode::Idle;
-            a.rec_anim_active = false;
-            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
-        };
-        if let Some(wf) = wf_opt {
-            wf.set_playhead(None, WaveformPlayMode::Idle);
-        }
+        a.rec_play_pos_s = None;
+        a.rec_play_mode = WaveformPlayMode::Idle;
+        a.rec_anim_active = false;
+    }
+    if let Some(views) = shell::try_ui_shell() {
+        views
+            .recording
+            .waveform
+            .set_playhead(None, WaveformPlayMode::Idle);
+    }
+}
+
+fn stop_rec_preview(app: &Rc<RefCell<App>>) {
+    let outcome = app.borrow_mut().core.stop_take_preview();
+    apply_playback_outcome(app, &outcome);
+    reset_rec_playhead(app);
+}
+
+pub(in crate::ui) fn toggle_play_take(app: &Rc<RefCell<App>>, take: &rec_store::TakeRecord) {
+    let snap = app.borrow().rec_controller().snapshot();
+    if snap.is_capturing {
+        return;
+    }
+    if snap.playing_preview_id.as_deref() == Some(take.id.as_str()) {
+        stop_rec_preview(app);
         rebuild_rec_takes(app);
         return;
     }
+    let outcome = dispatch_playback(
+        app,
+        PlaybackIntent::StartRecordingPreview {
+            target: crate::playback_coordinator::RecordingPreviewTarget::Take(take.id.clone()),
+            has_layout: true,
+        },
+    );
+    if outcome.rejected_reason.is_some() || outcome.error.is_some() {
+        return;
+    }
+    let total_s = snap
+        .layout
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(take.duration);
+    start_rec_playhead(app, WaveformPlayMode::Preview, total_s);
     rebuild_rec_takes(app);
     ensure_rec_anim(app);
 }
 
 pub(in crate::ui) fn start_rec_backing_live(app: &Rc<RefCell<App>>) {
-    let (ok, deferred) = {
-        let mut a = app.borrow_mut();
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::StartRecordingPreview {
-                target: crate::playback_coordinator::RecordingPreviewTarget::Backing,
-                has_layout: true,
-            },
-        );
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-        if outcome.rejected_reason.is_some() || outcome.error.is_some() {
-            (false, deferred)
-        } else {
-            let total_s = a
-                .rec_controller()
-                .snapshot()
-                .layout
-                .as_ref()
-                .map(|l| l.total_s)
-                .unwrap_or(1.0);
-            a.rec_play_pos_s = Some(0.0);
-            a.rec_play_pos_mono = Some(Instant::now());
-            a.rec_play_total_s = total_s;
-            a.rec_play_mode = WaveformPlayMode::Preview;
-            (true, deferred)
-        }
-    };
-    run_deferred_ui_actions(app, deferred);
-    if ok {
-        refresh_rec_controls_app(app);
-        ensure_rec_anim(app);
+    let outcome = dispatch_playback(
+        app,
+        PlaybackIntent::StartRecordingPreview {
+            target: crate::playback_coordinator::RecordingPreviewTarget::Backing,
+            has_layout: true,
+        },
+    );
+    if outcome.rejected_reason.is_some() || outcome.error.is_some() {
+        return;
     }
+    let total_s = app
+        .borrow()
+        .rec_controller()
+        .snapshot()
+        .layout
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(1.0);
+    start_rec_playhead(app, WaveformPlayMode::Preview, total_s);
+    refresh_rec_controls_app(app);
+    ensure_rec_anim(app);
 }
 
 pub(in crate::ui) fn toggle_rec_backing(app: &Rc<RefCell<App>>) {
-    let (already, has_layout, deferred) = {
-        let mut a = app.borrow_mut();
-        let snap = a.rec_controller().snapshot();
-        if snap.is_capturing {
-            return;
-        }
-        let already = snap.playing_preview_id.as_deref() == Some("__backing__");
-        let has_layout = snap.layout.is_some();
-        if already {
-            let outcome = a.core.stop_take_preview();
-            (
-                true,
-                has_layout,
-                Some(apply_dirty_ui_borrowed(&mut a, &outcome)),
-            )
-        } else {
-            (false, has_layout, None)
-        }
-    };
-    if let Some(d) = deferred {
-        run_deferred_ui_actions(app, d);
+    let snap = app.borrow().rec_controller().snapshot();
+    if snap.is_capturing {
+        return;
     }
-    if already {
-        let wf_opt = {
-            let mut a = app.borrow_mut();
-            a.rec_play_pos_s = None;
-            a.rec_play_mode = WaveformPlayMode::Idle;
-            a.rec_anim_active = false;
-            shell::try_ui_shell().map(|v| v.recording.waveform.clone())
-        };
-        if let Some(wf) = wf_opt {
-            wf.set_playhead(None, WaveformPlayMode::Idle);
-        }
+    if snap.playing_preview_id.as_deref() == Some("__backing__") {
+        stop_rec_preview(app);
         refresh_rec_controls_app(app);
         return;
     }
-    if !has_layout {
+    if snap.layout.is_none() {
         return;
     }
     start_rec_backing_live(app);
 }
 
 pub(in crate::ui) fn start_rec_capture_live(app: &Rc<RefCell<App>>) {
-    let (started, deferred) = {
-        let mut a = app.borrow_mut();
+    let (has_layout, has_loop, port) = {
+        let a = app.borrow();
         let snap = a.rec_controller().snapshot();
-        let has_layout = snap.layout.is_some();
-        let has_loop = snap.selected_loop.is_some();
-        let port = a.rec_input_port.clone();
-        let outcome = dispatch_playback_borrowed(
-            &mut a,
-            PlaybackIntent::StartRecordingCapture {
-                input_port: port,
-                has_layout,
-                has_loop,
-            },
-        );
-        let deferred = apply_dirty_ui_borrowed(&mut a, &outcome);
-        if outcome.rejected_reason.is_some() || outcome.error.is_some() {
-            (false, deferred)
-        } else {
-            let total_s = a
-                .rec_controller()
-                .snapshot()
-                .layout
-                .as_ref()
-                .map(|l| l.total_s)
-                .unwrap_or(1.0);
-            a.rec_play_pos_s = Some(0.0);
-            a.rec_play_pos_mono = Some(Instant::now());
-            a.rec_play_total_s = total_s;
-            a.rec_play_mode = WaveformPlayMode::Recording;
-            (true, deferred)
-        }
+        (
+            snap.layout.is_some(),
+            snap.selected_loop.is_some(),
+            a.rec_input_port.clone(),
+        )
     };
-    run_deferred_ui_actions(app, deferred);
-    if started {
-        refresh_rec_controls_app(app);
-        let close_plan = app.borrow_mut().core.dropdowns.on_recording_started();
-        execute_dropdown_plan(app, close_plan);
-        ensure_rec_anim(app);
+    let outcome = dispatch_playback(
+        app,
+        PlaybackIntent::StartRecordingCapture {
+            input_port: port,
+            has_layout,
+            has_loop,
+        },
+    );
+    if outcome.rejected_reason.is_some() || outcome.error.is_some() {
+        return;
     }
+    let total_s = app
+        .borrow()
+        .rec_controller()
+        .snapshot()
+        .layout
+        .as_ref()
+        .map(|l| l.total_s)
+        .unwrap_or(1.0);
+    start_rec_playhead(app, WaveformPlayMode::Recording, total_s);
+    refresh_rec_controls_app(app);
+    let close_plan = app.borrow_mut().core.dropdowns.on_recording_started();
+    execute_dropdown_plan(app, close_plan);
+    ensure_rec_anim(app);
 }
 
 pub(in crate::ui) fn toggle_rec_record(app: &Rc<RefCell<App>>) {
     let running = app.borrow().rec_running();
     if running {
-        let _ = dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
+        dispatch_playback(app, PlaybackIntent::StopRecordingCapture);
         set_rec_status_app("Stopping… (discarding partial loop)");
         return;
     }
