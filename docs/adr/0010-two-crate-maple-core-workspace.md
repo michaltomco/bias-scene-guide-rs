@@ -1,6 +1,6 @@
 # Two-Crate `maple-core` Workspace
 
-Maple splits its codebase into a 2-crate Cargo workspace with the root `maple` GTK4 binary package and a single `maple-core` library member (`crates/maple-core`). All 46 non-GTK engine, audio, tab, persistence, and pure-domain modules move into `maple-core` with zero `gtk4` or `pangocairo` dependencies, while `src/main.rs`, `src/icons.rs`, `src/tab_view.rs`, `src/waveform.rs`, and `src/ui/` remain in the root `maple` crate. The theme CSS builder in `maple-core` accepts component CSS as an argument so the root crate composes `:root` tokens with `COMPONENT_CSS` without any backward dependency.
+Maple splits its codebase into a 2-crate Cargo workspace with the root `maple` GTK4 binary package and a single `maple-core` library member (`crates/maple-core`). All 46 non-GTK engine, audio, tab, persistence, and pure-domain modules move into `maple-core` with zero `gtk4` or `pangocairo` dependencies, while `src/main.rs`, `src/icons.rs`, `src/tab_view/`, `src/waveform.rs`, and `src/ui/` remain in the root `maple` crate. The theme CSS builder in `maple-core` accepts component CSS as an argument so the root crate composes `:root` tokens with `COMPONENT_CSS` without any backward dependency.
 
 ## Considered Options
 

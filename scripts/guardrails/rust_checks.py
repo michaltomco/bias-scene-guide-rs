@@ -19,6 +19,7 @@ from .rust_scan import (
     is_free_call,
     is_in_spans,
     parse_call_args,
+    preceding_outer_attrs_text,
     skip_rust_literal,
 )
 
@@ -413,28 +414,8 @@ def check_spawn_parent_death(
 
 def _preceding_outer_attrs(source: str, pos: int) -> str:
     """Return the contiguous outer `#[...]` attributes immediately preceding `pos`."""
-    idx = pos
-    attrs: list[str] = []
-    while idx > 0:
-        while idx > 0 and source[idx - 1].isspace():
-            idx -= 1
-        if idx == 0 or source[idx - 1] != "]":
-            break
-        depth = 0
-        j = idx - 1
-        while j >= 0:
-            if source[j] == "]":
-                depth += 1
-            elif source[j] == "[":
-                depth -= 1
-                if depth == 0:
-                    break
-            j -= 1
-        if j <= 0 or source[j - 1] != "#":
-            break
-        attrs.append(source[j - 1 : idx])
-        idx = j - 1
-    return "\n".join(reversed(attrs))
+    _, attrs = preceding_outer_attrs_text(source, pos)
+    return attrs
 
 
 def _has_cfg_gate_attr(attrs: str) -> bool:

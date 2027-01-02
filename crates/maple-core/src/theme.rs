@@ -718,6 +718,7 @@ pub fn read_omarchy_live_theme() -> (String, String, Option<ThemePalette>) {
 
 /// Loads a named Omarchy theme from `/usr/share/omarchy/themes/<slug>/colors.toml`,
 /// falling back to `fallback_toml` when absent.
+#[cfg(any(test, feature = "test-support"))]
 pub fn load_named_omarchy_theme(slug: &str, fallback_toml: &str) -> ThemePalette {
     #[cfg(unix)]
     let raw = {

@@ -10,7 +10,7 @@ mod fake;
 mod hub;
 mod pipewire;
 #[cfg(windows)]
-pub mod win_audio;
+mod win_audio;
 
 pub use fake::FakeAudioIo;
 pub use hub::{DryDiEvent, DryDiHub, DryDiSubscription, WetAudioHub, WetEvent, WetSubscription};

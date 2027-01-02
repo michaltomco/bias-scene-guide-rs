@@ -639,7 +639,7 @@ def discover_workspace_member_dirs(repo_root: pathlib.Path) -> list[pathlib.Path
     return sorted(found)
 
 
-def _preceding_outer_attrs_text(source: str, pos: int) -> tuple[int, str]:
+def preceding_outer_attrs_text(source: str, pos: int) -> tuple[int, str]:
     """Return `(start_offset, attrs_text)` for contiguous outer `#[...]` attrs before `pos`."""
     idx = pos
     spans: list[tuple[int, int]] = []
@@ -680,7 +680,7 @@ def _has_unix_cfg_attr(attrs: str) -> bool:
 def _iter_external_mod_decls(masked: str, stripped: str):
     """Yield `(mod_name, path_attr_or_none, raw_outer_attrs)` for `mod name;` declarations."""
     for match in _EXT_MOD_DECL_RE.finditer(masked):
-        attr_start, _ = _preceding_outer_attrs_text(masked, match.start())
+        attr_start, _ = preceding_outer_attrs_text(masked, match.start())
         attrs = stripped[attr_start : match.start()]
         path_m = _PATH_ATTR_RE.search(attrs)
         path_attr = path_m.group(1) if path_m else None
@@ -801,6 +801,16 @@ class ScanContext:
             return self._sibling_test_files
         result: dict[pathlib.Path, bool] = {}
         queue: list[pathlib.Path] = []
+
+        def enqueue(target: pathlib.Path, unix_gated: bool) -> None:
+            prev = result.get(target)
+            if prev is None:
+                result[target] = unix_gated
+                queue.append(target)
+            elif prev and not unix_gated:
+                result[target] = False
+                queue.append(target)
+
         for path in self.iter_rs_files("src"):
             masked = self.masked(path)
             stripped = self.stripped(path)
@@ -810,14 +820,7 @@ class ScanContext:
                 target = _resolve_mod_file(path, mod_name, path_attr)
                 if target is None:
                     continue
-                unix_gated = _has_unix_cfg_attr(attrs)
-                prev = result.get(target)
-                if prev is None:
-                    result[target] = unix_gated
-                    queue.append(target)
-                elif prev and not unix_gated:
-                    result[target] = False
-                    queue.append(target)
+                enqueue(target, _has_unix_cfg_attr(attrs))
 
         idx = 0
         while idx < len(queue):
@@ -833,14 +836,7 @@ class ScanContext:
                 target = _resolve_mod_file(test_path, mod_name, path_attr)
                 if target is None:
                     continue
-                sub_unix = parent_unix or _has_unix_cfg_attr(attrs)
-                prev = result.get(target)
-                if prev is None:
-                    result[target] = sub_unix
-                    queue.append(target)
-                elif prev and not sub_unix:
-                    result[target] = False
-                    queue.append(target)
+                enqueue(target, parent_unix or _has_unix_cfg_attr(attrs))
 
         self._sibling_test_files = result
         return result
