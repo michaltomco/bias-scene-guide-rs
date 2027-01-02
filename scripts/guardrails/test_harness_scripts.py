@@ -835,25 +835,7 @@ exit 0
                 self.assertNotEqual(fail.returncode, 0)
                 self.assertIn(needle, fail.stderr + fail.stdout)
 
-    def _init_pre_push_repo(self, name: str) -> tuple[pathlib.Path, pathlib.Path, dict[str, str]]:
-        repo = self.tmpdir / name
-        (repo / "scripts").mkdir(parents=True)
-        (repo / ".githooks").mkdir(parents=True)
-        shutil.copy2(CHECK_SCRIPT, repo / "scripts/check")
-        shutil.copy2(CARGO_ENV_SCRIPT, repo / "scripts/cargo-env.sh")
-        shutil.copy2(REPO_ROOT / ".githooks/pre-push", repo / ".githooks/pre-push")
-        (repo / "scripts/check").chmod(0o755)
-        (repo / ".githooks/pre-push").chmod(0o755)
-        write_file(repo / "scripts/check-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
-        write_file(repo / "scripts/test-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
-        write_file(repo / "README.md", "initial\n")
-
-        run_cmd(["git", "-C", repo, "init", "-q", "-b", "main"])
-        run_cmd(["git", "-C", repo, "config", "user.email", "test@example.com"])
-        run_cmd(["git", "-C", repo, "config", "user.name", "Test"])
-        run_cmd(["git", "-C", repo, "add", "."])
-        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "init"])
-
+    def _pre_push_env(self, name: str) -> tuple[pathlib.Path, dict[str, str]]:
         py_ok_bin = self.tmpdir / f"{name}-py-ok-bin"
         write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
         for tool in ("git", "mktemp", "cp", "mv", "rm"):
@@ -874,6 +856,28 @@ exit 0
             CARGO_LOG=str(cargo_log),
             PATH=f"{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
         )
+        return cargo_log, env
+
+    def _init_pre_push_repo(self, name: str) -> tuple[pathlib.Path, pathlib.Path, dict[str, str]]:
+        repo = self.tmpdir / name
+        (repo / "scripts").mkdir(parents=True)
+        (repo / ".githooks").mkdir(parents=True)
+        shutil.copy2(CHECK_SCRIPT, repo / "scripts/check")
+        shutil.copy2(CARGO_ENV_SCRIPT, repo / "scripts/cargo-env.sh")
+        shutil.copy2(REPO_ROOT / ".githooks/pre-push", repo / ".githooks/pre-push")
+        (repo / "scripts/check").chmod(0o755)
+        (repo / ".githooks/pre-push").chmod(0o755)
+        write_file(repo / "scripts/check-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "scripts/test-guardrails", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+        write_file(repo / "README.md", "initial\n")
+
+        run_cmd(["git", "-C", repo, "init", "-q", "-b", "main"])
+        run_cmd(["git", "-C", repo, "config", "user.email", "test@example.com"])
+        run_cmd(["git", "-C", repo, "config", "user.name", "Test"])
+        run_cmd(["git", "-C", repo, "add", "."])
+        run_cmd(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        cargo_log, env = self._pre_push_env(name)
         return repo, cargo_log, env
 
     def _cache_path(self, repo: pathlib.Path) -> pathlib.Path:
@@ -1105,23 +1109,7 @@ exit 0
         run_cmd(["git", "-C", repo, "config", "user.name", "Test"])
         write_file(repo / ".git/info/exclude", "scripts/\n")
 
-        py_ok_bin = self.tmpdir / "unborn-py-ok-bin"
-        write_file(py_ok_bin / "python3", "#!/usr/bin/env bash\nexit 0\n", executable=True)
-        for tool in ("git", "mktemp", "cp", "mv", "rm"):
-            tool_path = shutil.which(tool)
-            self.assertIsNotNone(tool_path)
-            (py_ok_bin / tool).symlink_to(tool_path)
-        env = base_env(
-            "CI",
-            "WAYLAND_DISPLAY",
-            "RUSTC_WRAPPER",
-            "CARGO_BUILD_RUSTC_WRAPPER",
-            "CARGO_TARGET_DIR",
-            "CARGO_BUILD_TARGET_DIR",
-            HOME=str(self.no_venv_home),
-            DISPLAY=":0",
-            PATH=f"{self.cargo_stub_bin}:{py_ok_bin}:{self.empty_bin}",
-        )
+        _cargo_log, env = self._pre_push_env("unborn")
         proc = run_cmd([repo / "scripts/check"], env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         cache = self._cache_path(repo)

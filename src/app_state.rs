@@ -1045,7 +1045,7 @@ mod tests {
         }
     }
 
-    fn seed_catalog(root: &std::path::Path) -> SongCatalog {
+    fn seed_catalog_base(root: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
         let songs_dir = root.join("songs");
         fs::create_dir_all(songs_dir.join("song-a")).expect("song-a dir");
         fs::create_dir_all(songs_dir.join("song-b")).expect("song-b dir");
@@ -1076,6 +1076,11 @@ mod tests {
                 }
             ]
         });
+        (songs_dir, songs_json)
+    }
+
+    fn seed_catalog(root: &std::path::Path) -> SongCatalog {
+        let (songs_dir, songs_json) = seed_catalog_base(root);
         let songs_file = root.join("songs.json");
         fs::write(
             &songs_file,
@@ -1089,47 +1094,21 @@ mod tests {
         root: &std::path::Path,
         preset_tab_parts: serde_json::Value,
     ) -> SongCatalog {
-        let songs_dir = root.join("songs");
-        fs::create_dir_all(songs_dir.join("song-a")).expect("song-a dir");
-        fs::create_dir_all(songs_dir.join("song-b")).expect("song-b dir");
-        fs::write(songs_dir.join("song-a/full.wav"), b"stub").expect("full a");
-        fs::write(songs_dir.join("song-a/no_bass.wav"), b"stub").expect("nb a");
-        fs::write(songs_dir.join("song-a/no_guitar.wav"), b"stub").expect("ng a");
-        fs::write(songs_dir.join("song-b/full.wav"), b"stub").expect("full b");
+        let (songs_dir, mut songs_json) = seed_catalog_base(root);
         crate::tabs_session::write_minimal_gp_fixture(&songs_dir.join("song-a/tab.gp"));
         crate::tabs_session::write_minimal_gp_fixture(&songs_dir.join("song-b/tab.gp"));
 
-        let songs_json = serde_json::json!({
-            "songs": [
-                {
-                    "slug": "song-a",
-                    "title": "Song A",
-                    "duration": 180.0,
-                    "tracks": {
-                        "full": "song-a/full.wav",
-                        "no_bass": "song-a/no_bass.wav",
-                        "no_guitar": "song-a/no_guitar.wav"
-                    },
-                    "tabs": {
-                        "file": "song-a/tab.gp",
-                        "default_part": 0
-                    }
-                },
-                {
-                    "slug": "song-b",
-                    "title": "Song B",
-                    "duration": 210.0,
-                    "tracks": {
-                        "full": "song-b/full.wav"
-                    },
-                    "tabs": {
-                        "file": "song-b/tab.gp",
-                        "default_part": 1
-                    }
-                }
-            ],
-            "preset_tab_parts": preset_tab_parts
+        let songs = songs_json["songs"].as_array_mut().expect("songs array");
+        songs[0]["tabs"] = serde_json::json!({
+            "file": "song-a/tab.gp",
+            "default_part": 0
         });
+        songs[1]["tabs"] = serde_json::json!({
+            "file": "song-b/tab.gp",
+            "default_part": 1
+        });
+        songs_json["preset_tab_parts"] = preset_tab_parts;
+
         let songs_file = root.join("songs.json");
         fs::write(
             &songs_file,
