@@ -16,6 +16,8 @@ from .rust_scan import (
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\n]+)\)")
 DOCS_DIR_RE = re.compile(r"^docs/(?:[^/\s]+/)+$")
+CODE_PATH_PREFIXES = ("src/", "crates/", "scripts/", ".githooks/", ".github/")
+CODE_PATH_SKIP_CHARS = frozenset("<>*[]")
 URL_SCHEME_RE = re.compile(r"^(?:https?://|mailto:)", re.IGNORECASE)
 
 STEMS_DSP_FORBIDDEN_IMPORTS = {"torch", "audio_separator", "msst_runner"}
@@ -42,7 +44,7 @@ def extract_doc_pointers(text: str) -> list[str]:
             continue
         if URL_SCHEME_RE.match(target):
             continue
-        if "<" in target or ">" in target:
+        if any(ch in CODE_PATH_SKIP_CHARS for ch in target) or "..." in target:
             continue
         if any(ch.isspace() for ch in target):
             continue
@@ -52,7 +54,8 @@ def extract_doc_pointers(text: str) -> list[str]:
             continue
         is_md = target.endswith(".md")
         is_docs_dir = bool(DOCS_DIR_RE.match(target))
-        if (is_md or is_docs_dir) and target not in seen:
+        is_code_path = target.startswith(CODE_PATH_PREFIXES)
+        if (is_md or is_docs_dir or is_code_path) and target not in seen:
             seen.add(target)
             candidates.append(target)
     return candidates
@@ -63,10 +66,21 @@ def check_doc_pointers(repo_root: pathlib.Path, out_errors: list[str]) -> None:
     if not agents_md.is_file():
         out_errors.append("AGENTS.md: missing agent entry guide")
         return
-    content = agents_md.read_text(encoding="utf-8")
-    for pointer in extract_doc_pointers(content):
-        if not (repo_root / pointer).exists():
-            out_errors.append(f"AGENTS.md: missing doc pointer '{pointer}'")
+    docs_to_check = [agents_md]
+    coding_standards = repo_root / "CODING_STANDARDS.md"
+    if coding_standards.is_file():
+        docs_to_check.append(coding_standards)
+    agents_docs_dir = repo_root / "docs/agents"
+    if agents_docs_dir.is_dir():
+        docs_to_check.extend(sorted(agents_docs_dir.glob("*.md")))
+    for doc_path in docs_to_check:
+        rel_doc = doc_path.relative_to(repo_root).as_posix()
+        content = doc_path.read_text(encoding="utf-8")
+        for pointer in extract_doc_pointers(content):
+            if doc_path != agents_md and "/" not in pointer:
+                continue
+            if not (repo_root / pointer).exists():
+                out_errors.append(f"{rel_doc}: missing doc pointer '{pointer}'")
 
 
 def _check_python_dir_syntax(

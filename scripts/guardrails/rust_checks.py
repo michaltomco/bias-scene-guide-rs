@@ -250,26 +250,22 @@ def check_pure_domain_modules(
     ctx: ScanContext | None = None,
 ) -> None:
     scan = ctx if ctx is not None else ScanContext(repo_root)
-    member_dirs = scan.workspace_member_dirs()
     for rel in modules:
-        candidates = [repo_root / rel]
-        if rel.startswith("src/"):
-            candidates.extend(member / rel for member in member_dirs)
+        cand = repo_root / rel
         matched: list[pathlib.Path] = []
         seen: set[pathlib.Path] = set()
-        for cand in candidates:
-            if cand.is_file():
-                resolved = cand.resolve()
+        if cand.is_file():
+            resolved = cand.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                matched.append(cand)
+        dir_cand = cand.with_suffix("") if cand.suffix == ".rs" else cand
+        if dir_cand.is_dir():
+            for sub in sorted(dir_cand.rglob("*.rs")):
+                resolved = sub.resolve()
                 if resolved not in seen:
                     seen.add(resolved)
-                    matched.append(cand)
-            dir_cand = cand.with_suffix("") if cand.suffix == ".rs" else cand
-            if dir_cand.is_dir():
-                for sub in sorted(dir_cand.rglob("*.rs")):
-                    resolved = sub.resolve()
-                    if resolved not in seen:
-                        seen.add(resolved)
-                        matched.append(sub)
+                    matched.append(sub)
         if not matched:
             out_errors.append(f"{rel}: missing pure-domain module")
             continue

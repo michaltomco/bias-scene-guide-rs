@@ -1,20 +1,20 @@
 # UI Design System Reference
 
-Read this guide before modifying `src/ui/`, `src/icons.rs`, `src/theme.rs`, or `src/toolbar_dropdowns.rs`.
+Read this guide before modifying `src/ui/`, `src/icons.rs`, `crates/maple-core/src/theme.rs`, or `crates/maple-core/src/toolbar_dropdowns.rs`.
 
 ## Authoritative files
 
-- `src/theme.rs` — design tokens & `ThemeColor`
+- `crates/maple-core/src/theme.rs` — design tokens & `ThemeColor`
 - `src/ui/kit/` — typed widgets, `UiClass`/`UiState`/`UiIcon`, delayed help & `SheetHost`
 - `src/ui/css.rs` — token-only component CSS
-- `src/toolbar_dropdowns.rs` — overlay state machine, alignment & policy
+- `crates/maple-core/src/toolbar_dropdowns.rs` — overlay state machine, alignment & policy
 - `docs/adr/0007-ui-design-system-and-agent-enforcement.md` — architecture & enforcement decision record
 
 ## Adding a floating toolbar popover
 
 Floating toolbar popovers are auto-mounted by shell construction rather than at their builder call site:
 
-1. Register the `OverlayId` variant in `OverlayId::TOOLBAR_POPOVERS` in `src/toolbar_dropdowns.rs` (with its `OverlaySpec` entry).
+1. Register the `OverlayId` variant in `OverlayId::TOOLBAR_POPOVERS` in `crates/maple-core/src/toolbar_dropdowns.rs` (with its `OverlaySpec` entry).
 2. Return `(anchor, drawer)` from `toolbar_dropdown_widgets` in `src/ui/dropdowns.rs`.
 3. Store the constructed popover handle on `App` (e.g. `a.inst_detect.popover = Some(frame.root.clone())`) and call `wire_toolbar_dropdown_motion`; have the builder return `()` instead of an unused handle.
 4. Rely on the central `for &dd in OverlayId::TOOLBAR_POPOVERS` loop in `src/ui/mod.rs` to call `configure_floating_dropdown(&card_overlay, &d, spec.width, spec.align)` (and mount `OverlayTier::Tier2Sheet` overlays directly). Floating child menus in `OverlayId::SUBMENUS` mount in the loop immediately after so they stack above parent popovers.

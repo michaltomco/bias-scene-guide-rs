@@ -87,12 +87,42 @@ USAGE
 
     def test_doc_pointers_valid_and_dead(self) -> None:
         ok_repo = self.make_repo("doc-ok")
+        write_file(ok_repo / "scripts/check", "#!/usr/bin/env bash\nexit 0\n")
+        (ok_repo / "scripts/guardrails").mkdir(parents=True, exist_ok=True)
+        (ok_repo / "src/ui").mkdir(parents=True, exist_ok=True)
+        write_file(
+            ok_repo / "CODING_STANDARDS.md",
+            "Use `crates/maple-core/src/prefs.rs`, `scripts/guardrails/`, and `src/ui/`.\n"
+            "Ignore `src/*.rs`, `scripts/<tool>`, `crates/...`, and `src/foo bar`.\n",
+        )
+        write_file(
+            ok_repo / "docs/agents/guide.md",
+            "See `./scripts/check` and `docs/agents/guide.md#section`.\n",
+        )
         self.assert_checks_pass(ok_repo)
 
         bad_repo = self.make_repo("doc-bad")
         agents = bad_repo / "AGENTS.md"
         write_file(agents, agents.read_text(encoding="utf-8") + "\nSee `docs/ui-map.md` for layout.\n")
         self.assert_checks_fail(bad_repo, "docs/ui-map.md")
+
+        bad_code_repo = self.make_repo("doc-bad-code")
+        agents = bad_code_repo / "AGENTS.md"
+        write_file(agents, agents.read_text(encoding="utf-8") + "\nEdit `src/theme.rs`.\n")
+        write_file(
+            bad_code_repo / "CODING_STANDARDS.md",
+            "Check `src/audio_io.rs` for seams.\n",
+        )
+        write_file(
+            bad_code_repo / "docs/agents/ui-design-system.md",
+            "Tokens live in `src/toolbar_dropdowns.rs`.\n",
+        )
+        self.assert_checks_fail(
+            bad_code_repo,
+            "AGENTS.md: missing doc pointer 'src/theme.rs'",
+            "CODING_STANDARDS.md: missing doc pointer 'src/audio_io.rs'",
+            "docs/agents/ui-design-system.md: missing doc pointer 'src/toolbar_dropdowns.rs'",
+        )
 
     def test_stems_python_syntax_and_zero_torch(self) -> None:
         ok_repo = self.make_repo("stems-ok")
