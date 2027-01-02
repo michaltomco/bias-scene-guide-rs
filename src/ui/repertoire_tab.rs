@@ -812,7 +812,7 @@ fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64)
         let active_slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         plan_jump_to_loop(
             active_slug,
-            a.licks.in_lick_mode(),
+            a.core.in_lick_mode(),
             slug,
             loop_id,
             a.pb().selected_loop_id.as_deref(),

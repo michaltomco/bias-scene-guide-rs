@@ -171,7 +171,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         inst_audio.clone(),
     );
     shell::install_ui_runtime(Rc::new(RefCell::new(shell::UiRuntime::new(main_loop))));
-    let (licks, lick_catalog) =
+    let (licks, lick_session) =
         LickModeState::new(Arc::new(crate::audio_io::FakeAudioIo::ready_bias()));
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(tmp_dir.join("songs.json"), tmp_dir.join("songs")),
@@ -195,7 +195,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
             crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
             audio_settings.clone(),
         ),
-        lick_catalog,
+        licks: lick_session,
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
         audio_settings,
     });

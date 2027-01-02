@@ -811,7 +811,7 @@ fn populate_routine_adder_list(
             }
         }
         RoutineAdderTab::Licks => {
-            let licks = app.borrow().core.lick_catalog.licks.clone();
+            let licks = app.borrow().core.licks.catalog().licks.clone();
             for l in licks {
                 if !q.is_empty() && !l.title.to_ascii_lowercase().contains(&q) {
                     continue;
@@ -898,7 +898,7 @@ fn mutate_routine_and_sync(
         let mut a = app.borrow_mut();
         let all_presets = BiasLibrary::global().list_presets();
         let App { core, routines, .. } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+        let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
         let resolver =
             SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
         mutate_routine_and_sync_state(

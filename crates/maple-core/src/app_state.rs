@@ -13,7 +13,7 @@ use crate::audio_settings::AudioMixSettings;
 use crate::bias_library::{BiasLibrary, PresetInfo};
 use crate::instrument_detection::{DetectedInstrument, plan_instrument_switch};
 use crate::instrument_detector::InstrumentDetector;
-use crate::lick_library::LickCatalog;
+use crate::lick_library::{Lick, LickAbCommand, LickCatalog, LickSession};
 use crate::playback_coordinator::{
     LoopSpec, PlayModePlayerAdapter, PlaybackIntent, PlaybackRuntime, RuntimeOutcome, SongSnapshot,
 };
@@ -312,6 +312,21 @@ pub struct CatalogReloadPlan {
     pub auto_btn_sensitive: bool,
 }
 
+/// Outcome of [`AppState::enter_lick_mode`].
+#[derive(Clone, Debug)]
+pub struct EnterLickOutcome {
+    pub midi_switch: Option<crate::midi::SwitchTarget>,
+    pub playback: RuntimeOutcome,
+}
+
+/// Outcome of [`AppState::exit_lick_mode_to_return_song`].
+#[derive(Clone, Debug, Default)]
+pub struct ExitLickOutcome {
+    pub setup_plan: SetupPlan,
+    pub playback: Option<RuntimeOutcome>,
+    pub restored_song: bool,
+}
+
 /// Production dependencies assembled by `src/ui/run.rs` for [`AppState::from_parts`].
 pub struct AppStateParts<P> {
     pub catalog: SongCatalog,
@@ -322,7 +337,7 @@ pub struct AppStateParts<P> {
     pub tuner: TunerSession,
     pub inst_detect: InstrumentDetector,
     pub playback: PlaybackRuntime<P>,
-    pub lick_catalog: LickCatalog,
+    pub licks: LickSession,
     pub session_mgr: PracticeSessionManager,
     pub audio_settings: Arc<AudioMixSettings>,
 }
@@ -367,8 +382,7 @@ pub struct AppState<P: PlayModePlayerAdapter> {
     pub tuner: TunerSession,
     pub inst_detect: InstrumentDetector,
     pub playback: PlaybackRuntime<P>,
-    pub lick_catalog: LickCatalog,
-    pub in_lick_mode: bool,
+    pub licks: LickSession,
     pub session_mgr: PracticeSessionManager,
     pub audio_settings: Arc<AudioMixSettings>,
     pending_catalog_reload: Option<PendingCatalogReload>,
@@ -410,12 +424,16 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             tuner: parts.tuner,
             inst_detect: parts.inst_detect,
             playback: parts.playback,
-            lick_catalog: parts.lick_catalog,
-            in_lick_mode: false,
+            licks: parts.licks,
             session_mgr: parts.session_mgr,
             audio_settings: parts.audio_settings,
             pending_catalog_reload: None,
         }
+    }
+
+    /// Returns `true` when **Lick** mode is active.
+    pub fn in_lick_mode(&self) -> bool {
+        self.licks.in_lick_mode()
     }
 
     /// Refresh `bias_library` from the injected [`BiasLibrarySource`].
@@ -463,6 +481,13 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             deps.instrument_audio.clone(),
             inst_audio,
         );
+        let licks_dir = deps
+            .profiles_path
+            .parent()
+            .map(|p| p.join("licks"))
+            .unwrap_or_else(|| std::path::PathBuf::from("licks"));
+        let licks_json = licks_dir.join("licks.json");
+        let licks = LickSession::in_memory(licks_dir, licks_json, deps.codec.clone());
         let inst_detect = InstrumentDetector::new(
             dry_hub.clone(),
             deps.focusrite,
@@ -507,7 +532,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             tuner,
             inst_detect,
             playback,
-            lick_catalog: LickCatalog::default(),
+            licks,
             session_mgr: PracticeSessionManager::new(),
             audio_settings,
         })
@@ -533,9 +558,9 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         } else {
             (false, false)
         };
-        let exited_lick_mode = self.in_lick_mode || self.setup_session.in_lick_mode();
+        let exited_lick_mode = self.in_lick_mode() || self.setup_session.in_lick_mode();
         if exited_lick_mode {
-            self.in_lick_mode = false;
+            self.licks.clear_mode_state();
         }
         let bias = &self.bias_library;
         let mut setup_plan = self.setup_session.activate(
@@ -1042,7 +1067,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
     /// Core transition 2: **Playlist** / **Practice Routine** advance (`delta < 0` prev, `delta >= 0` next).
     pub fn advance_active_session(&mut self, delta: i32) -> SessionAdvancePlan {
         self.refresh_bias_library();
-        let lick_fn = |id: &str| resolve_lick_target(&self.lick_catalog, id);
+        let lick_fn = |id: &str| resolve_lick_target(self.licks.catalog(), id);
         let resolver = SongCatalogResolver::new(&self.catalog, &self.bias_library.presets)
             .with_lick_resolver(&lick_fn);
         let (routine_effects, playlist_effects) = match self.session_mgr.active_mut() {
@@ -1090,7 +1115,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             inst.as_str(),
             |uuid| bias.resolve_bias_scene(uuid),
         );
-        let exited_lick_mode = self.in_lick_mode || self.setup_session.in_lick_mode();
+        let exited_lick_mode = self.in_lick_mode() || self.setup_session.in_lick_mode();
         let loaded_differs = self
             .setup_session
             .song()
@@ -1098,7 +1123,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         let mut activation =
             if setup_plan.song_loaded.is_some() || exited_lick_mode || loaded_differs {
                 if exited_lick_mode {
-                    self.in_lick_mode = false;
+                    self.licks.clear_mode_state();
                 }
                 match setup_plan
                     .song_loaded
@@ -1243,6 +1268,191 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         self.playback.handle(PlaybackIntent::StopRecordingPreview)
     }
 
+    /// Enter **Lick** mode: validates the audio file, captures the return-**Song**
+    /// context in `SetupSession`, updates `LickSession` and `PlaybackRuntime`,
+    /// and loads the single-track Lick audio into the player.
+    pub fn enter_lick_mode(&mut self, lick: &Lick) -> Result<EnterLickOutcome, String> {
+        let audio_path = self.licks.lick_audio_path(lick);
+        if !audio_path.is_file() {
+            return Err(format!("Missing audio file: {}", lick.file));
+        }
+        self.refresh_bias_library();
+        let prev_mix = self.playback.state().mix_mode.clone();
+        if !self.in_lick_mode() {
+            self.licks.record_saved_song_mode_if_unset(&prev_mix);
+        }
+        let playhead_s = self.playback.state().position_s;
+        let midi_switch = self.setup_session.enter_lick_mode(
+            &self.bias_library.presets,
+            playhead_s,
+            lick.preset_uuid.as_deref(),
+        );
+        let dur = lick.duration_s.max(0.1);
+        let lick_slug = format!("lick:{}", lick.id);
+        self.licks.set_active_lick(lick.clone());
+        self.licks.ephemeral_loop_draft_mut().clear();
+
+        let mut playback = self.playback.handle(PlaybackIntent::EnterLickMode {
+            lick_id: lick.id.clone(),
+            duration_s: dur,
+        });
+        let clear = self.playback.handle(PlaybackIntent::ClearLickEphemeralLoop);
+        playback.dirty |= clear.dirty;
+
+        let mut tracks = BTreeMap::new();
+        tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
+        self.playback
+            .engines_mut()
+            .player
+            .load_song(&lick_slug, tracks, dur);
+
+        Ok(EnterLickOutcome {
+            midi_switch,
+            playback,
+        })
+    }
+
+    /// Exit **Lick** mode and restore the saved return **Song**, **Audio Mix**,
+    /// and **Playhead** into `AppState` and the player.
+    pub fn exit_lick_mode_to_return_song(&mut self) -> ExitLickOutcome {
+        let stop_preview = self.playback.handle(PlaybackIntent::StopLickPreview);
+        let saved_mode = self.licks.take_saved_song_mode();
+        self.licks.clear_mode_state();
+        self.refresh_bias_library();
+
+        let bias = &self.bias_library;
+        let (ctx_opt, setup_plan) =
+            self.setup_session
+                .exit_lick_mode(&self.catalog, &bias.presets, |uuid| {
+                    bias.resolve_bias_scene(uuid)
+                });
+        let Some(ctx) = ctx_opt else {
+            return ExitLickOutcome {
+                setup_plan,
+                playback: Some(stop_preview),
+                restored_song: false,
+            };
+        };
+        let Some(song) = setup_plan
+            .song_loaded
+            .clone()
+            .or_else(|| self.setup_session.song().cloned())
+        else {
+            return ExitLickOutcome {
+                setup_plan,
+                playback: Some(stop_preview),
+                restored_song: false,
+            };
+        };
+
+        let restored_mix = saved_mode
+            .filter(|m| song.tracks.contains_key(m))
+            .or_else(|| song.tracks.contains_key("full").then(|| "full".to_string()))
+            .or_else(|| song.tracks.keys().next().cloned())
+            .unwrap_or_else(|| "full".to_string());
+        let clamped_pos = if song.duration > 0.0 && ctx.playhead_s.is_finite() {
+            ctx.playhead_s.clamp(0.0, (song.duration - 0.1).max(0.0))
+        } else {
+            0.0
+        };
+        let snapshot = self.build_song_snapshot(&song);
+        self.playback.engines_mut().player.load_song(
+            &song.slug,
+            song.tracks.clone(),
+            song.duration,
+        );
+        self.loaded_song = Some(LoadedSongState::from_song(&song));
+        self.mix_inst = pick_default_mix_instrument(&song.default_inst, &song.tracks);
+
+        let mut playback = self.playback.handle(PlaybackIntent::ExitLickMode {
+            song: snapshot,
+            mix_mode: restored_mix,
+            position_s: clamped_pos,
+        });
+        playback.dirty |= stop_preview.dirty;
+        ExitLickOutcome {
+            setup_plan,
+            playback: Some(playback),
+            restored_song: true,
+        }
+    }
+
+    /// Clear **Lick** mode state without restoring a return **Song** (used when
+    /// switching directly to another **Song**).
+    pub fn clear_lick_mode(&mut self) -> RuntimeOutcome {
+        let outcome = self.playback.handle(PlaybackIntent::StopLickPreview);
+        self.setup_session.clear_lick_mode();
+        self.licks.clear_mode_state();
+        outcome
+    }
+
+    fn apply_lick_ab_command(&mut self, cmd: LickAbCommand) -> Option<RuntimeOutcome> {
+        match cmd {
+            LickAbCommand::MarkOnly(_) | LickAbCommand::NoOp => None,
+            LickAbCommand::SetRange {
+                start_s,
+                end_s,
+                seek,
+            } => Some(self.playback.handle(PlaybackIntent::SetLickEphemeralLoop {
+                start_s,
+                end_s,
+                seek,
+            })),
+            LickAbCommand::Clear => {
+                Some(self.playback.handle(PlaybackIntent::ClearLickEphemeralLoop))
+            }
+        }
+    }
+
+    pub fn lick_set_loop_a(&mut self) -> Option<RuntimeOutcome> {
+        if !self.in_lick_mode() {
+            return None;
+        }
+        let pos = self.playback.state().position_s;
+        let dur = self.playback.state().duration_s;
+        let active = self.playback.state().loop_range;
+        let cmd = self
+            .licks
+            .ephemeral_loop_draft_mut()
+            .set_a(pos, dur, active);
+        self.apply_lick_ab_command(cmd)
+    }
+
+    pub fn lick_set_loop_b(&mut self) -> Option<RuntimeOutcome> {
+        if !self.in_lick_mode() {
+            return None;
+        }
+        let pos = self.playback.state().position_s;
+        let dur = self.playback.state().duration_s;
+        let active = self.playback.state().loop_range;
+        let cmd = self
+            .licks
+            .ephemeral_loop_draft_mut()
+            .set_b(pos, dur, active);
+        self.apply_lick_ab_command(cmd)
+    }
+
+    pub fn lick_clear_loop(&mut self) -> Option<RuntimeOutcome> {
+        if !self.in_lick_mode() {
+            return None;
+        }
+        self.licks.ephemeral_loop_draft_mut().clear();
+        Some(self.playback.handle(PlaybackIntent::ClearLickEphemeralLoop))
+    }
+
+    pub fn lick_nudge_loop(&mut self, is_start: bool, delta_s: f64) -> Option<RuntimeOutcome> {
+        if !self.in_lick_mode() {
+            return None;
+        }
+        let active = self.playback.state().loop_range;
+        let dur = self.playback.state().duration_s;
+        let cmd = self
+            .licks
+            .ephemeral_loop_draft_mut()
+            .nudge(active, is_start, delta_s, dur);
+        self.apply_lick_ab_command(cmd)
+    }
+
     /// Returns `true` when a catalog or audio-mix reload is deferred waiting
     /// for recording and/or playback to stop.
     pub fn has_pending_catalog_reload(&self) -> bool {
@@ -1321,7 +1531,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             };
         }
 
-        let active_slug = if self.in_lick_mode {
+        let active_slug = if self.in_lick_mode() {
             None
         } else {
             self.setup_session.song().map(|s| s.slug.clone())

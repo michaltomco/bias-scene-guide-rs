@@ -144,9 +144,9 @@ impl TimelineWaveformState {
 }
 
 fn active_timeline_audio_source(a: &App) -> Option<(PathBuf, f64)> {
-    if a.licks.in_lick_mode() {
-        let lick = a.licks.active_lick.as_ref()?;
-        return Some((a.licks.licks_dir.join(&lick.file), lick.duration_s.max(0.1)));
+    if a.core.in_lick_mode() {
+        let lick = a.core.licks.active_lick()?;
+        return Some((a.core.licks.lick_audio_path(lick), lick.duration_s.max(0.1)));
     }
     let song = a.core.setup_session.song()?;
     let path_str = song
@@ -167,7 +167,7 @@ fn collect_uncached_song_mix_jobs(
     active_key: &TimelineWfKey,
     dur_s: f64,
 ) -> Vec<TimelineWfJob> {
-    if a.licks.in_lick_mode() {
+    if a.core.in_lick_mode() {
         return Vec::new();
     }
     let Some(song) = a.core.setup_session.song() else {
@@ -199,7 +199,7 @@ fn collect_uncached_song_mix_jobs(
 }
 
 pub(super) fn sync_timeline_waveform_borrowed(a: &mut App) {
-    let cur_slug = if a.licks.in_lick_mode() {
+    let cur_slug = if a.core.in_lick_mode() {
         None
     } else {
         a.core.setup_session.song().map(|s| s.slug.clone())
@@ -436,7 +436,7 @@ fn scene_theme_color(pal: &ThemePalette, scene: i32) -> ThemeColor {
 }
 
 pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
-    if a.licks.in_lick_mode() {
+    if a.core.in_lick_mode() {
         draw_lick_timeline(cr, width, a);
         return;
     }
@@ -610,7 +610,7 @@ pub(super) fn draw_timeline(cr: &Context, width: f64, a: &App) {
 
 pub(super) fn x_to_time(a: &App, area: &DrawingArea, x: f64) -> f64 {
     let w = (area.width() as f64).max(1.0);
-    let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
+    let min_dur = if a.core.in_lick_mode() { 0.1 } else { 1.0 };
     let dur = (if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {

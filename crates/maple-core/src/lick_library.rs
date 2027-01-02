@@ -1417,6 +1417,226 @@ impl Drop for LickPreviewController {
     }
 }
 
+/// Core session owning the **Lick Library** catalog, disk paths, directory
+/// reconciliation report, active **Lick** mode state, return-**Song** audio
+/// mix, and ephemeral A–B **Loop** draft.
+pub struct LickSession {
+    catalog: LickCatalog,
+    licks_dir: PathBuf,
+    licks_json_path: PathBuf,
+    reconcile: ReconcileReport,
+    active_lick: Option<Lick>,
+    saved_song_mode_before_lick: Option<String>,
+    ephemeral_loop_draft: LickEphemeralLoopDraft,
+    codec: Arc<dyn AudioCodec>,
+}
+
+impl LickSession {
+    /// Load `licks.json` (returning any load error separately while keeping an
+    /// empty catalog) and compute the initial directory reconciliation report.
+    pub fn load(
+        licks_dir: PathBuf,
+        licks_json_path: PathBuf,
+        codec: Arc<dyn AudioCodec>,
+    ) -> (Self, Option<String>) {
+        let (catalog, err) = match load_lick_catalog(&licks_json_path) {
+            Ok(c) => (c, None),
+            Err(e) => {
+                eprintln!("lick_library: {e}");
+                (LickCatalog::default(), Some(e))
+            }
+        };
+        let reconcile = reconcile_licks_dir(&licks_dir, &catalog);
+        (
+            Self {
+                catalog,
+                licks_dir,
+                licks_json_path,
+                reconcile,
+                active_lick: None,
+                saved_song_mode_before_lick: None,
+                ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
+                codec,
+            },
+            err,
+        )
+    }
+
+    /// Construct an empty in-memory session rooted at `licks_dir` (used by
+    /// headless tests).
+    pub fn in_memory(
+        licks_dir: PathBuf,
+        licks_json_path: PathBuf,
+        codec: Arc<dyn AudioCodec>,
+    ) -> Self {
+        Self {
+            catalog: LickCatalog::default(),
+            licks_dir,
+            licks_json_path,
+            reconcile: ReconcileReport::default(),
+            active_lick: None,
+            saved_song_mode_before_lick: None,
+            ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
+            codec,
+        }
+    }
+
+    pub fn catalog(&self) -> &LickCatalog {
+        &self.catalog
+    }
+
+    pub fn catalog_mut(&mut self) -> &mut LickCatalog {
+        &mut self.catalog
+    }
+
+    pub fn licks_dir(&self) -> &Path {
+        &self.licks_dir
+    }
+
+    pub fn licks_json_path(&self) -> &Path {
+        &self.licks_json_path
+    }
+
+    pub fn reconcile(&self) -> &ReconcileReport {
+        &self.reconcile
+    }
+
+    pub fn active_lick(&self) -> Option<&Lick> {
+        self.active_lick.as_ref()
+    }
+
+    pub fn in_lick_mode(&self) -> bool {
+        self.active_lick.is_some()
+    }
+
+    pub fn ephemeral_loop_draft(&self) -> &LickEphemeralLoopDraft {
+        &self.ephemeral_loop_draft
+    }
+
+    pub fn ephemeral_loop_draft_mut(&mut self) -> &mut LickEphemeralLoopDraft {
+        &mut self.ephemeral_loop_draft
+    }
+
+    pub fn lick_audio_path(&self, lick: &Lick) -> PathBuf {
+        self.licks_dir.join(&lick.file)
+    }
+
+    pub fn set_active_lick(&mut self, lick: Lick) {
+        self.active_lick = Some(lick);
+    }
+
+    pub fn clear_mode_state(&mut self) {
+        self.active_lick = None;
+        self.saved_song_mode_before_lick = None;
+        self.ephemeral_loop_draft.clear();
+    }
+
+    pub fn take_saved_song_mode(&mut self) -> Option<String> {
+        self.saved_song_mode_before_lick.take()
+    }
+
+    pub fn record_saved_song_mode_if_unset(&mut self, mix_mode: &str) {
+        if self.saved_song_mode_before_lick.is_none() {
+            self.saved_song_mode_before_lick = Some(mix_mode.to_string());
+        }
+    }
+
+    pub fn reconcile_now(&mut self) {
+        self.reconcile = reconcile_licks_dir(&self.licks_dir, &self.catalog);
+    }
+
+    pub fn reload_from_disk(&mut self) -> Result<(), String> {
+        let res = load_lick_catalog(&self.licks_json_path);
+        match res {
+            Ok(c) => {
+                self.catalog = c;
+                self.reconcile_now();
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!("lick_library: {e}");
+                self.reconcile_now();
+                Err(e)
+            }
+        }
+    }
+
+    pub fn import_unindexed(&mut self, files: &[String]) -> Result<Vec<Lick>, String> {
+        let added = import_unindexed_files(
+            &self.licks_dir,
+            &self.licks_json_path,
+            &mut self.catalog,
+            files,
+            self.codec.as_ref(),
+        )?;
+        self.reconcile_now();
+        Ok(added)
+    }
+
+    pub fn import_external_file(&mut self, source_path: &Path) -> Result<Lick, String> {
+        let lick = import_local_lick(
+            &self.licks_dir,
+            &self.licks_json_path,
+            &mut self.catalog,
+            source_path,
+            self.codec.as_ref(),
+        )?;
+        self.reconcile_now();
+        Ok(lick)
+    }
+
+    pub fn toggle_favorite(&mut self, id: &str) -> Result<bool, String> {
+        let new_val = toggle_lick_favorite(&self.licks_json_path, &mut self.catalog, id)?;
+        if let Some(active) = self.active_lick.as_mut()
+            && active.id == id
+        {
+            active.favorite = new_val;
+        }
+        Ok(new_val)
+    }
+
+    pub fn update_metadata(&mut self, id: &str, patch: LickMetadataPatch) -> Result<Lick, String> {
+        let updated = update_lick_metadata(&self.licks_json_path, &mut self.catalog, id, patch)?;
+        if self
+            .active_lick
+            .as_ref()
+            .is_some_and(|l| l.id == updated.id)
+        {
+            self.active_lick = Some(updated.clone());
+        }
+        self.reconcile_now();
+        Ok(updated)
+    }
+
+    pub fn delete(&mut self, id: &str) -> Result<Lick, String> {
+        let removed = delete_lick(
+            &self.licks_dir,
+            &self.licks_json_path,
+            &mut self.catalog,
+            id,
+        )?;
+        if self.active_lick.as_ref().is_some_and(|l| l.id == id) {
+            self.clear_mode_state();
+        }
+        self.reconcile_now();
+        Ok(removed)
+    }
+
+    pub fn undo_saved(&mut self, id: &str) -> Result<Lick, String> {
+        let removed = undo_saved_lick(
+            &self.licks_dir,
+            &self.licks_json_path,
+            &mut self.catalog,
+            id,
+        )?;
+        if self.active_lick.as_ref().is_some_and(|l| l.id == id) {
+            self.clear_mode_state();
+        }
+        self.reconcile_now();
+        Ok(removed)
+    }
+}
+
 #[cfg(test)]
 #[path = "lick_library_tests.rs"]
 mod tests;

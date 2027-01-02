@@ -51,7 +51,7 @@ pub(in crate::ui) fn start_quick_queue_from_repertoire(
         a.routines.last_tick_instant = Some(Instant::now());
         let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App { core, .. } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+        let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
         let resolver =
             SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
         let fx = core
@@ -310,7 +310,8 @@ fn load_routine_item_paused(
             let lick = app
                 .borrow()
                 .core
-                .lick_catalog
+                .licks
+                .catalog()
                 .licks
                 .iter()
                 .find(|l| l.id == *lick_id)
@@ -436,7 +437,7 @@ pub(in crate::ui) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &st
         a.routines.last_tick_instant = Some(Instant::now());
         let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App { core, .. } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+        let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
         let resolver =
             SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
         let fx = core

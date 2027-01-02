@@ -801,3 +801,80 @@ fn undo_saved_lick_removes_entry_and_flac_and_aborts_on_json_error() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn lick_session_owns_catalog_reconcile_and_active_lick_state() {
+    let dir = temp_dir("lick-session");
+    let licks_dir = dir.join("licks");
+    fs::create_dir_all(&licks_dir).unwrap();
+    let json_path = licks_dir.join("licks.json");
+    let codec = Arc::new(crate::audio_codec::FakeAudioCodec::with_default_duration_s(
+        3.5,
+    ));
+
+    // Unindexed audio file present before session loads.
+    let unindexed_path = licks_dir.join("orphan.wav");
+    fs::write(&unindexed_path, b"stub").unwrap();
+
+    let (mut session, load_err) = LickSession::load(licks_dir.clone(), json_path.clone(), codec);
+    assert!(load_err.is_none());
+    assert!(!session.in_lick_mode());
+    assert_eq!(
+        session.reconcile().unindexed_files,
+        vec!["orphan.wav".to_string()]
+    );
+
+    // Import unindexed refreshes catalog and reconcile automatically.
+    let added = session
+        .import_unindexed(&["orphan.wav".to_string()])
+        .expect("import unindexed");
+    assert_eq!(added.len(), 1);
+    let lick = added[0].clone();
+    assert!(session.reconcile().unindexed_files.is_empty());
+    assert_eq!(session.catalog().licks.len(), 1);
+
+    // Set active lick and verify update_metadata & toggle_favorite keep active_lick in sync.
+    session.set_active_lick(lick.clone());
+    assert!(session.in_lick_mode());
+    let fav = session.toggle_favorite(&lick.id).expect("toggle favorite");
+    assert!(fav);
+    assert!(session.active_lick().unwrap().favorite);
+
+    let updated = session
+        .update_metadata(
+            &lick.id,
+            LickMetadataPatch {
+                title: "Renamed Riff".to_string(),
+                instrument: Some(LickInstrument::Guitar),
+                tuning: Some("Drop D".to_string()),
+                key: None,
+                bpm: Some(120),
+                tags: vec!["Blues".to_string()],
+                notes: "note".to_string(),
+                favorite: true,
+                preset_uuid: None,
+                preset_name: None,
+                song_slug: None,
+            },
+        )
+        .expect("update metadata");
+    assert_eq!(updated.title, "Renamed Riff");
+    assert_eq!(session.active_lick().unwrap().title, "Renamed Riff");
+
+    // Delete clears active_lick and removes file.
+    let removed = session.delete(&lick.id).expect("delete lick");
+    assert_eq!(removed.id, lick.id);
+    assert!(!session.in_lick_mode());
+    assert!(!unindexed_path.exists());
+    assert!(session.catalog().licks.is_empty());
+
+    // Reload from disk refreshes catalog and reconcile.
+    fs::write(licks_dir.join("after.wav"), b"stub").unwrap();
+    assert!(session.reload_from_disk().is_ok());
+    assert_eq!(
+        session.reconcile().unindexed_files,
+        vec!["after.wav".to_string()]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

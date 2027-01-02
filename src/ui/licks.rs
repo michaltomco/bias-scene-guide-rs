@@ -2,19 +2,12 @@
 //! `MpvPlayer` Lick Mode UI.
 
 use super::*;
-use crate::audio_codec::AudioCodec;
 use crate::audio_io::AudioPlayback;
 use crate::ffmpeg_decoder::SystemAudioCodec;
 use crate::lick_library::{
-    Lick, LickAbCommand, LickCatalog, LickEphemeralLoopDraft, LickFilter, LickInstrument,
-    LickMetadataPatch, LickPreviewEvent, LickSort, ReconcileReport, SUPPORTED_AUDIO_EXTENSIONS,
-    collect_catalog_tags, delete_lick, filter_and_sort_licks, import_local_lick,
-    import_unindexed_files, load_lick_catalog, parse_tags_csv, reconcile_licks_dir,
-    toggle_lick_favorite, update_lick_metadata,
+    Lick, LickFilter, LickInstrument, LickMetadataPatch, LickPreviewEvent, LickSession, LickSort,
+    SUPPORTED_AUDIO_EXTENSIONS, collect_catalog_tags, filter_and_sort_licks, parse_tags_csv,
 };
-use crate::playback_coordinator::PlayModePlayerAdapter;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) const SONG_ONLY_TOOLTIP: &str = "Return to Song to use";
@@ -91,70 +84,31 @@ pub(super) struct LickWidgets {
 }
 
 pub(super) struct LickModeState {
-    pub(super) licks_dir: PathBuf,
-    pub(super) licks_json_path: PathBuf,
-    pub(super) reconcile: ReconcileReport,
     pub(super) filter: LickFilter,
     pub(super) sort: LickSort,
     pub(super) tab: prefs::PracticeHubTab,
     pub(super) expanded_edit_id: Option<String>,
     pub(super) error_msg: Option<String>,
-    pub(super) decoder: Arc<dyn AudioCodec>,
     pub(super) preview_emit: Option<LickPreviewEmit>,
-    pub(super) active_lick: Option<Lick>,
-    pub(super) saved_song_mode_before_lick: Option<String>,
-    pub(super) ephemeral_loop_draft: LickEphemeralLoopDraft,
 }
 
 impl LickModeState {
-    pub(super) fn new(_playback: Arc<dyn AudioPlayback>) -> (Self, LickCatalog) {
+    pub(super) fn new(_playback: Arc<dyn AudioPlayback>) -> (Self, LickSession) {
         let licks_dir = crate::util::licks_dir_path();
         let licks_json_path = crate::util::licks_file_path();
-        let decoder: Arc<dyn AudioCodec> = Arc::new(SystemAudioCodec);
-        let (catalog, error_msg) = match load_lick_catalog(&licks_json_path) {
-            Ok(c) => (c, None),
-            Err(e) => {
-                eprintln!("lick_library: {e}");
-                (LickCatalog::default(), Some(e))
-            }
-        };
-        let reconcile = reconcile_licks_dir(&licks_dir, &catalog);
+        let (session, error_msg) =
+            LickSession::load(licks_dir, licks_json_path, Arc::new(SystemAudioCodec));
         (
             Self {
-                licks_dir,
-                licks_json_path,
-                reconcile,
                 filter: LickFilter::default(),
                 sort: LickSort::default(),
                 tab: prefs::PracticeHubTab::default(),
                 expanded_edit_id: None,
                 error_msg,
-                decoder,
                 preview_emit: None,
-                active_lick: None,
-                saved_song_mode_before_lick: None,
-                ephemeral_loop_draft: LickEphemeralLoopDraft::default(),
             },
-            catalog,
+            session,
         )
-    }
-
-    pub(super) fn in_lick_mode(&self) -> bool {
-        self.active_lick.is_some()
-    }
-
-    pub(super) fn reload_from_disk(&mut self, catalog: &mut LickCatalog) {
-        match load_lick_catalog(&self.licks_json_path) {
-            Ok(c) => {
-                *catalog = c;
-                self.error_msg = None;
-            }
-            Err(e) => {
-                eprintln!("lick_library: {e}");
-                self.error_msg = Some(e);
-            }
-        }
-        self.reconcile = reconcile_licks_dir(&self.licks_dir, catalog);
     }
 
     pub(super) fn set_error(&mut self, msg: Option<String>) {
@@ -348,14 +302,9 @@ pub(super) fn build_practice_hub_drawer(app: &Rc<RefCell<App>>, anchor_btn: &But
     import_unindexed_btn.connect_clicked(move |_| {
         let res = {
             let mut a = app_ui.borrow_mut();
-            let files = a.licks.reconcile.unindexed_files.clone();
-            let dir = a.licks.licks_dir.clone();
-            let json = a.licks.licks_json_path.clone();
-            let dec = a.licks.decoder.clone();
-            let r =
-                import_unindexed_files(&dir, &json, &mut a.core.lick_catalog, &files, dec.as_ref());
+            let files = a.core.licks.reconcile().unindexed_files.clone();
+            let r = a.core.licks.import_unindexed(&files);
             if r.is_ok() {
-                a.licks.reconcile = reconcile_licks_dir(&dir, &a.core.lick_catalog);
                 a.licks.set_error(None);
             }
             r
@@ -460,8 +409,10 @@ fn sync_practice_hub_tabs(a: &App) {
 pub(super) fn on_practice_hub_open(app: &Rc<RefCell<App>>) {
     let tab = {
         let mut a = app.borrow_mut();
-        let App { core, licks, .. } = &mut *a;
-        licks.reload_from_disk(&mut core.lick_catalog);
+        match a.core.licks.reload_from_disk() {
+            Ok(()) => a.licks.set_error(None),
+            Err(e) => a.licks.set_error(Some(e)),
+        }
         sync_practice_hub_tabs(&a);
         a.licks.tab
     };
@@ -524,18 +475,8 @@ fn open_import_lick_dialog(app: &Rc<RefCell<App>>) {
         };
         let result = {
             let mut a = app_d.borrow_mut();
-            let dir = a.licks.licks_dir.clone();
-            let json = a.licks.licks_json_path.clone();
-            let dec = a.licks.decoder.clone();
-            let r = import_local_lick(
-                &dir,
-                &json,
-                &mut a.core.lick_catalog,
-                &src_path,
-                dec.as_ref(),
-            );
+            let r = a.core.licks.import_external_file(&src_path);
             if r.is_ok() {
-                a.licks.reconcile = reconcile_licks_dir(&dir, &a.core.lick_catalog);
                 a.licks.set_error(None);
             }
             r
@@ -562,7 +503,7 @@ fn toggle_preview_lick(app: &Rc<RefCell<App>>, lick: &Lick) {
     let (path, emit) = {
         let a = app.borrow();
         (
-            a.licks.licks_dir.join(&lick.file),
+            a.core.licks.lick_audio_path(lick),
             a.licks.preview_emit.clone(),
         )
     };
@@ -589,11 +530,8 @@ fn execute_delete_lick(app: &Rc<RefCell<App>>, lick_id: &str) {
     }
     let res = {
         let mut a = app.borrow_mut();
-        let dir = a.licks.licks_dir.clone();
-        let json = a.licks.licks_json_path.clone();
-        let r = delete_lick(&dir, &json, &mut a.core.lick_catalog, lick_id);
+        let r = a.core.licks.delete(lick_id);
         if r.is_ok() {
-            a.licks.reconcile = reconcile_licks_dir(&dir, &a.core.lick_catalog);
             if a.licks.expanded_edit_id.as_deref() == Some(lick_id) {
                 a.licks.expanded_edit_id = None;
             }
@@ -627,13 +565,13 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
             song_titles.insert(s.slug, s.title);
         }
         let views = filter_and_sort_licks(
-            &a.core.lick_catalog,
-            &a.licks.reconcile.missing_ids,
+            a.core.licks.catalog(),
+            &a.core.licks.reconcile().missing_ids,
             &a.licks.filter,
             a.licks.sort,
             &song_titles,
         );
-        let tags = collect_catalog_tags(&a.core.lick_catalog);
+        let tags = collect_catalog_tags(a.core.licks.catalog());
         (
             a.kit_ctx(),
             views,
@@ -643,7 +581,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
             a.licks.filter.favorites_only,
             a.licks.sort.label(),
             a.licks.filter.instrument,
-            a.licks.reconcile.unindexed_files.len(),
+            a.core.licks.reconcile().unindexed_files.len(),
             a.licks.error_msg.clone(),
             song_titles,
         )
@@ -810,11 +748,7 @@ pub(super) fn rebuild_lick_rows(app: &Rc<RefCell<App>>) {
         let app_fv = app.clone();
         let lid_fv = lick.id.clone();
         fav_ib.button.connect_clicked(move |_| {
-            let res = {
-                let mut a = app_fv.borrow_mut();
-                let json = a.licks.licks_json_path.clone();
-                toggle_lick_favorite(&json, &mut a.core.lick_catalog, &lid_fv)
-            };
+            let res = app_fv.borrow_mut().core.licks.toggle_favorite(&lid_fv);
             if let Err(e) = res {
                 app_fv.borrow_mut().licks.set_error(Some(e));
             }
@@ -1199,19 +1133,10 @@ fn build_inline_editor(
         };
         let res = {
             let mut a = app_sv.borrow_mut();
-            let json = a.licks.licks_json_path.clone();
-            let r = update_lick_metadata(&json, &mut a.core.lick_catalog, &lid_sv, patch);
-            if let Ok(ref updated) = r {
+            let r = a.core.licks.update_metadata(&lid_sv, patch);
+            if r.is_ok() {
                 a.licks.expanded_edit_id = None;
                 a.licks.set_error(None);
-                if a.licks
-                    .active_lick
-                    .as_ref()
-                    .is_some_and(|l| l.id == updated.id)
-                {
-                    a.licks.active_lick = Some(updated.clone());
-                    a.core.in_lick_mode = true;
-                }
             }
             r
         };
@@ -1228,98 +1153,71 @@ fn build_inline_editor(
     ed
 }
 
-fn apply_lick_ab_command(app: &Rc<RefCell<App>>, cmd: LickAbCommand) {
-    match cmd {
-        LickAbCommand::MarkOnly(_) => {
-            let a = app.borrow();
-            refresh_lick_ab_controls(&a);
-            update_loop_controls(&a);
-            refresh_player_widgets(&a);
-        }
-        LickAbCommand::SetRange {
-            start_s,
-            end_s,
-            seek,
-        } => {
-            dispatch_playback(
-                app,
-                PlaybackIntent::SetLickEphemeralLoop {
-                    start_s,
-                    end_s,
-                    seek,
-                },
-            );
-            refresh_lick_ab_controls(&app.borrow());
-        }
-        LickAbCommand::Clear => {
-            // Preserve `ephemeral_loop_draft.mark_a` when clearing an old range because
-            // the user placed A at/after the previous B to begin a new range.
-            dispatch_playback(app, PlaybackIntent::ClearLickEphemeralLoop);
-            refresh_lick_ab_controls(&app.borrow());
-        }
-        LickAbCommand::NoOp => {}
+fn refresh_after_lick_ab(
+    app: &Rc<RefCell<App>>,
+    outcome: Option<maple_core::playback_coordinator::RuntimeOutcome>,
+) {
+    if let Some(outcome) = outcome {
+        apply_playback_outcome(app, &outcome);
     }
+    let a = app.borrow();
+    refresh_lick_ab_controls(&a);
+    update_loop_controls(&a);
+    refresh_player_widgets(&a);
 }
 
 pub(super) fn lick_set_loop_a(app: &Rc<RefCell<App>>) {
-    let cmd = {
+    let (in_lick, outcome) = {
         let mut a = app.borrow_mut();
-        if !a.licks.in_lick_mode() {
+        if !a.core.in_lick_mode() {
             return;
         }
-        let pos = a.pb().position_s;
-        let dur = a.pb().duration_s;
-        let active = a.pb().loop_range;
-        a.licks.ephemeral_loop_draft.set_a(pos, dur, active)
+        (true, a.core.lick_set_loop_a())
     };
-    apply_lick_ab_command(app, cmd);
+    if in_lick {
+        refresh_after_lick_ab(app, outcome);
+    }
 }
 
 pub(super) fn lick_set_loop_b(app: &Rc<RefCell<App>>) {
-    let cmd = {
+    let (in_lick, outcome) = {
         let mut a = app.borrow_mut();
-        if !a.licks.in_lick_mode() {
+        if !a.core.in_lick_mode() {
             return;
         }
-        let pos = a.pb().position_s;
-        let dur = a.pb().duration_s;
-        let active = a.pb().loop_range;
-        a.licks.ephemeral_loop_draft.set_b(pos, dur, active)
+        (true, a.core.lick_set_loop_b())
     };
-    apply_lick_ab_command(app, cmd);
+    if in_lick {
+        refresh_after_lick_ab(app, outcome);
+    }
 }
 
 pub(super) fn lick_clear_loop(app: &Rc<RefCell<App>>) {
-    {
+    let outcome = {
         let mut a = app.borrow_mut();
-        if !a.licks.in_lick_mode() {
+        if !a.core.in_lick_mode() {
             return;
         }
-        a.licks.ephemeral_loop_draft.clear();
-    }
-    dispatch_playback(app, PlaybackIntent::ClearLickEphemeralLoop);
-    refresh_lick_ab_controls(&app.borrow());
+        a.core.lick_clear_loop()
+    };
+    refresh_after_lick_ab(app, outcome);
 }
 
 pub(super) fn lick_nudge_ephemeral_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_s: f64) {
-    let cmd = {
+    let outcome = {
         let mut a = app.borrow_mut();
-        if !a.licks.in_lick_mode() {
+        if !a.core.in_lick_mode() {
             return;
         }
-        let active = a.pb().loop_range;
-        let dur = a.pb().duration_s;
-        a.licks
-            .ephemeral_loop_draft
-            .nudge(active, is_start, delta_s, dur)
+        a.core.lick_nudge_loop(is_start, delta_s)
     };
-    apply_lick_ab_command(app, cmd);
+    refresh_after_lick_ab(app, outcome);
 }
 
 pub(super) fn refresh_lick_ab_controls(a: &App) {
-    let in_lick = a.licks.in_lick_mode();
+    let in_lick = a.core.in_lick_mode();
     let has_loop = a.pb().loop_range.is_some();
-    let has_mark_a = a.licks.ephemeral_loop_draft.mark_a.is_some();
+    let has_mark_a = a.core.licks.ephemeral_loop_draft().mark_a.is_some();
     let clear_enabled = has_loop || has_mark_a;
 
     if let Some(sw) = shell::ui_widgets() {
@@ -1344,7 +1242,7 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
                     fmt_time_cs(lb),
                     lb - la
                 )
-            } else if let Some(ma) = a.licks.ephemeral_loop_draft.mark_a {
+            } else if let Some(ma) = a.core.licks.ephemeral_loop_draft().mark_a {
                 format!("A set at {} — move playhead & click Set B", fmt_time_cs(ma))
             } else {
                 "Full-Lick repeat (session-only A–B)".to_string()
@@ -1355,64 +1253,27 @@ pub(super) fn refresh_lick_ab_controls(a: &App) {
 }
 
 pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
-    let audio_path = {
-        let a = app.borrow();
-        a.licks.licks_dir.join(&lick.file)
-    };
-    if !audio_path.is_file() {
-        app.borrow_mut()
-            .licks
-            .set_error(Some(format!("Missing audio file: {}", lick.file)));
-        rebuild_lick_rows(app);
-        return;
-    }
-
     // Close PracticeHub popover & stop any active preview.
     set_toolbar_dropdown_open(app, OverlayId::PracticeHub, false);
 
     let (midi_to_send, looper_open) = {
         let mut a = app.borrow_mut();
-
-        let was_in_lick = a.licks.in_lick_mode();
-
-        if !was_in_lick {
-            a.licks.saved_song_mode_before_lick = Some(a.pb().mix_mode.clone());
-        }
-
-        // Capture return context & track BIAS FX 2 Preset divergence inside SetupSession.
-        let all = BiasLibrary::global().list_presets();
-        let playhead_s = a.pb().position_s;
-        let target =
-            a.core
-                .setup_session
-                .enter_lick_mode(&all, playhead_s, lick.preset_uuid.as_deref());
-
-        // Route teardown through PlaybackRuntime so any active Count-In,
-        // Practice Recording capture/review, or Recording Session engine is stopped
-        // before loading the Lick (ADR 0003).
-        let dur = lick.duration_s.max(0.1);
-        let lick_slug = format!("lick:{}", lick.id);
-        a.licks.active_lick = Some(lick.clone());
-        a.core.in_lick_mode = true;
-        a.licks.ephemeral_loop_draft.clear();
-        a.dispatch_playback(PlaybackIntent::EnterLickMode {
-            lick_id: lick.id.clone(),
-            duration_s: dur,
-        });
+        let outcome = match a.core.enter_lick_mode(lick) {
+            Ok(out) => out,
+            Err(err) => {
+                a.licks.set_error(Some(err));
+                drop(a);
+                rebuild_lick_rows(app);
+                return;
+            }
+        };
+        a.apply_playback_outcome(&outcome.playback);
         sync_timeline_waveform_borrowed(&mut a);
-
-        // Load single audio file into MpvPlayer with full-Lick repeat enabled by default.
-        let mut tracks = BTreeMap::new();
-        tracks.insert("full".to_string(), audio_path.to_string_lossy().to_string());
-        a.core
-            .playback
-            .engines_mut()
-            .player
-            .load_song(&lick_slug, tracks, dur);
-
-        (target, a.core.dropdowns.is_open(OverlayId::Looper))
+        (
+            outcome.midi_switch,
+            a.core.dropdowns.is_open(OverlayId::Looper),
+        )
     };
-    dispatch_playback(app, PlaybackIntent::ClearLickEphemeralLoop);
 
     dispatch_midi(midi_to_send, send_target);
 
@@ -1429,120 +1290,34 @@ pub(super) fn enter_lick_mode(app: &Rc<RefCell<App>>, lick: &Lick) {
 }
 
 pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
-    dispatch_playback(app, PlaybackIntent::StopLickPreview);
-    let saved_mode = {
-        let mut a = app.borrow_mut();
-        let saved_mode = a.licks.saved_song_mode_before_lick.take();
-        a.licks.active_lick = None;
-        a.core.in_lick_mode = false;
-        a.licks.ephemeral_loop_draft.clear();
-        saved_mode
-    };
-
-    let (ctx, plan) = {
-        let mut a = app.borrow_mut();
-        let all_presets = BiasLibrary::global().list_presets();
-        let mut ret_ctx = None;
-        let plan = a.run_setup_transition(|session, catalog| {
-            let (c, p) = session.exit_lick_mode(catalog, &all_presets, |uuid| {
-                BiasLibrary::global().resolve_bias_scene(uuid)
-            });
-            ret_ctx = c;
-            p
-        });
-        (ret_ctx, plan)
-    };
-
-    let Some(ctx) = ctx else {
-        let mut a = app.borrow_mut();
-        apply_lick_mode_chrome(&mut a);
-        update_loop_controls(&a);
-        refresh_player_widgets(&a);
-        return;
-    };
-
-    let song_opt = plan
-        .song_loaded
-        .clone()
-        .or_else(|| app.borrow().core.setup_session.song().cloned());
-
-    let Some(song) = song_opt else {
-        let mut a = app.borrow_mut();
-        apply_lick_mode_chrome(&mut a);
-        update_loop_controls(&a);
-        refresh_player_widgets(&a);
-        return;
-    };
-
     let exit = {
         let mut a = app.borrow_mut();
-        let restored_mix = saved_mode
-            .filter(|m| song.tracks.contains_key(m))
-            .or_else(|| song.tracks.contains_key("full").then(|| "full".to_string()))
-            .or_else(|| song.tracks.keys().next().cloned())
-            .unwrap_or_else(|| "full".to_string());
-        let clamped_pos = if song.duration > 0.0 && ctx.playhead_s.is_finite() {
-            ctx.playhead_s.clamp(0.0, (song.duration - 0.1).max(0.0))
-        } else {
-            0.0
-        };
-        let tab_grid = if !song.loops.is_empty() {
-            current_tab_beat_grid(&a)
-        } else {
-            None
-        };
-        let snapshot = SongSnapshot {
-            slug: song.slug.clone(),
-            duration_s: song.duration,
-            available_mixes: ALL_TRACK_MODES
-                .iter()
-                .filter(|m| song.tracks.contains_key(**m))
-                .map(|m| (*m).to_string())
-                .collect(),
-            scene_marker_times: a
-                .core
-                .setup_session
-                .markers()
-                .iter()
-                .map(|m| m.time)
-                .collect(),
-            loops: song
-                .loops
-                .iter()
-                .map(|l| {
-                    let (start_s, end_s) =
-                        metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
-                    LoopSpec {
-                        id: l.id.clone(),
-                        start_s,
-                        end_s,
-                    }
-                })
-                .collect(),
-        };
-
-        // Reload playable Audio Mix tracks even when SetupSession already held this same Song.
-        a.core.playback.engines_mut().player.load_song(
-            &song.slug,
-            song.tracks.clone(),
-            song.duration,
-        );
-        a.editing_loop_id = None;
-        if let Some(sw) = shell::ui_widgets() {
-            *sw.editing_loop_entry.borrow_mut() = None;
+        let exit = a.core.exit_lick_mode_to_return_song();
+        if exit.restored_song {
+            a.editing_loop_id = None;
+            if let Some(sw) = shell::ui_widgets() {
+                *sw.editing_loop_entry.borrow_mut() = None;
+            }
         }
-
-        PlaybackIntent::ExitLickMode {
-            song: snapshot,
-            mix_mode: restored_mix,
-            position_s: clamped_pos,
-        }
+        exit
     };
-    dispatch_playback(app, exit);
+    if let Some(ref outcome) = exit.playback {
+        apply_playback_outcome(app, outcome);
+    }
+    if !exit.restored_song {
+        let mut a = app.borrow_mut();
+        apply_lick_mode_chrome(&mut a);
+        update_loop_controls(&a);
+        refresh_player_widgets(&a);
+        return;
+    }
+
     let looper_open = {
         let mut a = app.borrow_mut();
         if let Some(s) = shell::try_ui_shell() {
-            s.edit.auto_btn.set_sensitive(plan.auto_btn_sensitive);
+            s.edit
+                .auto_btn
+                .set_sensitive(exit.setup_plan.auto_btn_sensitive);
         }
         refresh_edit_set_bar(&a);
         refresh_play_metronome_beats(&a);
@@ -1550,11 +1325,11 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
         a.core.dropdowns.is_open(OverlayId::Looper)
     };
 
-    if plan.rebuild_scene_semaphore {
+    if exit.setup_plan.rebuild_scene_semaphore {
         rebuild_scene_semaphore(app);
     }
-    dispatch_midi(plan.midi_switch, send_target);
-    if looper_open || plan.rebuild_loop_rows {
+    dispatch_midi(exit.setup_plan.midi_switch, send_target);
+    if looper_open || exit.setup_plan.rebuild_loop_rows {
         rebuild_loop_rows(app);
     }
     {
@@ -1567,18 +1342,14 @@ pub(super) fn exit_lick_mode_to_return_song(app: &Rc<RefCell<App>>) {
 
 /// Clear Lick Mode when user selects a Song from `[Song Title ▾]`.
 pub(super) fn clear_lick_mode_state(a: &mut App) {
-    a.dispatch_playback(PlaybackIntent::StopLickPreview);
-    a.core.setup_session.clear_lick_mode();
-    a.core.in_lick_mode = false;
-    a.licks.active_lick = None;
-    a.licks.ephemeral_loop_draft.clear();
-    a.licks.saved_song_mode_before_lick = None;
+    let outcome = a.core.clear_lick_mode();
+    a.apply_playback_outcome(&outcome);
     apply_lick_mode_chrome(a);
     update_loop_controls(a);
 }
 
 pub(super) fn apply_lick_mode_chrome(a: &mut App) {
-    let in_lick = a.licks.in_lick_mode();
+    let in_lick = a.core.in_lick_mode();
     let gate = song_only_action_gate(in_lick);
 
     let ui_shell = shell::try_ui_shell();
@@ -1591,7 +1362,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         if let Some(ref lbox) = w.header_lick_box {
             lbox.set_visible(in_lick);
         }
-        if let Some(ref lick) = a.licks.active_lick {
+        if let Some(lick) = a.core.licks.active_lick() {
             if let Some(ref lbl) = w.header_lick_title {
                 lbl.set_text(&lick.title);
             }
@@ -1616,7 +1387,7 @@ pub(super) fn apply_lick_mode_chrome(a: &mut App) {
         let lw = sw.licks.borrow();
         if let Some(ref meta) = lw.info_meta_box {
             clear_box(meta);
-            if let Some(ref lick) = a.licks.active_lick {
+            if let Some(lick) = a.core.licks.active_lick() {
                 if let Some(ref pn) = lick.preset_name {
                     let p = kit::pill_label(pn, kit::Tone::Accent, None, &ctx);
                     meta.append(&p);
@@ -1715,7 +1486,7 @@ pub(super) fn draw_lick_timeline(cr: &Context, width: f64, a: &App) {
         icons::set_color(cr, pal.fg, 0.96);
         cr.set_line_width(1.8);
         let _ = cr.stroke();
-    } else if let Some(ma) = a.licks.ephemeral_loop_draft.mark_a {
+    } else if let Some(ma) = a.core.licks.ephemeral_loop_draft().mark_a {
         let ax = TIMELINE_PAD + (ma.clamp(0.0, dur) / dur) * track_w;
         icons::set_color(cr, pal.fg, 0.95);
         cr.set_line_width(1.8);
@@ -1808,7 +1579,12 @@ mod tests {
             codec.insert_stereo_track(path.clone(), vec![0.1; 48_000 * 2], 48_000);
             {
                 let mut a = app.borrow_mut();
-                a.core.lick_catalog = load_lick_catalog(&catalog).unwrap();
+                let (licks, _err) = maple_core::lick_library::LickSession::load(
+                    tmp.to_path_buf(),
+                    catalog.clone(),
+                    Arc::new(SystemAudioCodec),
+                );
+                a.core.licks = licks;
                 a.core.playback.engines_mut().lick_preview =
                     crate::lick_library::LickPreviewController::new(
                         codec,
@@ -1879,6 +1655,7 @@ mod tests {
 
     #[test]
     fn ephemeral_loop_normalizes_and_clamps_without_persisting_to_song_catalog() {
+        use crate::lick_library::{LickAbCommand, LickEphemeralLoopDraft};
         let mut draft = LickEphemeralLoopDraft::default();
         assert_eq!(draft.set_a(2.0, 10.0, None), LickAbCommand::MarkOnly(2.0));
         assert_eq!(
@@ -1905,7 +1682,7 @@ mod tests {
             start_s: 10.0,
             end_s: 20.0,
         };
-        let return_song = SongSnapshot {
+        let return_song = crate::playback_coordinator::SongSnapshot {
             slug: "pneuma".to_string(),
             duration_s: 120.0,
             available_mixes: vec!["full".to_string()],

@@ -72,8 +72,7 @@ use crate::metronome::{self, PlayMetronome};
 use crate::midi::{SwitchTarget, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
-    DirtyUi, LoopSpec, PlaybackIntent, PlaybackState, RuntimeOutcome, SongSnapshot,
-    SpeedChangeSource,
+    DirtyUi, LoopSpec, PlaybackIntent, PlaybackState, RuntimeOutcome, SpeedChangeSource,
 };
 use crate::prefs;
 use crate::rec_controller::{
@@ -867,7 +866,7 @@ impl App {
     }
 
     pub(super) fn saved_loops(&self) -> &[SavedLoop] {
-        if self.licks.in_lick_mode() {
+        if self.core.in_lick_mode() {
             return &[];
         }
         self.core
@@ -1524,7 +1523,7 @@ fn preset_connected_for_auto(a: &App) -> bool {
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     let plan = {
         let mut a = app.borrow_mut();
-        if a.licks.in_lick_mode() {
+        if a.core.in_lick_mode() {
             return;
         }
         let pos = a.pb().position_s;
@@ -1652,7 +1651,7 @@ fn update_hover_pill(a: &App) {
         }
         return;
     }
-    let min_dur = if a.licks.in_lick_mode() { 0.1 } else { 1.0 };
+    let min_dur = if a.core.in_lick_mode() { 0.1 } else { 1.0 };
     let dur = (if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {

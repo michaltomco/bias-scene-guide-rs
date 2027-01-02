@@ -127,7 +127,7 @@ pub fn run(
         init_inst_audio.clone(),
     );
 
-    let (init_licks, init_lick_catalog) = LickModeState::new(practice_audio_io.clone());
+    let (init_licks, init_lick_session) = LickModeState::new(practice_audio_io.clone());
     let bias_source = Arc::new(maple_core::app_state::GlobalBiasLibrarySource);
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
@@ -172,7 +172,7 @@ pub fn run(
             crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
             audio_settings.clone(),
         ),
-        lick_catalog: init_lick_catalog,
+        licks: init_lick_session,
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
         audio_settings: audio_settings.clone(),
     });

@@ -266,11 +266,42 @@ fn make_headless_state(root: &std::path::Path) -> (TempDir, AppState<FakePlayer>
     make_headless_state_with_codec(root, codec)
 }
 
+fn enter_test_lick(
+    state: &mut AppState<FakePlayer>,
+    id: &str,
+    file: &str,
+) -> crate::lick_library::Lick {
+    let dir = state.licks.licks_dir().to_path_buf();
+    fs::create_dir_all(&dir).expect("create licks dir");
+    fs::write(dir.join(file), b"stub").expect("write stub lick");
+    let lick = crate::lick_library::Lick {
+        id: id.to_string(),
+        title: format!("Lick {id}"),
+        file: file.to_string(),
+        duration_s: 4.0,
+        created_at: "2027-01-01T00:00:00Z".to_string(),
+        instrument: Some(crate::lick_library::LickInstrument::Bass),
+        tuning: None,
+        key: None,
+        bpm: None,
+        tags: Vec::new(),
+        notes: String::new(),
+        favorite: false,
+        preset_uuid: None,
+        preset_name: None,
+        song_slug: None,
+    };
+    state
+        .enter_lick_mode(&lick)
+        .expect("enter_lick_mode should succeed");
+    lick
+}
+
 #[test]
 fn headless_song_switch_exits_lick_mode_and_closes_overlays() {
     let root = TempDir::new("switch-song");
     let (_tmp, mut state) = make_headless_state(&root.0);
-    state.in_lick_mode = true;
+    let _ = enter_test_lick(&mut state, "lick-1", "lick-1.wav");
     let _ = state
         .dropdowns
         .set_open(OverlayId::AudioMix, true, DropdownContext::default());
@@ -288,7 +319,7 @@ fn headless_song_switch_exits_lick_mode_and_closes_overlays() {
 
     assert!(plan.ran);
     assert!(plan.exited_lick_mode);
-    assert!(!state.in_lick_mode);
+    assert!(!state.in_lick_mode());
     assert_eq!(
         plan.loaded_song.as_ref().map(|s| s.slug.as_str()),
         Some("song-a")
@@ -839,7 +870,7 @@ fn headless_unified_activation_oob_and_lick_teardown() {
     ));
 
     // User-origin song/preset switch tears down Lick mode and notifies playlist OOB directly.
-    state.in_lick_mode = true;
+    let _ = enter_test_lick(&mut state, "lick-2", "lick-2.wav");
     let plan = state.switch_song(
         "song-a",
         ActivationTarget::StandalonePreset(PresetInfo {
@@ -855,7 +886,7 @@ fn headless_unified_activation_oob_and_lick_teardown() {
     assert!(plan.oob_changed);
     assert!(plan.oob_close_queue);
     assert!(plan.exited_lick_mode);
-    assert!(!state.in_lick_mode);
+    assert!(!state.in_lick_mode());
     assert!(matches!(
         state.session_mgr.active(),
         ActiveSession::Playlist(p) if p.is_stopped()
@@ -934,11 +965,8 @@ fn headless_leaving_lick_mode_on_same_song_runs_full_switch() {
         .filter(|c| c.starts_with("load("))
         .count();
 
-    // Enter Lick mode on both AppState and SetupSession (as the real UI does).
-    state.in_lick_mode = true;
-    let _ = state
-        .setup_session
-        .enter_lick_mode(&state.bias_library.presets, 10.0, None);
+    // Enter Lick mode via AppState (unifies LickSession, SetupSession, and PlaybackState).
+    let _ = enter_test_lick(&mut state, "lick-3", "lick-3.wav");
 
     let plan = state.switch_song(
         "song-a",
@@ -952,7 +980,7 @@ fn headless_leaving_lick_mode_on_same_song_runs_full_switch() {
 
     assert!(plan.ran);
     assert!(plan.exited_lick_mode);
-    assert!(!state.in_lick_mode);
+    assert!(!state.in_lick_mode());
     assert_eq!(
         plan.activation.kind,
         SongActivationKind::Switch,
@@ -1067,11 +1095,11 @@ fn headless_instrument_detection_switch_uses_activation_for_refresh_and_switch()
     );
 
     // Exiting Lick mode via Instrument Detection runs a full Switch activation.
-    state.in_lick_mode = true;
+    let _ = enter_test_lick(&mut state, "lick-4", "lick-4.wav");
     let switch_plan = state.apply_detected_instrument_switch(DetectedInstrument::Bass);
     assert!(switch_plan.exited_lick_mode);
     assert_eq!(switch_plan.activation.kind, SongActivationKind::Switch);
-    assert!(!state.in_lick_mode);
+    assert!(!state.in_lick_mode());
     assert_eq!(
         player_log(&state)
             .iter()
@@ -1860,4 +1888,99 @@ fn headless_sync_after_setup_plan_updates_markers_and_tab_part() {
             .map(|m| m.time)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn headless_lick_mode_enter_exit_clear_and_ephemeral_loop() {
+    let root = TempDir::new("lick-mode-full");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    let _ = state.playback.handle(PlaybackIntent::SetAudioMix {
+        mix_mode: "no_bass".to_string(),
+    });
+    let _ = state
+        .playback
+        .handle(PlaybackIntent::SeekTo { target_s: 25.0 });
+
+    // Missing file rejected cleanly without entering Lick Mode.
+    let missing = crate::lick_library::Lick {
+        id: "missing".to_string(),
+        title: "Missing".to_string(),
+        file: "nope.wav".to_string(),
+        duration_s: 2.0,
+        created_at: "2027-01-01T00:00:00Z".to_string(),
+        instrument: None,
+        tuning: None,
+        key: None,
+        bpm: None,
+        tags: Vec::new(),
+        notes: String::new(),
+        favorite: false,
+        preset_uuid: None,
+        preset_name: None,
+        song_slug: None,
+    };
+    assert!(state.enter_lick_mode(&missing).is_err());
+    assert!(!state.in_lick_mode());
+
+    // Enter Lick Mode loads single-track audio and updates all state projections.
+    let _lick = enter_test_lick(&mut state, "riff-1", "riff-1.wav");
+    assert!(state.in_lick_mode());
+    assert!(state.setup_session.in_lick_mode());
+    assert!(state.playback.state().lick_mode);
+    assert!(player_log(&state).contains(&"load(lick:riff-1)".to_string()));
+
+    // Ephemeral A-B loop through AppState.
+    state.playback.engines_mut().player.pos_s = 0.5;
+    let _ = state.playback.handle(PlaybackIntent::SyncPlayerInit {
+        pos_s: 0.5,
+        duration_s: 4.0,
+        playing: false,
+        mix_mode: "full".to_string(),
+        volume: 100.0,
+        muted: false,
+        transpose: 0,
+    });
+    assert!(state.lick_set_loop_a().is_none());
+    assert_eq!(state.licks.ephemeral_loop_draft().mark_a, Some(0.5));
+    let _ = state.playback.handle(PlaybackIntent::SyncPlayerInit {
+        pos_s: 2.5,
+        duration_s: 4.0,
+        playing: false,
+        mix_mode: "full".to_string(),
+        volume: 100.0,
+        muted: false,
+        transpose: 0,
+    });
+    let _ = state.lick_set_loop_b();
+    assert!(state.playback.state().loop_range.is_some());
+    let _ = state.lick_clear_loop();
+    assert!(state.playback.state().loop_range.is_none());
+
+    // Exit restores return Song into FakePlayer, loaded_song, and mix_mode.
+    let exit = state.exit_lick_mode_to_return_song();
+    assert!(exit.restored_song);
+    assert!(!state.in_lick_mode());
+    assert!(!state.setup_session.in_lick_mode());
+    assert!(!state.playback.state().lick_mode);
+    assert_eq!(
+        state.loaded_song.as_ref().map(|s| s.slug.as_str()),
+        Some("song-a")
+    );
+    assert_eq!(state.playback.state().mix_mode, "no_bass");
+    assert!(
+        player_log(&state).ends_with(&["load(song-a)".to_string()])
+            || player_log(&state)
+                .iter()
+                .filter(|c| c.as_str() == "load(song-a)")
+                .count()
+                >= 2
+    );
+
+    // Clear Lick Mode clears both LickSession and SetupSession.
+    let _ = enter_test_lick(&mut state, "riff-2", "riff-2.wav");
+    assert!(state.in_lick_mode());
+    let _ = state.clear_lick_mode();
+    assert!(!state.in_lick_mode());
+    assert!(!state.setup_session.in_lick_mode());
 }

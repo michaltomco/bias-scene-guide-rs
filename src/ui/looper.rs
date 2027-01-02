@@ -46,13 +46,13 @@ pub(super) fn loop_mastery_display(
 }
 
 pub(super) fn update_loop_controls(a: &App) {
-    let in_lick = a.licks.in_lick_mode();
+    let in_lick = a.core.in_lick_mode();
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else if in_lick {
-        a.licks
-            .active_lick
-            .as_ref()
+        a.core
+            .licks
+            .active_lick()
             .map(|l| l.duration_s.max(0.1))
             .unwrap_or(0.1)
     } else {
@@ -80,7 +80,7 @@ pub(super) fn update_loop_controls(a: &App) {
     if in_lick {
         let ab = a.pb().loop_range;
         let has_ab = ab.is_some();
-        let mark_a = a.licks.ephemeral_loop_draft.mark_a;
+        let mark_a = a.core.licks.ephemeral_loop_draft().mark_a;
         let (start_v, end_v) = ab.unwrap_or((mark_a.unwrap_or(0.0), dur));
         if let Some(views) = shell::try_ui_shell() {
             let lp = &views.looper;
@@ -110,7 +110,7 @@ pub(super) fn update_loop_controls(a: &App) {
 }
 
 pub(super) fn refresh_loop_speed_widgets(a: &App) {
-    let in_lick = a.licks.in_lick_mode();
+    let in_lick = a.core.in_lick_mode();
     let (min_s, max_s) = crate::playback_coordinator::speed_bounds_for_mode(in_lick);
     let clamped = crate::playback_coordinator::clamp_speed_for_mode(a.pb().loop_speed, in_lick);
     let pct = (clamped * 100.0).round();
@@ -271,9 +271,13 @@ pub(super) fn resolved_loop_specs(a: &App) -> Vec<LoopSpec> {
 }
 
 pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
-    if app.borrow().licks.in_lick_mode() {
+    if app.borrow().core.in_lick_mode() {
         if !enabled {
-            app.borrow_mut().licks.ephemeral_loop_draft.clear();
+            app.borrow_mut()
+                .core
+                .licks
+                .ephemeral_loop_draft_mut()
+                .clear();
         }
         dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
         refresh_lick_ab_controls(&app.borrow());
@@ -300,7 +304,7 @@ pub(super) fn add_loop_from_range(
     seek: bool,
     custom_label: Option<String>,
 ) {
-    if app.borrow().licks.in_lick_mode() {
+    if app.borrow().core.in_lick_mode() {
         let outcome = dispatch_playback(
             app,
             PlaybackIntent::SetLickEphemeralLoop {
@@ -310,7 +314,7 @@ pub(super) fn add_loop_from_range(
             },
         );
         let mut a = app.borrow_mut();
-        a.licks.ephemeral_loop_draft.mark_a = a.pb().loop_range.map(|(la, _)| la);
+        a.core.licks.ephemeral_loop_draft_mut().mark_a = a.pb().loop_range.map(|(la, _)| la);
         if outcome.rejected_reason.is_some() {
             return;
         }
@@ -390,7 +394,7 @@ pub(super) fn compute_nudged_loop(
 }
 
 pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_beats: isize) {
-    if app.borrow().licks.in_lick_mode() {
+    if app.borrow().core.in_lick_mode() {
         lick_nudge_ephemeral_loop(
             app,
             is_start,
@@ -552,7 +556,7 @@ pub(super) fn ensure_tabs_for_saved_loops(a: &mut App) {
 }
 
 pub(super) fn rebuild_loop_rows(app: &Rc<RefCell<App>>) {
-    if app.borrow().licks.in_lick_mode() {
+    if app.borrow().core.in_lick_mode() {
         let a = app.borrow();
         update_loop_controls(&a);
         return;
@@ -831,7 +835,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
             return;
         }
         let snapped =
-            crate::playback_coordinator::clamp_speed_for_mode(pct / 100.0, a.licks.in_lick_mode());
+            crate::playback_coordinator::clamp_speed_for_mode(pct / 100.0, a.core.in_lick_mode());
         let outcome = a.dispatch_playback(PlaybackIntent::SetLoopSpeed {
             speed: snapped,
             source: SpeedChangeSource::Slider,
@@ -995,7 +999,7 @@ pub(super) fn build_looper_drawer(app: &Rc<RefCell<App>>, loop_btn: &Button) -> 
             |a| {
                 a.core.dropdowns.is_open(OverlayId::Looper)
                     && (a.pb().selected_loop_id.is_some()
-                        || (a.licks.in_lick_mode() && a.pb().loop_range.is_some()))
+                        || (a.core.in_lick_mode() && a.pb().loop_range.is_some()))
             },
         );
     }

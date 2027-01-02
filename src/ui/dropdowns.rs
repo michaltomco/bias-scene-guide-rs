@@ -490,7 +490,7 @@ pub(super) fn run_dropdown_on_open(app: &Rc<RefCell<App>>, which: OverlayId) {
         OverlayId::Looper => {
             {
                 let mut a = app.borrow_mut();
-                if !a.licks.in_lick_mode() {
+                if !a.core.in_lick_mode() {
                     ensure_song_tabs_loaded(&mut a);
                 }
                 update_loop_controls(&a);
@@ -1090,7 +1090,7 @@ pub(super) fn position_toolbar_dropdown(a: &App, which: OverlayId) {
                 .map(|v| (&v.edit.scroll, extra_h, min_h, max_h))
         }
         (OverlayId::Looper, Some((min_h, max_h))) => {
-            if a.licks.in_lick_mode() {
+            if a.core.in_lick_mode() {
                 None
             } else {
                 views

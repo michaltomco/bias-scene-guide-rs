@@ -6,7 +6,7 @@ use super::*;
 use crate::audio_io::{AudioPlayback, WetAudioHub};
 use crate::lick_library::{
     Lick, LickInstrument, SaveRecallLickRequest, default_recall_lick_title, parse_tags_csv,
-    reconcile_licks_dir, save_recall_slice_as_lick, undo_saved_lick,
+    save_recall_slice_as_lick,
 };
 use crate::recall_buffer::{
     DEFAULT_WAVEFORM_BINS, DURATION_PRESETS_MINS, RecallAuditionEvent, RecallChangeCallback,
@@ -1148,9 +1148,9 @@ pub(super) fn refresh_recall_ui(a: &App) {
 }
 
 fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
-    let in_lick = a.licks.in_lick_mode();
+    let in_lick = a.core.in_lick_mode();
     let preset = if in_lick {
-        a.licks.active_lick.as_ref().and_then(|l| {
+        a.core.licks.active_lick().and_then(|l| {
             let uuid = l.preset_uuid.as_deref().filter(|s| !s.is_empty())?;
             let name = l
                 .preset_name
@@ -1184,9 +1184,9 @@ fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
     };
 
     let preset_inst = if in_lick {
-        a.licks
-            .active_lick
-            .as_ref()
+        a.core
+            .licks
+            .active_lick()
             .and_then(|l| l.instrument.map(|i| i.as_str()))
     } else {
         a.core.setup_session.active_setup().instrument()
@@ -1471,8 +1471,8 @@ fn start_recall_save_lick(app: &Rc<RefCell<App>>) {
             song_title,
             local_ts: local_timestamp_ymd_hm(),
         };
-        let licks_dir = a.licks.licks_dir.clone();
-        let licks_json_path = a.licks.licks_json_path.clone();
+        let licks_dir = a.core.licks.licks_dir().to_path_buf();
+        let licks_json_path = a.core.licks.licks_json_path().to_path_buf();
         let emit = a.recall.ui_emit.clone();
         a.recall.saving_lick = true;
         (slice, licks_dir, licks_json_path, req, emit)
@@ -1506,9 +1506,9 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
 
     let was_active_lick = app
         .borrow()
+        .core
         .licks
-        .active_lick
-        .as_ref()
+        .active_lick()
         .is_some_and(|l| l.id == id);
     if was_active_lick {
         exit_lick_mode_to_return_song(app);
@@ -1519,11 +1519,8 @@ fn on_recall_undo_saved_lick(app: &Rc<RefCell<App>>) {
     }
     let res = {
         let mut a = app.borrow_mut();
-        let dir = a.licks.licks_dir.clone();
-        let json = a.licks.licks_json_path.clone();
-        let r = undo_saved_lick(&dir, &json, &mut a.core.lick_catalog, &id);
+        let r = a.core.licks.undo_saved(&id);
         if r.is_ok() {
-            a.licks.reconcile = reconcile_licks_dir(&dir, &a.core.lick_catalog);
             if a.licks.expanded_edit_id.as_deref() == Some(id.as_str()) {
                 a.licks.expanded_edit_id = None;
             }
@@ -1658,8 +1655,10 @@ pub(super) fn handle_recall_ui_event(app: &Rc<RefCell<App>>, ev: RecallUiEvent) 
                 Ok(lick) => {
                     {
                         let mut a = app.borrow_mut();
-                        let App { core, licks, .. } = &mut *a;
-                        licks.reload_from_disk(&mut core.lick_catalog);
+                        match a.core.licks.reload_from_disk() {
+                            Ok(()) => a.licks.set_error(None),
+                            Err(e) => a.licks.set_error(Some(e)),
+                        }
                     }
                     rebuild_lick_rows(app);
                     set_recall_toast_state(

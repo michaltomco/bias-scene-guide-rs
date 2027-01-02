@@ -205,7 +205,7 @@ pub(in crate::ui) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
                     let mut a = app_cb.borrow_mut();
                     let all_presets = BiasLibrary::global().list_presets();
                     let App { core, .. } = &mut *a;
-                    let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+                    let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
                     let resolver = SongCatalogResolver::new(&core.catalog, &all_presets)
                         .with_lick_resolver(&lick_fn);
                     if let ActiveSession::Routine(r) = core.session_mgr.active_mut()
@@ -251,7 +251,7 @@ pub(in crate::ui) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
             let mut a = app_mrm.borrow_mut();
             let all_presets = BiasLibrary::global().list_presets();
             let App { core, routines, .. } = &mut *a;
-            let lick_fn = |id: &str| resolve_lick_target(&core.lick_catalog, id);
+            let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
             let resolver =
                 SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
             let effs = if let ActiveSession::Routine(r) = core.session_mgr.active_mut() {

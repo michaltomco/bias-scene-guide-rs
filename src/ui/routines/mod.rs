@@ -399,7 +399,7 @@ fn resolve_routine_target(
     fallback: Option<&str>,
 ) -> ResolvedTarget {
     let all_presets = BiasLibrary::global().list_presets();
-    let lick_fn = |id: &str| resolve_lick_target(&a.core.lick_catalog, id);
+    let lick_fn = |id: &str| resolve_lick_target(a.core.licks.catalog(), id);
     let resolver =
         SongCatalogResolver::new(&a.core.catalog, &all_presets).with_lick_resolver(&lick_fn);
     resolver.resolve(target, fallback)
@@ -414,7 +414,7 @@ fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&s
 
 fn count_missing_items(a: &App, items: &[RoutineItem]) -> usize {
     let all_presets = BiasLibrary::global().list_presets();
-    let lick_fn = |id: &str| resolve_lick_target(&a.core.lick_catalog, id);
+    let lick_fn = |id: &str| resolve_lick_target(a.core.licks.catalog(), id);
     let resolver =
         SongCatalogResolver::new(&a.core.catalog, &all_presets).with_lick_resolver(&lick_fn);
     items
