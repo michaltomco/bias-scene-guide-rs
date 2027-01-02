@@ -6,8 +6,6 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use zip::ZipArchive;
 
-// Compatibility while persistence migrates.
-pub use crate::tab_timing::SyncAnchor;
 #[cfg(test)]
 pub use crate::tab_timing::build_playback_slots;
 
