@@ -36,6 +36,11 @@ pub(super) struct DeferredUiActions {
 
 pub(super) fn apply_dirty_ui_borrowed(a: &mut App, outcome: &RuntimeOutcome) -> DeferredUiActions {
     let dirty = outcome.dirty;
+    if dirty.contains(DirtyUi::REC_DRAWER_CLOSE) {
+        // A Song change can close the drawer without a user close action.
+        // Never restore the previous Song over the new setup.
+        a.core.setup_session.reset_recording_on_song_reload();
+    }
     let mut deferred = DeferredUiActions {
         dirty,
         ..DeferredUiActions::default()
