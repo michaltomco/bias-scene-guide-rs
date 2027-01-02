@@ -3,20 +3,27 @@ set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
-stamp_file="$(git rev-parse --git-path maple-verified-tree)"
+common_dir="$(git rev-parse --git-common-dir)"
+cache_file="${common_dir}/maple-verified-trees"
+
+cache_has_tree() {
+  local target="$1"
+  local line
+  [[ -f "$cache_file" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" && "$line" == "$target" ]] && return 0
+  done <"$cache_file"
+  return 1
+}
 
 can_skip_check() {
-  local stamp tree local_ref local_sha
+  local tree local_ref local_sha
   local saw_ref=0
 
   if [[ -n "$(git status --porcelain)" ]]; then
     return 1
   fi
-  if [[ ! -f "$stamp_file" ]]; then
-    return 1
-  fi
-  stamp="$(<"$stamp_file")"
-  if [[ -z "$stamp" ]]; then
+  if [[ ! -f "$cache_file" ]]; then
     return 1
   fi
 
@@ -28,14 +35,14 @@ can_skip_check() {
       continue
     fi
     tree="$(git rev-parse "${local_sha}^{tree}" 2>/dev/null)" || return 1
-    if [[ "$tree" != "$stamp" ]]; then
+    if ! cache_has_tree "$tree"; then
       return 1
     fi
   done
 
   if [[ "$saw_ref" -eq 0 ]]; then
     tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null)" || return 1
-    if [[ "$tree" != "$stamp" ]]; then
+    if ! cache_has_tree "$tree"; then
       return 1
     fi
   fi
@@ -44,7 +51,7 @@ can_skip_check() {
 }
 
 if can_skip_check; then
-  echo "pre-push: clean tree matches verified stamp; skipping full check"
+  echo "pre-push: clean tree matches verified cache; skipping full check"
   exit 0
 fi
 
