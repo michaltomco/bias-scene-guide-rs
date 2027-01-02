@@ -17,17 +17,18 @@ IMPL_OR_TRAIT_RE = re.compile(
 )
 
 _LITERAL_START_CHARS = frozenset(('"', "'", "r", "b", "c"))
+RUST_LITERAL_TOKEN = r"""(?<!\w)(?:[bc]?r#*"|[bc]["'])"""
 _STRIP_TOKEN_RE = re.compile(r'//|/\*|"|\'|(?<!\w)[bc]?r#*"')
 _BLOCK_COMMENT_TOKEN_RE = re.compile(r"/\*|\*/")
 _STR_ESCAPE_OR_END_RE = re.compile(r'[\\"]')
 _FIELD_DECL_RE = re.compile(
     r"(?:pub(?:\s*\([^)]*\))?\s+)?[A-Za-z_][A-Za-z0-9_]*\s*:"
 )
-_CFG_SPAN_TOKEN_RE = re.compile(r"""[(){},;"']|(?<!\w)(?:[bc]?r#*"|[bc]["'])""")
-_IMPL_HEADER_TOKEN_RE = re.compile(r"""[();{"']|(?<!\w)(?:[bc]?r#*"|[bc]["'])""")
-_EXTRACT_LIT_TOKEN_RE = re.compile(r"""["']|(?<!\w)(?:[bc]?r#*"|[bc]["'])""")
-_ATTR_OR_MACRO_TOKEN_RE = re.compile(r"""#!\[|#\[|!|["']|(?<!\w)(?:[bc]?r#*"|[bc]["'])""")
-_PARSE_ARGS_TOKEN_RE = re.compile(r"""[()\[\]{},"']|(?<!\w)(?:[bc]?r#*"|[bc]["'])""")
+_CFG_SPAN_TOKEN_RE = re.compile(rf"""[(){{}},;"']|{RUST_LITERAL_TOKEN}""")
+_IMPL_HEADER_TOKEN_RE = re.compile(rf"""[();{{"']|{RUST_LITERAL_TOKEN}""")
+_EXTRACT_LIT_TOKEN_RE = re.compile(rf"""["']|{RUST_LITERAL_TOKEN}""")
+_ATTR_OR_MACRO_TOKEN_RE = re.compile(rf"""#!\[|#\[|!|["']|{RUST_LITERAL_TOKEN}""")
+_PARSE_ARGS_TOKEN_RE = re.compile(rf"""[()\[\]{{}},"']|{RUST_LITERAL_TOKEN}""")
 _DELIM_RE_CACHE: dict[tuple[str, str], re.Pattern[str]] = {}
 
 
@@ -43,8 +44,7 @@ def _delim_regex(open_ch: str, close_ch: str) -> re.Pattern[str]:
     pat = _DELIM_RE_CACHE.get(key)
     if pat is None:
         pat = re.compile(
-            f'[{re.escape(open_ch)}{re.escape(close_ch)}"\']'
-            r'|(?<!\w)(?:[bc]?r#*"|[bc]["\'])'
+            f'[{re.escape(open_ch)}{re.escape(close_ch)}"\']|{RUST_LITERAL_TOKEN}'
         )
         _DELIM_RE_CACHE[key] = pat
     return pat

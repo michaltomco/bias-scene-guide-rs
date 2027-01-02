@@ -10,6 +10,7 @@ from typing import NamedTuple
 from .rust_scan import (
     CFG_TEST_RE,
     FN_DEF_PREFIX_RE,
+    RUST_LITERAL_TOKEN,
     ScanContext,
     blank_spans,
     extract_single_string_literal,
@@ -646,6 +647,23 @@ def _collect_unix_helper_names(text: str, out: set[str]) -> None:
         out.add(name)
 
 
+def _find_referenced_helpers(
+    text: str,
+    gated_helpers: list[str],
+    gated_helper_set: frozenset[str],
+    helper_patterns: dict[str, re.Pattern[str]],
+) -> list[str]:
+    present = gated_helper_set.intersection(_IDENT_RE.findall(text))
+    if not present:
+        return []
+    return [
+        name
+        for name in gated_helpers
+        if name in present
+        and _has_ident_ref(text, helper_patterns[name], ignore_methods=True)
+    ]
+
+
 def check_cfg_unix_test_helpers(
     repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
 ) -> None:
@@ -713,18 +731,14 @@ def check_cfg_unix_test_helpers(
                 if semi < 0:
                     continue
                 stmt = non_unix_region[um.start() : semi + 1]
-                present = gated_helper_set.intersection(_IDENT_RE.findall(stmt))
-                if not present:
-                    continue
-                for name in gated_helpers:
-                    if name in present and _has_ident_ref(
-                        stmt, helper_patterns[name], ignore_methods=True
-                    ):
-                        line_no = scan.line_no(masked, ts + um.start())
-                        out_errors.append(
-                            f"{rel}:{line_no}: un-gated test 'use' references #[cfg(unix)] test "
-                            f"helper '{name}'; gate it with #[cfg(unix)] or #[cfg(all(test, unix))]"
-                        )
+                for name in _find_referenced_helpers(
+                    stmt, gated_helpers, gated_helper_set, helper_patterns
+                ):
+                    line_no = scan.line_no(masked, ts + um.start())
+                    out_errors.append(
+                        f"{rel}:{line_no}: un-gated test 'use' references #[cfg(unix)] test "
+                        f"helper '{name}'; gate it with #[cfg(unix)] or #[cfg(all(test, unix))]"
+                    )
 
             # 2. Un-gated `#[test]` functions referencing Unix-only test helpers.
             for s, e in find_cfg_item_spans(region, TEST_ATTR_RE):
@@ -741,19 +755,15 @@ def check_cfg_unix_test_helpers(
                 test_text = region[s:e]
                 inner_unix = find_cfg_item_spans(test_text, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
                 ungated_test_text = blank_spans(test_text, inner_unix)
-                present = gated_helper_set.intersection(_IDENT_RE.findall(ungated_test_text))
-                if not present:
-                    continue
-                for name in gated_helpers:
-                    if name in present and _has_ident_ref(
-                        ungated_test_text, helper_patterns[name], ignore_methods=True
-                    ):
-                        line_no = scan.line_no(masked, ts + fn_match.start(1))
-                        out_errors.append(
-                            f"{rel}:{line_no}: un-gated #[test] fn '{fn_name}' references "
-                            f"#[cfg(unix)] test helper '{name}'; gate it with #[cfg(unix)] or "
-                            f"#[cfg(all(test, unix))]"
-                        )
+                for name in _find_referenced_helpers(
+                    ungated_test_text, gated_helpers, gated_helper_set, helper_patterns
+                ):
+                    line_no = scan.line_no(masked, ts + fn_match.start(1))
+                    out_errors.append(
+                        f"{rel}:{line_no}: un-gated #[test] fn '{fn_name}' references "
+                        f"#[cfg(unix)] test helper '{name}'; gate it with #[cfg(unix)] or "
+                        f"#[cfg(all(test, unix))]"
+                    )
 
 
 def _arg_passes_handle(arg: str, handle: str) -> bool:
@@ -772,7 +782,7 @@ def _is_fn_def_header(src: str, name_start: int) -> bool:
 
 
 _BORROW_SCAN_TOKEN_RE = re.compile(
-    r"""#!\[|#\[|[{}("']|(?<!\w)(?:let\b|drop\b|std::mem::drop\b|core::mem::drop\b|[bc]?r#*"|[bc]["'])"""
+    rf"""#!\[|#\[|[{{}}("']|(?<!\w)(?:let\b|drop\b|std::mem::drop\b|core::mem::drop\b)|{RUST_LITERAL_TOKEN}"""
 )
 
 
