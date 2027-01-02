@@ -267,22 +267,7 @@ pub(super) fn refresh_loop_btn(a: &App) {
 }
 
 pub(super) fn resolved_loop_specs(a: &App) -> Vec<LoopSpec> {
-    let tab_grid = if has_coord_saved_loops(a.saved_loops()) {
-        current_tab_beat_grid(a)
-    } else {
-        None
-    };
-    a.saved_loops()
-        .iter()
-        .map(|l| {
-            let (start_s, end_s) = metronome::resolve_saved_loop_bounds(l, tab_grid.as_ref());
-            LoopSpec {
-                id: l.id.clone(),
-                start_s,
-                end_s,
-            }
-        })
-        .collect()
+    a.core.active_loop_specs()
 }
 
 pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
@@ -331,9 +316,9 @@ pub(super) fn add_loop_from_range(
         }
     } else {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
+        if a.core.setup_session.song().is_none() {
             return;
-        };
+        }
         ensure_song_tabs_loaded(&mut a);
         let grid = current_beat_grid(&a);
         let Some((s_step, e_step)) = grid.snap_range(raw_start, raw_end) else {
@@ -355,26 +340,20 @@ pub(super) fn add_loop_from_range(
             practice_time_s: 0,
             last_practiced_at: None,
         };
-        let saved = match a.core.catalog.add_song_loop(&slug, item) {
-            Ok(saved) => saved,
+        let outcome = match a.core.add_active_song_loop(item, seek) {
+            Ok(outcome) => outcome,
             Err(e) => {
-                eprintln!("failed to add Loop for '{slug}': {e}");
+                eprintln!("failed to add Loop: {e}");
                 return;
             }
         };
-        a.refresh_active_song_loops();
-        let added_spec = saved.last().map(|l| LoopSpec {
-            id: l.id.clone(),
-            start_s: l.start_s,
-            end_s: l.end_s,
-        });
         a.editing_loop_id = None;
         if let Some(sw) = shell::ui_widgets() {
             *sw.editing_loop_entry.borrow_mut() = None;
         }
         drop(a);
-        if let Some(loop_spec) = added_spec {
-            dispatch_playback(app, PlaybackIntent::AddLoop { loop_spec, seek });
+        if let Some(outcome) = outcome {
+            apply_playback_outcome(app, &outcome);
         }
     }
     rebuild_loop_rows(app);
@@ -421,9 +400,9 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
     }
     let updated = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
+        if a.core.setup_session.song().is_none() {
             return;
-        };
+        }
         let Some(cur) = selected_saved_loop(&a).cloned() else {
             return;
         };
@@ -432,21 +411,15 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
         let Some(next) = compute_nudged_loop(&cur, &grid, is_start, delta_beats) else {
             return;
         };
-        let new_start_s = next.start_s;
-        let new_end_s = next.end_s;
-        match a.core.catalog.update_song_loop(&slug, next) {
-            Ok(saved) => {
-                let _ = saved;
-                a.refresh_active_song_loops();
-                a.dispatch_playback(PlaybackIntent::NudgeSelectedLoop {
-                    is_start,
-                    new_start_s,
-                    new_end_s,
-                });
+        match a.core.update_active_song_loop(next, is_start) {
+            Ok(outcome) => {
+                if let Some(ref outcome) = outcome {
+                    a.apply_playback_outcome(outcome);
+                }
                 true
             }
             Err(e) => {
-                eprintln!("failed to update Loop '{}' for '{slug}': {e}", cur.id);
+                eprintln!("failed to update Loop '{}': {e}", cur.id);
                 false
             }
         }
@@ -457,38 +430,14 @@ pub(super) fn nudge_selected_loop(app: &Rc<RefCell<App>>, is_start: bool, delta_
 }
 
 pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label: &str) -> bool {
-    let trimmed = new_label.trim();
     let changed = {
         let mut a = app.borrow_mut();
-        let mut clear_edit = false;
-        let ok = if trimmed.is_empty() {
-            clear_edit = true;
-            true
-        } else if let (Some(slug), Some(mut item)) = (
-            a.core.setup_session.song().map(|s| s.slug.clone()),
-            a.saved_loops().iter().find(|l| l.id == loop_id).cloned(),
-        ) {
-            if item.label == trimmed {
-                clear_edit = true;
-                true
-            } else {
-                item.label = trimmed.to_string();
-                match a.core.catalog.update_song_loop(&slug, item) {
-                    Ok(saved) => {
-                        let _ = saved;
-                        clear_edit = true;
-                        a.refresh_active_song_loops();
-                        true
-                    }
-                    Err(e) => {
-                        eprintln!("failed to rename Loop '{loop_id}' for '{slug}': {e}");
-                        false
-                    }
-                }
+        let (ok, clear_edit) = match a.core.rename_active_song_loop(loop_id, new_label) {
+            Ok(_) => (true, true),
+            Err(e) => {
+                eprintln!("failed to rename Loop '{loop_id}': {e}");
+                (false, false)
             }
-        } else {
-            clear_edit = true;
-            true
         };
         if clear_edit && a.editing_loop_id.as_deref() == Some(loop_id) {
             a.editing_loop_id = None;
@@ -507,28 +456,26 @@ pub(super) fn rename_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str, new_label
 pub(super) fn delete_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
     let deleted = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
+        if a.core.setup_session.song().is_none() {
             return;
-        };
-        match a.core.catalog.delete_song_loop(&slug, loop_id) {
-            Ok(saved) => {
-                let _ = saved;
-                a.refresh_active_song_loops();
+        }
+        match a.core.delete_active_song_loop(loop_id) {
+            Ok(outcome) => {
                 if a.editing_loop_id.as_deref() == Some(loop_id) {
                     a.editing_loop_id = None;
                     if let Some(sw) = shell::ui_widgets() {
                         *sw.editing_loop_entry.borrow_mut() = None;
                     }
                 }
-                a.dispatch_playback(PlaybackIntent::DeleteLoop {
-                    loop_id: loop_id.to_string(),
-                });
+                if let Some(ref outcome) = outcome {
+                    a.apply_playback_outcome(outcome);
+                }
                 sync_tab_loops(&a);
                 refresh_player_widgets(&a);
                 true
             }
             Err(e) => {
-                eprintln!("failed to delete Loop '{loop_id}' for '{slug}': {e}");
+                eprintln!("failed to delete Loop '{loop_id}': {e}");
                 false
             }
         }

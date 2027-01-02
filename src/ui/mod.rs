@@ -55,8 +55,7 @@ pub use run::run;
 
 use crate::RecordLaunchRequest;
 use crate::app_state::{
-    AppState, AppStateParts, BiasLibrarySnapshot, NavigationOrigin, SongActivationKind,
-    SongActivationOutcome,
+    AppState, AppStateParts, NavigationOrigin, SongActivationKind, SongActivationOutcome,
 };
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
@@ -902,12 +901,6 @@ impl App {
         self.core.setup_session.scene_capacity()
     }
 
-    fn refresh_active_song_loops(&mut self) {
-        self.core
-            .setup_session
-            .refresh_active_song_loops(&self.core.catalog);
-    }
-
     fn refresh_active_song_tabs(&mut self) {
         self.core
             .setup_session
@@ -960,9 +953,11 @@ pub(super) fn execute_activated_setup_plan(
     ) = {
         let mut a = app.borrow_mut();
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
-        if let Some(instrument) = plan.preset_override_instrument {
+        if let Some(ref instrument) = plan.preset_override_instrument {
             a.core.inst_detect.notify_user_override_if_opposing(
-                crate::instrument_detector::UserOverrideKind::PresetSwitch { instrument },
+                crate::instrument_detector::UserOverrideKind::PresetSwitch {
+                    instrument: instrument.clone(),
+                },
             );
         }
         if plan.prefs_patch.is_some() {
@@ -975,40 +970,13 @@ pub(super) fn execute_activated_setup_plan(
         };
         let mut playback_to_apply = None;
         if reload_song_opt.is_none() {
-            if let Some(ref act) = activation {
-                if let Some(tabs_plan) = act.tabs_plan.clone() {
-                    execute_tabs_plan(&mut a, tabs_plan);
-                }
-                playback_to_apply = act.playback.clone();
-            } else {
-                let marker_times = a
-                    .core
-                    .setup_session
-                    .markers()
-                    .iter()
-                    .map(|m| m.time)
-                    .collect();
-                a.dispatch_playback(PlaybackIntent::UpdateSceneMarkers {
-                    times: marker_times,
-                });
-                if (plan.preferred_tab_part.is_some() || plan.clear_tab_part_to_default)
-                    && let Some(song) = a.core.setup_session.song().cloned()
-                {
-                    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-                    let dur = if a.pb().duration_s > 0.0 {
-                        a.pb().duration_s
-                    } else {
-                        song.duration
-                    };
-                    let tabs_plan = a.core.tabs_session.apply_part_preference(
-                        plan.preferred_tab_part,
-                        song.tabs.default_part,
-                        &tcfg,
-                        dur,
-                    );
-                    execute_tabs_plan(&mut a, tabs_plan);
-                }
+            let act = activation
+                .clone()
+                .unwrap_or_else(|| a.core.sync_after_setup_plan(&plan));
+            if let Some(tabs_plan) = act.tabs_plan {
+                execute_tabs_plan(&mut a, tabs_plan);
             }
+            playback_to_apply = act.playback;
             if plan.rebuild_edit_rows {
                 a.edit_picker_row = None;
             }

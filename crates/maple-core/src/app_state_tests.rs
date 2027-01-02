@@ -1681,3 +1681,183 @@ fn headless_reload_catalog_deleted_active_song_preserves_playback_and_recording(
         Some("song-a")
     );
 }
+
+#[test]
+fn headless_reload_catalog_refreshes_bias_library_from_source() {
+    let root = TempDir::new("bias-source-refresh");
+    let fake_io = Arc::new(FakeAudioIo::ready_bias());
+    let initial = BiasLibrarySnapshot {
+        presets: vec![PresetInfo {
+            name: "Initial Tone".to_string(),
+            uuid: "init-uuid".to_string(),
+            bank: "AI Bass".to_string(),
+        }],
+        active_scenes: HashMap::from([("init-uuid".to_string(), 1)]),
+    };
+    let source = Arc::new(StaticBiasLibrarySource::new(initial.clone()));
+    let mut state = AppState::new_headless_with_bias_source(
+        HeadlessAppDeps {
+            catalog: seed_catalog(&root.0),
+            bias_library: initial,
+            capture_io: fake_io.clone(),
+            playback_io: fake_io.clone(),
+            instrument_audio: fake_io,
+            codec: Arc::new(FakeAudioCodec::with_default_duration_s(10.0)),
+            focusrite: Arc::new(FakeFocusrite),
+            player: FakePlayer::default(),
+            profiles_path: root.0.join("profiles.json"),
+            di_port: String::new(),
+            auto_switch: true,
+        },
+        source.clone(),
+    );
+
+    source.replace(BiasLibrarySnapshot {
+        presets: vec![PresetInfo {
+            name: "Updated Tone".to_string(),
+            uuid: "updated-uuid".to_string(),
+            bank: "AI Guitar".to_string(),
+        }],
+        active_scenes: HashMap::from([("updated-uuid".to_string(), 4)]),
+    });
+
+    let plan = state.reload_catalog(None);
+    assert!(plan.catalog_error.is_none());
+    assert_eq!(state.bias_library.presets.len(), 1);
+    assert_eq!(state.bias_library.presets[0].uuid, "updated-uuid");
+    assert_eq!(state.bias_library.resolve_bias_scene("updated-uuid"), 4);
+}
+
+#[test]
+fn headless_activate_loaded_song_resolves_coord_loops_against_tabs() {
+    let root = TempDir::new("coord-loop-activate");
+    let catalog = seed_catalog_with_tabs(&root.0, serde_json::json!({}));
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    // Deliberately stale raw seconds (99.0..120.0) with valid measure coords.
+    json["songs"][0]["loops"] = serde_json::json!([
+        {
+            "id": "coord-loop",
+            "name": "Intro",
+            "start_s": 99.0,
+            "end_s": 120.0,
+            "start_coord": { "bar": 1, "pass": 1, "beat": 1 },
+            "end_coord": { "bar": 1, "pass": 1, "beat": 2 }
+        }
+    ]);
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    catalog.try_refresh().expect("refresh catalog");
+    let (_tmp, mut state) = make_headless_state_with_catalog(
+        catalog,
+        Arc::new(FakeAudioCodec::with_default_duration_s(10.0)),
+    );
+
+    let song = state
+        .catalog
+        .load_song_by_slug("song-a", &state.bias_library.presets, "bass")
+        .expect("song-a");
+    let _ = state.activate_loaded_song(&song);
+
+    let active_specs = state.active_loop_specs();
+    assert_eq!(active_specs.len(), 1);
+    assert_eq!(active_specs[0].id, "coord-loop");
+    // Tab beat grid resolves measure 0 beat 0..1 away from stale raw 99.0..120.0.
+    assert!(
+        (active_specs[0].start_s - 99.0).abs() > 1.0,
+        "expected tab-resolved start_s, got {}",
+        active_specs[0].start_s
+    );
+    assert_eq!(state.playback.state().loops, active_specs);
+}
+
+#[test]
+fn headless_active_song_loop_mutations_sync_catalog_setup_and_playback() {
+    let root = TempDir::new("loop-mutations");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+
+    // Add
+    let item = crate::song_catalog::SavedLoop {
+        id: String::new(),
+        label: "Chorus".to_string(),
+        start_s: 10.0,
+        end_s: 20.0,
+        start_coord: None,
+        end_coord: None,
+        mastery: crate::song_catalog::MasteryState::NotStarted,
+        best_clean_speed_pct: None,
+        practice_time_s: 0,
+        last_practiced_at: None,
+    };
+    let added = state
+        .add_active_song_loop(item, false)
+        .expect("add loop should succeed");
+    assert!(added.is_some(), "should return playback outcome");
+    let loop_id = state.setup_session.song().unwrap().loops[0].id.clone();
+    assert_eq!(state.catalog.song_loops("song-a").len(), 1);
+    assert_eq!(state.playback.state().loops.len(), 1);
+    assert_eq!(state.playback.state().loops[0].id, loop_id);
+
+    // Update (nudge)
+    let mut updated = state.setup_session.song().unwrap().loops[0].clone();
+    updated.start_s = 12.0;
+    updated.end_s = 22.0;
+    let nudge_outcome = state
+        .update_active_song_loop(updated, true)
+        .expect("update loop should succeed");
+    assert!(nudge_outcome.is_some());
+    assert!((state.catalog.song_loops("song-a")[0].start_s - 12.0).abs() < 1e-6);
+    assert!((state.setup_session.song().unwrap().loops[0].start_s - 12.0).abs() < 1e-6);
+    assert!((state.playback.state().loops[0].start_s - 12.0).abs() < 1e-6);
+
+    // Rename (empty or unchanged is no-op returning Ok(false))
+    assert!(!state.rename_active_song_loop(&loop_id, "   ").unwrap());
+    assert!(!state.rename_active_song_loop(&loop_id, "Chorus").unwrap());
+    assert!(state.rename_active_song_loop(&loop_id, "Verse").unwrap());
+    assert_eq!(state.catalog.song_loops("song-a")[0].label, "Verse");
+    assert_eq!(state.setup_session.song().unwrap().loops[0].label, "Verse");
+
+    // Cycle mastery on active song refreshes setup_session
+    let (new_mastery, is_active) = state
+        .cycle_loop_mastery("song-a", &loop_id)
+        .expect("cycle mastery");
+    assert!(is_active);
+    assert_eq!(new_mastery, crate::song_catalog::MasteryState::InProgress);
+    assert_eq!(
+        state.setup_session.song().unwrap().loops[0].mastery,
+        crate::song_catalog::MasteryState::InProgress
+    );
+
+    // Delete
+    let del_outcome = state
+        .delete_active_song_loop(&loop_id)
+        .expect("delete loop");
+    assert!(del_outcome.is_some());
+    assert!(state.catalog.song_loops("song-a").is_empty());
+    assert!(state.setup_session.song().unwrap().loops.is_empty());
+    assert!(state.playback.state().loops.is_empty());
+}
+
+#[test]
+fn headless_sync_after_setup_plan_updates_markers_and_tab_part() {
+    let root = TempDir::new("sync-setup-plan");
+    let (_tmp, mut state) = make_headless_state_with_tabs(&root.0, serde_json::json!({}));
+    let _ = activate_song_default(&mut state, "song-a");
+
+    let plan = SetupPlan {
+        preferred_tab_part: Some(1),
+        ..SetupPlan::default()
+    };
+    let outcome = state.sync_after_setup_plan(&plan);
+    assert!(outcome.tabs_plan.is_some());
+    assert_eq!(
+        state.playback.state().scene_marker_times,
+        state
+            .setup_session
+            .markers()
+            .iter()
+            .map(|m| m.time)
+            .collect::<Vec<_>>()
+    );
+}

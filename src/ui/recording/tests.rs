@@ -175,7 +175,10 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         LickModeState::new(Arc::new(crate::audio_io::FakeAudioIo::ready_bias()));
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(tmp_dir.join("songs.json"), tmp_dir.join("songs")),
-        bias_library: BiasLibrarySnapshot::default(),
+        bias_library: maple_core::app_state::BiasLibrarySnapshot::default(),
+        bias_source: Arc::new(maple_core::app_state::StaticBiasLibrarySource::new(
+            maple_core::app_state::BiasLibrarySnapshot::default(),
+        )),
         setup_session: SetupSession::new(false),
         tabs_session: TabsSession::new(),
         tuner,

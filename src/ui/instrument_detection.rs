@@ -1,10 +1,8 @@
 use super::{
-    App, click_toggle_toolbar_dropdown, execute_activated_setup_plan, execute_dropdown_plan,
-    execute_tabs_plan, kit, refresh_player_widgets, refresh_tabs_widgets, save_current_prefs,
-    schedule_prefs_save, set_app_settings_open, set_toolbar_dropdown_open, shell,
-    wire_toolbar_dropdown_motion,
+    App, click_toggle_toolbar_dropdown, execute_activated_setup_plan, execute_dropdown_plan, kit,
+    refresh_player_widgets, refresh_tabs_widgets, save_current_prefs, schedule_prefs_save,
+    set_app_settings_open, set_toolbar_dropdown_open, shell, wire_toolbar_dropdown_motion,
 };
-use crate::app_state::BiasLibrarySnapshot;
 use crate::icons::UiIcon;
 use crate::instrument_detection::{
     DetectedInstrument, DetectionState, FocusriteAlsaState, PhysicalState, ProfileClass,
@@ -784,13 +782,9 @@ pub(super) fn apply_detected_instrument_switch(app: &Rc<RefCell<App>>, inst: Det
     let _apply_guard = app.borrow().core.inst_detect.enter_apply_switch();
     let switch_plan = {
         let mut a = app.borrow_mut();
-        a.core.bias_library = BiasLibrarySnapshot::from_global();
         let switch_plan = a.core.apply_detected_instrument_switch(inst);
         if switch_plan.exited_lick_mode {
             super::licks::clear_lick_mode_state(&mut a);
-        }
-        if let Some(tabs_plan) = switch_plan.tabs_plan.clone() {
-            execute_tabs_plan(&mut a, tabs_plan);
         }
         switch_plan
     };

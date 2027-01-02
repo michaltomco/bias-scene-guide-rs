@@ -552,7 +552,6 @@ pub(super) fn activate_song_setup(
 ) -> bool {
     let (plan, close_queue_plan) = {
         let mut a = app.borrow_mut();
-        a.core.bias_library = BiasLibrarySnapshot::from_global();
         let effective_origin = if a.routines.suppress_oob_depth > 0 {
             NavigationOrigin::InBandRoutine
         } else {

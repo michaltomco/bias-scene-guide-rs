@@ -486,7 +486,6 @@ pub(in crate::ui) fn start_playlist_by_id(
 fn dock_step(app: &Rc<RefCell<App>>, delta: i32) {
     let plan = {
         let mut a = app.borrow_mut();
-        a.core.bias_library = BiasLibrarySnapshot::from_global();
         a.core.advance_active_session(delta)
     };
     apply_routine_effects(app, plan.routine_effects);

@@ -128,9 +128,11 @@ pub fn run(
     );
 
     let (init_licks, init_lick_catalog) = LickModeState::new(practice_audio_io.clone());
+    let bias_source = Arc::new(maple_core::app_state::GlobalBiasLibrarySource);
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
-        bias_library: BiasLibrarySnapshot::from_global(),
+        bias_library: maple_core::app_state::BiasLibrarySource::snapshot(bias_source.as_ref()),
+        bias_source,
         setup_session: {
             let mut ss = SetupSession::new(auto_switch);
             ss.set_last_preset_fallbacks(
