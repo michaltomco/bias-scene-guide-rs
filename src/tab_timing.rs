@@ -90,6 +90,14 @@ impl TabTimingMap {
         }
     }
 
+    /// Metric beats per bar and their Song duration in seconds on the current pass.
+    pub fn metric_beat_at(&self, time: f64) -> Option<(usize, f64)> {
+        let (index, _) = self.locate_time(time);
+        let slot = self.slots.get(index)?;
+        let count = self.beats_per_measure[slot.measure_idx];
+        Some((count, (slot.end_time - slot.start_time) / count as f64))
+    }
+
     /// Effective quarter-note tempo of the mapped bar, extending the first bar into the intro.
     pub fn tempo_at(&self, time: f64) -> f64 {
         let (index, _) = self.locate_time(time);

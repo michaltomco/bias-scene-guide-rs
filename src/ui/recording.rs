@@ -3189,7 +3189,7 @@ mod tests {
                     audio_settings.clone(),
                     fake_io.clone(),
                 ),
-                None,
+                &Default::default(),
                 rec_controller,
                 crate::lick_library::LickPreviewController::new(
                     Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),

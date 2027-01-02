@@ -3,8 +3,9 @@
 //! audio-engine adapters. Returns a compact `DirtyUi` bitmask for UI refresh.
 
 use crate::audio_settings::AudioMixSettings;
+use crate::count_in::{BeatSource, CountInMode};
 use crate::lick_library::{LickPreviewController, LickPreviewEvent};
-use crate::metronome::{LoopCountInMode, PlayMetronome};
+use crate::metronome::PlayMetronome;
 use crate::mpv::{
     DEFAULT_SPEED, DEFAULT_TRANSPOSE, MAX_SPEED, MIN_SPEED, SONG_MIN_SPEED, clamp_transpose,
 };
@@ -26,7 +27,7 @@ pub enum AudioOwner {
     Idle,
     Mpv,
     LoopCountIn {
-        mode: LoopCountInMode,
+        mode: CountInMode,
     },
     PracticeCapture,
     PracticeReview {
@@ -224,10 +225,6 @@ pub enum PlaybackIntent {
     CountInFinished {
         pos_s: f64,
         playing: bool,
-    },
-    UpdateCountInPosition {
-        pos_s: f64,
-        loop_range: Option<(f64, f64)>,
     },
     CancelLoopCountIn,
 
@@ -846,19 +843,12 @@ where
             PlaybackIntent::CountInFinished { pos_s, playing } => {
                 self.handle_count_in_finished(pos_s, playing, &mut outcome);
             }
-            PlaybackIntent::UpdateCountInPosition { pos_s, loop_range } => {
-                self.state.position_s = pos_s;
-                if let Some(range) = loop_range {
-                    self.state.loop_range = Some(range);
-                    self.state.last_loop_check_pos = Some(range.0);
-                }
-            }
             PlaybackIntent::CancelLoopCountIn => {
                 let cancelled = self.engines.metronome.cancel_count_in();
                 if let AudioOwner::LoopCountIn { mode } = self.state.owner {
                     self.state.owner = AudioOwner::Idle;
                     self.state.last_loop_check_pos = None;
-                    if mode == LoopCountInMode::Silent {
+                    if mode == CountInMode::Silent {
                         self.state.playing = false;
                         outcome.dirty.insert(DirtyUi::TAB_ANIM);
                     }
@@ -1003,7 +993,7 @@ where
         RuntimeOutcome::rolled_back(dirty, error)
     }
 
-    fn cancel_count_in(&mut self, outcome: &mut RuntimeOutcome) -> Option<LoopCountInMode> {
+    fn cancel_count_in(&mut self, outcome: &mut RuntimeOutcome) -> Option<CountInMode> {
         let AudioOwner::LoopCountIn { mode } = self.state.owner else {
             return None;
         };
@@ -1012,7 +1002,7 @@ where
         let _ = self.engines.metronome.cancel_count_in();
         outcome.start_count_in_at = None;
         outcome.cancel_count_in = true;
-        if mode == LoopCountInMode::Silent {
+        if mode == CountInMode::Silent {
             self.state.playing = false;
             outcome.dirty.insert(DirtyUi::TAB_ANIM);
         }
@@ -1271,7 +1261,7 @@ where
             && self.state.loop_count_in
             && let Some((la, _)) = self.state.loop_range
         {
-            self.start_loop_count_in(la, outcome);
+            self.request_loop_count_in(la, outcome);
             return;
         }
         self.state.last_loop_check_pos = None;
@@ -1452,21 +1442,39 @@ where
         outcome.dirty |= DirtyUi::LOOP | DirtyUi::TRANSPORT;
     }
 
-    fn start_loop_count_in(&mut self, loop_start_s: f64, outcome: &mut RuntimeOutcome) {
-        let mode = if self.state.loop_silent_count_in {
-            LoopCountInMode::Silent
-        } else {
-            LoopCountInMode::PreRoll
-        };
+    /// Execute after Tabs have loaded and the saved Loop's coordinates are resolved.
+    pub fn execute_loop_count_in(
+        &mut self,
+        source: &BeatSource,
+        target_s: f64,
+        loop_range: Option<(f64, f64)>,
+    ) -> CountInMode {
+        let speed = effective_speed(self.state.loop_enabled, self.state.loop_speed);
+        let plan = source
+            .plan(
+                target_s,
+                target_s,
+                self.state.loop_silent_count_in,
+                speed,
+                None,
+            )
+            .with_onsets(&self.engines.metronome.current_beats());
+        let mode = plan.mode;
+        if let Some(range) = loop_range {
+            self.state.loop_range = Some(range);
+        }
+        self.state.last_loop_check_pos = Some(plan.target_s);
+        self.state.position_s = plan.pre_roll_start_s;
+        self.state.owner = AudioOwner::LoopCountIn { mode };
+        self.state.playing = true;
+        self.engines.metronome.start_loop_count_in(plan);
+        mode
+    }
+
+    fn request_loop_count_in(&mut self, loop_start_s: f64, outcome: &mut RuntimeOutcome) {
         self.engines.player.clear_ab_loop(false);
         outcome.cancel_count_in = false;
         outcome.start_count_in_at = Some(loop_start_s);
-        self.state.last_loop_check_pos = Some(loop_start_s);
-        self.state.owner = AudioOwner::LoopCountIn { mode };
-        self.state.playing = true;
-        if mode == LoopCountInMode::Silent {
-            self.state.position_s = loop_start_s;
-        }
         outcome.dirty |= DirtyUi::TRANSPORT
             | DirtyUi::TAB_ANIM
             | DirtyUi::AUTO_SCENE
@@ -1516,7 +1524,7 @@ where
         self.state.loop_enabled = true;
         if self.state.playing && self.state.loop_count_in {
             self.sync_active_loop(false, &mut outcome);
-            self.start_loop_count_in(found.start_s, &mut outcome);
+            self.request_loop_count_in(found.start_s, &mut outcome);
         } else {
             self.sync_active_loop(true, &mut outcome);
         }
@@ -1535,7 +1543,7 @@ where
         }
         if seek && self.state.playing && self.state.loop_count_in {
             self.sync_active_loop(false, outcome);
-            self.start_loop_count_in(start_s, outcome);
+            self.request_loop_count_in(start_s, outcome);
         } else {
             self.sync_active_loop(seek, outcome);
         }
@@ -1609,7 +1617,7 @@ where
         self.state.loop_count_in = !self.state.loop_count_in;
         if !self.state.loop_count_in {
             self.state.loop_silent_count_in = false;
-            if let Some(LoopCountInMode::Silent) = self.cancel_count_in(outcome) {
+            if let Some(CountInMode::Silent) = self.cancel_count_in(outcome) {
                 let snap = match self.engines.player.play() {
                     Ok(snap) => snap,
                     Err(err) => {
@@ -2136,7 +2144,7 @@ where
                 self.state.loop_range,
             );
             self.state.playing = true;
-            if mode == LoopCountInMode::PreRoll {
+            if mode == CountInMode::PreRoll {
                 self.state.position_s = pos_s;
             } else if let Some((la, _)) = self.state.loop_range {
                 self.state.position_s = la;
@@ -2194,7 +2202,7 @@ where
         if let Some(la) = wrap_to {
             let (_changed, ramp_count_in) = self.advance_speed_ramp_pass(outcome);
             if self.state.loop_count_in || ramp_count_in {
-                self.start_loop_count_in(la, outcome);
+                self.request_loop_count_in(la, outcome);
                 return;
             }
             self.state.last_loop_check_pos = Some(la);
@@ -2259,7 +2267,6 @@ mod tests {
 
     use crate::audio_codec::FakeAudioCodec;
     use crate::audio_io::{FakeAudioIo, WetAudioHub};
-    use crate::metronome::{BeatEvent, BeatGrid, LoopCountInMode, plan_loop_count_in_with_beats};
     use crate::mpv::MpvPlayer;
     use crate::practice_rec::{BackingTracks, LockedPlaybackSettings, PracticeScope};
     use std::cell::RefCell;
@@ -2714,6 +2721,11 @@ mod tests {
         });
         assert_eq!(h.rt.state().loop_speed, 1.00);
         assert_eq!(h.rt.speed_ramp().completed_passes, 0);
+        h.rt.execute_loop_count_in(
+            &BeatSource::common_time(120.),
+            o2.start_count_in_at.unwrap(),
+            None,
+        );
         assert!(h.rt.state().owner.is_count_in_active());
         assert_eq!(o2.start_count_in_at, Some(20.0));
         assert!(o2.dirty.contains(DirtyUi::LOOP | DirtyUi::TRANSPORT));
@@ -2742,6 +2754,39 @@ mod tests {
     }
 
     #[test]
+    fn runtime_count_in_uses_silent_owner_after_refresh_reveals_short_intro() {
+        let mut h = loaded_runtime();
+        h.rt.handle(PlaybackIntent::SelectLoop {
+            loop_id: "l1".to_string(),
+        });
+        h.rt.handle(PlaybackIntent::ToggleCountIn);
+        let outcome = h.rt.handle(PlaybackIntent::TogglePlay {
+            practice_popover_open: false,
+        });
+        assert_eq!(outcome.start_count_in_at, Some(20.0));
+        let source = crate::count_in::BeatSource::common_time(120.);
+        h.rt.execute_loop_count_in(&source, 0.5, Some((0.5, 10.5)));
+        assert_eq!(
+            h.rt.state().owner,
+            AudioOwner::LoopCountIn {
+                mode: CountInMode::Silent
+            }
+        );
+        assert_eq!(h.rt.state().loop_range, Some((0.5, 10.5)));
+        h.rt.handle(PlaybackIntent::PollTick {
+            pos_s: 20.,
+            extrapolated_pos_s: 20.,
+            duration_s: 180.,
+            mpv_playing: false,
+        });
+        assert_eq!(h.rt.state().position_s, 0.5);
+        assert!(
+            h.rt.handle(PlaybackIntent::CancelLoopCountIn)
+                .cancel_count_in
+        );
+    }
+
+    #[test]
     fn runtime_count_in_cancel_seek_and_clear_passes_emit_outcome_effects() {
         let mut h = loaded_runtime();
         let _ = h.rt.handle(PlaybackIntent::SelectLoop {
@@ -2751,23 +2796,16 @@ mod tests {
         let o = h.rt.handle(PlaybackIntent::TogglePlay {
             practice_popover_open: false,
         });
+        let source = BeatSource::common_time(120.);
+        h.rt.execute_loop_count_in(&source, o.start_count_in_at.unwrap(), None);
         assert_eq!(
             h.rt.state().owner,
             AudioOwner::LoopCountIn {
-                mode: LoopCountInMode::Silent
+                mode: CountInMode::Silent
             }
         );
         assert_eq!(o.start_count_in_at, Some(20.0));
 
-        // Simulate UI starting a real PlayMetronome Count-In, then SeekTo cancels it.
-        let grid = BeatGrid {
-            steps: Vec::new(),
-            duration_s: 180.0,
-            has_tabs: false,
-        };
-        let marks: Vec<BeatEvent> = Vec::new();
-        let plan = plan_loop_count_in_with_beats(&grid, &marks, 20.0, true);
-        h.rt.engines_mut().metronome.start_loop_count_in(plan);
         assert!(h.rt.engines().metronome.is_count_in_active());
 
         let o_seek = h.rt.handle(PlaybackIntent::SeekTo { target_s: 24.0 });
@@ -2797,7 +2835,7 @@ mod tests {
         assert!(other.cleared_practice_passes);
 
         // CancelLoopCountIn stops metronome count-in directly.
-        let plan2 = plan_loop_count_in_with_beats(&grid, &marks, 20.0, true);
+        let plan2 = source.plan(20., 20., true, 1., None);
         h.rt.engines_mut().metronome.start_loop_count_in(plan2);
         let o_cancel = h.rt.handle(PlaybackIntent::CancelLoopCountIn);
         assert!(o_cancel.cancel_count_in);

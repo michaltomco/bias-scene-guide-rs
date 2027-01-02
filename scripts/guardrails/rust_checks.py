@@ -29,6 +29,7 @@ PURE_DOMAIN_MODULES: tuple[str, ...] = (
     "src/app_state.rs",
     "src/audio_codec.rs",
     "src/audio_settings.rs",
+    "src/count_in.rs",
     "src/instrument_detection.rs",
     "src/lick_library.rs",
     "src/playback_coordinator.rs",

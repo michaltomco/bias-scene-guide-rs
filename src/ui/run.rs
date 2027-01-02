@@ -155,7 +155,7 @@ pub fn run(
         playback: new_app_playback_runtime(
             player,
             init_metro,
-            None,
+            &prefs,
             RecordingController::with_dry_hub(
                 dry_di_hub.clone(),
                 practice_audio_io.clone(),

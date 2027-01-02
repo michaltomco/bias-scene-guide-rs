@@ -5,6 +5,7 @@ mod audio_settings;
 mod bias_audio;
 mod bias_library;
 mod click_audio;
+mod count_in;
 mod ffmpeg_decoder;
 mod focusrite_control;
 mod gp_parser;

@@ -694,6 +694,16 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         }
     }
 
+    pub fn count_in_source(&self) -> crate::count_in::BeatSource {
+        use crate::count_in::BeatSource;
+        let bpm = self.fallback_bpm();
+        if self.tabs_session.has_real_score() {
+            BeatSource::from_timing(self.tabs_session.timing(), bpm)
+        } else {
+            BeatSource::common_time(bpm)
+        }
+    }
+
     /// Fallback BPM for synthetic **Tabs** and metronome schedules: the open
     /// **Recording Session**'s BPM, else 120.
     pub fn fallback_bpm(&self) -> f64 {
@@ -1213,7 +1223,6 @@ mod tests {
     /// metronome, a Tuner that muted BIAS FX 2, and a non-zero **Transpose**.
     fn make_previous_song_live(state: &mut AppState<FakePlayer>, rec_dir: &std::path::Path) {
         use crate::audio_io::{InstrumentAudioState, InstrumentVolume};
-        use crate::metronome::{BeatGrid, plan_loop_count_in_with_beats};
         use crate::rec_controller::OpenSongRecordingRequest;
         use crate::rec_store::RecordingSeedInput;
 
@@ -1247,12 +1256,7 @@ mod tests {
             Some(song.slug.as_str())
         );
 
-        let grid = BeatGrid {
-            steps: Vec::new(),
-            duration_s: song.duration,
-            has_tabs: false,
-        };
-        let plan = plan_loop_count_in_with_beats(&grid, &[], 20.0, true);
+        let plan = state.count_in_source().plan(20., 20., true, 1., None);
         state
             .playback
             .engines_mut()

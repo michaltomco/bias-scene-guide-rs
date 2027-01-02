@@ -819,12 +819,17 @@ mod tests {
         let mut rt = new_app_playback_runtime(
             MpvPlayer::new(),
             play_metro,
-            None,
+            &crate::prefs::UserPrefs {
+                loop_count_in: true,
+                loop_silent_count_in: true,
+                ..Default::default()
+            },
             rec_controller,
             lick_preview,
             recall_audition,
             settings,
         );
+        assert!(rt.state().loop_count_in && rt.state().loop_silent_count_in);
 
         let _ = rt.handle(PlaybackIntent::SwitchSong {
             song: crate::playback_coordinator::SongSnapshot {

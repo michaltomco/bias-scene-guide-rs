@@ -1922,7 +1922,7 @@ mod tests {
                 settings.clone(),
                 fake_io.clone(),
             ),
-            None,
+            &Default::default(),
             RecordingController::with_audio_io(
                 fake_io.clone(),
                 fake_io.clone(),

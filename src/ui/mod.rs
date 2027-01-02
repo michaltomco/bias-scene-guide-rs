@@ -852,10 +852,6 @@ impl App {
         &self.core.playback.engines().metronome
     }
 
-    pub(super) fn play_metro_mut(&mut self) -> &mut PlayMetronome {
-        &mut self.core.playback.engines_mut().metronome
-    }
-
     pub(super) fn practice_engine(&self) -> Option<&crate::practice_rec::PracticeRecEngine> {
         self.core.playback.engines().practice.as_ref()
     }
@@ -1488,7 +1484,7 @@ fn refresh_tab_canvas_pos(a: &App, interpolated: bool) {
         a.display_pos()
     };
     let in_preroll =
-        a.play_metro().active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+        a.play_metro().active_count_in_mode() == Some(crate::count_in::CountInMode::PreRoll);
     let dur = if a.pb().duration_s > 0.0 {
         a.pb().duration_s
     } else {
@@ -1544,8 +1540,8 @@ fn ensure_tab_anim(app: &Rc<RefCell<App>>) {
                 snap.extrapolated_pos(),
                 base_speed,
             );
-            let in_preroll =
-                a.play_metro().active_count_in_mode() == Some(metronome::LoopCountInMode::PreRoll);
+            let in_preroll = a.play_metro().active_count_in_mode()
+                == Some(crate::count_in::CountInMode::PreRoll);
             let dur = if snap.duration > 0.0 {
                 snap.duration
             } else if a.pb().duration_s > 0.0 {

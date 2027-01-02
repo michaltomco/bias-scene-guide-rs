@@ -156,7 +156,7 @@ pub(super) fn refresh_count_in_badge(a: &App) {
             kit::set_state(
                 lbl,
                 kit::UiState::Warn,
-                st.mode == metronome::LoopCountInMode::PreRoll,
+                st.mode == crate::count_in::CountInMode::PreRoll,
             );
             if !lbl.is_visible() {
                 lbl.set_visible(true);
@@ -236,34 +236,19 @@ pub(super) fn start_loop_count_in(app: &Rc<RefCell<App>>, loop_start_s: f64) {
         } else {
             (loop_start_s, None)
         };
-        let grid = current_beat_grid(&a);
-        let song_beats = a.play_metro().current_beats();
-        let plan = metronome::plan_loop_count_in_with_beats(
-            &grid,
-            &song_beats,
-            fresh_start_s,
-            a.pb().loop_silent_count_in,
-        );
-        let mode = plan.mode;
-        let start_pos = if mode == metronome::LoopCountInMode::PreRoll {
-            plan.pre_roll_start_s
-        } else {
-            a.anim_active = false;
-            plan.loop_start_s
-        };
-        // Pure state sync; UpdateCountInPosition never emits dirty flags or errors.
-        let _ = a
+        let source = a.core.count_in_source();
+        let mode = a
             .core
             .playback
-            .handle(PlaybackIntent::UpdateCountInPosition {
-                pos_s: start_pos,
-                loop_range: fresh_bounds,
-            });
+            .execute_loop_count_in(&source, fresh_start_s, fresh_bounds);
+        if mode == crate::count_in::CountInMode::Silent {
+            a.anim_active = false;
+        }
+        let start_pos = a.pb().position_s;
         snap_tab_clock(&mut a, Some(start_pos));
-        a.play_metro_mut().start_loop_count_in(plan);
         refresh_count_in_badge(&a);
         refresh_player_widgets(&a);
-        mode == metronome::LoopCountInMode::PreRoll
+        mode == crate::count_in::CountInMode::PreRoll
     };
     ensure_count_in_ui_timer(app);
     if is_preroll {
