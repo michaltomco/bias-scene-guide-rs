@@ -45,7 +45,7 @@ DISALLOWED_METHODS_ALLOW_RE = re.compile(
 )
 MOD_DECL_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
 PERMANENT_DISALLOWED_FILES = {
-    "src/theme.rs",
+    "crates/maple-core/src/theme.rs",
     "src/ui/run.rs",
     "src/ui/css.rs",
     "src/ui/kit/mod.rs",

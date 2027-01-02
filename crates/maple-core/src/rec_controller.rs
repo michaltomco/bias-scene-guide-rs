@@ -7,7 +7,7 @@
 //! persistence + rollback off the GTK main thread.
 
 use crate::audio_codec::{self, AudioCodec, AudioDecodeSpec, WaveformPeaks};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use crate::audio_io::AudioCapture;
 use crate::audio_io::{AudioPlayback, DryDiEvent, DryDiHub, PlaybackProfile};
 use crate::audio_settings::AudioMixSettings;
@@ -2226,7 +2226,7 @@ impl RecordingController {
     }
 
     /// Injectable constructor accepting `FakeAudioIo` and a default `FakeAudioCodec` for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_audio_io(
         capture: Arc<dyn AudioCapture>,
         playback: Arc<dyn AudioPlayback>,
@@ -2243,7 +2243,7 @@ impl RecordingController {
     }
 
     /// Injectable constructor accepting custom audio IO and an [`AudioCodec`] seam.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_audio_io_and_codec(
         capture: Arc<dyn AudioCapture>,
         playback: Arc<dyn AudioPlayback>,

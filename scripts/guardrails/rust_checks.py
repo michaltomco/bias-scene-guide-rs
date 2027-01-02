@@ -25,31 +25,31 @@ from .rust_scan import (
 # Explicit, extensible list of pure-domain modules forbidden from depending on
 # GTK4, raw libc, or direct OS command spawning.
 PURE_DOMAIN_MODULES: tuple[str, ...] = (
-    "src/app_state.rs",
-    "src/audio_codec.rs",
-    "src/audio_settings.rs",
-    "src/count_in.rs",
-    "src/instrument_detection.rs",
-    "src/lick_library.rs",
-    "src/playback_coordinator.rs",
-    "src/practice_groove.rs",
-    "src/practice_rec.rs",
-    "src/practice_routine.rs",
-    "src/prefs.rs",
-    "src/rec_controller.rs",
-    "src/recall_buffer.rs",
-    "src/repertoire.rs",
-    "src/retune.rs",
-    "src/setup_session.rs",
-    "src/song_bundle.rs",
-    "src/tab_info.rs",
-    "src/tab_sync.rs",
-    "src/tab_timing.rs",
-    "src/tabs_session.rs",
-    "src/tabs_sourcing.rs",
-    "src/theme.rs",
-    "src/toolbar_dropdowns.rs",
-    "src/tuner_session.rs",
+    "crates/maple-core/src/app_state.rs",
+    "crates/maple-core/src/audio_codec.rs",
+    "crates/maple-core/src/audio_settings.rs",
+    "crates/maple-core/src/count_in.rs",
+    "crates/maple-core/src/instrument_detection.rs",
+    "crates/maple-core/src/lick_library.rs",
+    "crates/maple-core/src/playback_coordinator.rs",
+    "crates/maple-core/src/practice_groove.rs",
+    "crates/maple-core/src/practice_rec.rs",
+    "crates/maple-core/src/practice_routine.rs",
+    "crates/maple-core/src/prefs.rs",
+    "crates/maple-core/src/rec_controller.rs",
+    "crates/maple-core/src/recall_buffer.rs",
+    "crates/maple-core/src/repertoire.rs",
+    "crates/maple-core/src/retune.rs",
+    "crates/maple-core/src/setup_session.rs",
+    "crates/maple-core/src/song_bundle.rs",
+    "crates/maple-core/src/tab_info.rs",
+    "crates/maple-core/src/tab_sync.rs",
+    "crates/maple-core/src/tab_timing.rs",
+    "crates/maple-core/src/tabs_session.rs",
+    "crates/maple-core/src/tabs_sourcing.rs",
+    "crates/maple-core/src/theme.rs",
+    "crates/maple-core/src/toolbar_dropdowns.rs",
+    "crates/maple-core/src/tuner_session.rs",
 )
 
 FORBIDDEN_PATTERNS = [
@@ -72,7 +72,7 @@ OUTER_CLIPPY_ALLOW_RE = re.compile(
 )
 
 DETACHED_SPAWN_FILES = {
-    "src/hypr.rs",
+    "crates/maple-core/src/hypr.rs",
     "src/ui/tabs_drawer.rs",
 }
 SPAWN_CALL_RE = re.compile(r"\.\s*spawn\s*\(\s*\)")

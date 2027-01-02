@@ -1081,7 +1081,7 @@ pub fn encode_wav_mono_f32(mono: &[f32], sample_rate: u32) -> Vec<u8> {
 }
 
 /// Encode 16-bit signed PCM samples (mono or interleaved stereo) into FLAC bytes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn encode_flac_pcm16(
     samples_i16: &[i16],
     channels: u16,
@@ -1115,10 +1115,10 @@ pub fn encode_flac_pcm16(
     Ok(sink.as_slice().to_vec())
 }
 
-#[cfg(test)]
-pub(crate) use fake_codec::FakeAudioCodec;
+#[cfg(any(test, feature = "test-support"))]
+pub use fake_codec::FakeAudioCodec;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod fake_codec {
     use super::*;
     use std::collections::BTreeMap;

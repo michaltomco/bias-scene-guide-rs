@@ -808,8 +808,8 @@ pub fn build_beat_grid_from_beats(beats: &[BeatEvent], duration_s: f64) -> BeatG
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_timing(offset: f64, meters: &[(i32, i32, i32)]) -> TabTimingMap {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_timing(offset: f64, meters: &[(i32, i32, i32)]) -> TabTimingMap {
     let mut score = build_empty_tab_score("Mixed", meters.len() as f64 * 2.0, 120.0, "Bass");
     for (m, &(bar, num, den)) in score.parts[0].measures.iter_mut().zip(meters) {
         m.bar_number = bar;

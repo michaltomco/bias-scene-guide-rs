@@ -553,7 +553,6 @@ impl PracticePassStore {
         self.passes.len()
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.passes.is_empty()
     }
