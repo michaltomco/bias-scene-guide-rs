@@ -2,10 +2,9 @@ use super::*;
 use crate::icons::UiIcon;
 use crate::retune::format_tuning_low_to_high;
 use crate::tab_view::TabRetuneVisualState;
-use crate::tabs_converter::SystemTabConverter;
 use crate::tabs_sourcing::{
-    self, ExternalTabConverter, ScanStatus, StagedConvertedTab, TabCandidate, TabDiscoveryRequest,
-    TabFormatKind, TabImportError, TabScanBounds, TabSearchTier,
+    self, ScanStatus, StagedConvertedTab, TabCandidate, TabDiscoveryRequest, TabFormatKind,
+    TabImportError, TabScanBounds, TabSearchTier,
 };
 use crate::ui::kit::{self, ButtonVariant, HelpSpec, Tone, UiClass, UiState};
 use gtk4::pango::EllipsizeMode;
@@ -123,29 +122,6 @@ pub(super) fn execute_tabs_plan(a: &mut App, plan: TabsUpdatePlan) {
     }
 }
 
-pub(super) fn recompute_tab_slots(a: &mut App) {
-    recompute_tab_slots_inner(a, true);
-}
-
-pub(super) fn recompute_tab_slots_inner(a: &mut App, sync_loop_player: bool) {
-    let Some(song) = a.core.setup_session.song().cloned() else {
-        let plan = a.core.tabs_session.clear(None, None);
-        execute_tabs_plan(a, plan);
-        return;
-    };
-    let tcfg = a.core.catalog.song_tabs_cfg(&song.slug);
-    let dur = if a.pb().duration_s > 0.0 {
-        a.pb().duration_s
-    } else {
-        song.duration
-    };
-    let plan = a
-        .core
-        .tabs_session
-        .recompute_timings(&tcfg, dur, sync_loop_player);
-    execute_tabs_plan(a, plan);
-}
-
 pub(super) fn set_tab_status(a: &App, msg: &str) {
     set_tab_status_with_tone(a, msg, Tone::Danger);
 }
@@ -179,13 +155,10 @@ pub(super) fn open_external_url(app: &Rc<RefCell<App>>, raw_url: &str) {
 }
 
 fn apply_native_tab_import(a: &mut App, slug: &str, path: &Path) -> Result<(), String> {
-    match a.core.catalog.import_song_tab_file(slug, path) {
-        Ok(_updated) => {
-            if a.core.setup_session.song().is_some_and(|s| s.slug == slug) {
-                a.refresh_active_song_tabs();
-            }
+    match a.core.import_native_tab(slug, path) {
+        Ok(plan) => {
             set_tab_status(a, "");
-            load_song_tabs_state(a, true);
+            execute_tabs_plan(a, plan);
             Ok(())
         }
         Err(e) => {
@@ -265,7 +238,7 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
             }
         }
         Some(TabFormatKind::Convertible) => {
-            let converter = SystemTabConverter::new();
+            let converter = app.borrow().core.tab_converter();
             let ext = tabs_sourcing::normalized_extension(&path);
             if !converter.is_available() {
                 let err = TabImportError::ConverterNotInstalled {
@@ -286,7 +259,7 @@ pub(super) fn import_tab_path_for_active_song(app: &Rc<RefCell<App>>, path: Path
                 (a.tab_convert_gen, slug, a.tab_convert_emit.clone())
             };
             std::thread::spawn(move || {
-                let result = tabs_sourcing::prepare_converted_tab_file(&path, &converter);
+                let result = tabs_sourcing::prepare_converted_tab_file(&path, converter.as_ref());
                 if let Some(emit) = emit {
                     emit(TabConvertDone {
                         generation,
@@ -700,33 +673,15 @@ pub(super) fn refresh_tabs_sourcing_ui(app: &Rc<RefCell<App>>) {
 }
 
 pub(super) fn select_active_tabs_part(a: &mut App, part_idx: usize) -> bool {
-    let Some(song) = a.core.setup_session.song().cloned() else {
-        return false;
-    };
-    let slug = song.slug.clone();
-    let tk_opt = a.active_tab_part_key();
-    match a
-        .core
-        .catalog
-        .select_tabs_part(&slug, tk_opt.as_deref(), part_idx)
-    {
-        Ok(()) => {
+    match a.core.select_active_tabs_part(part_idx) {
+        Ok(Some(plan)) => {
             set_tab_status(a, "");
-            if tk_opt.is_none() {
-                a.refresh_active_song_tabs();
-            }
-            let tcfg = a.core.catalog.song_tabs_cfg(&slug);
-            let dur = if a.pb().duration_s > 0.0 {
-                a.pb().duration_s
-            } else {
-                song.duration
-            };
-            let plan = a.core.tabs_session.select_part(part_idx, &tcfg, dur);
             execute_tabs_plan(a, plan);
             true
         }
+        Ok(None) => false,
         Err(e) => {
-            eprintln!("failed to save Tabs Part for '{}': {e}", slug);
+            eprintln!("failed to save Tabs Part: {e}");
             let msg = format!("Failed to save Part: {e}");
             set_tab_status(a, &msg);
             if a.rec_open() {
@@ -1013,21 +968,14 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     };
     {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
-            return;
-        };
-        let cur = a.core.catalog.song_tabs_cfg(&slug);
-        if (cur.offset - off).abs() < 1e-4 {
-            return;
-        }
-        match a.core.catalog.update_tabs_offset(&slug, off) {
-            Ok(_updated) => {
-                a.refresh_active_song_tabs();
+        match a.core.commit_active_tabs_offset(off) {
+            Ok(Some((_saved, plan))) => {
                 set_tab_status(&a, "");
-                recompute_tab_slots(&mut a);
+                execute_tabs_plan(&mut a, plan);
             }
+            Ok(None) => return,
             Err(e) => {
-                eprintln!("failed to save Tabs offset for '{}': {e}", slug);
+                eprintln!("failed to save Tabs offset: {e}");
                 set_tab_status(&a, &format!("Failed to save offset: {e}"));
             }
         }
@@ -1035,38 +983,30 @@ pub(super) fn commit_tab_offset(app: &Rc<RefCell<App>>, text: &str) {
     refresh_tabs_widgets(app);
 }
 
-fn snap_tab_offset_for_slot(cur_offset: f64, pos_s: f64, slot_start: f64, slot_end: f64) -> f64 {
-    let nearest = if (pos_s - slot_start).abs() <= (pos_s - slot_end).abs() {
-        slot_start
-    } else {
-        slot_end
-    };
-    let delta = pos_s - nearest;
-    ((cur_offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0
-}
-
 pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
     let shown_off = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
-            return;
-        };
         let Some(sl) = shell::try_ui_shell().and_then(|s| s.tabs.canvas.get_active_slot()) else {
             return;
         };
-        let cur = a.core.catalog.song_tabs_cfg(&slug);
-        let off = snap_tab_offset_for_slot(cur.offset, a.display_pos(), sl.start_time, sl.end_time);
-        match a.core.catalog.update_tabs_offset(&slug, off) {
-            Ok(updated) => {
-                a.refresh_active_song_tabs();
+        let pos_s = a.display_pos();
+        match a
+            .core
+            .snap_active_tabs_offset_for_slot(pos_s, sl.start_time, sl.end_time)
+        {
+            Ok(Some((offset, plan))) => {
                 set_tab_status(&a, "");
-                recompute_tab_slots(&mut a);
-                updated.offset
+                execute_tabs_plan(&mut a, plan);
+                offset
             }
+            Ok(None) => return,
             Err(e) => {
-                eprintln!("failed to save Tabs offset for '{}': {e}", slug);
+                eprintln!("failed to save Tabs offset: {e}");
                 set_tab_status(&a, &format!("Failed to save offset: {e}"));
-                cur.offset
+                let Some(slug) = a.core.setup_session.song().map(|s| s.slug.as_str()) else {
+                    return;
+                };
+                a.core.catalog.song_tabs_cfg(slug).offset
             }
         }
     };
@@ -1078,22 +1018,20 @@ pub(super) fn anchor_tab_offset_at_playhead(app: &Rc<RefCell<App>>) {
 pub(super) fn nudge_tab_offset(app: &Rc<RefCell<App>>, delta: f64) {
     let shown_off = {
         let mut a = app.borrow_mut();
-        let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) else {
-            return;
-        };
-        let cur = a.core.catalog.song_tabs_cfg(&slug);
-        let off = ((cur.offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0;
-        match a.core.catalog.update_tabs_offset(&slug, off) {
-            Ok(updated) => {
-                a.refresh_active_song_tabs();
+        match a.core.nudge_active_tabs_offset(delta) {
+            Ok(Some((offset, plan))) => {
                 set_tab_status(&a, "");
-                recompute_tab_slots(&mut a);
-                updated.offset
+                execute_tabs_plan(&mut a, plan);
+                offset
             }
+            Ok(None) => return,
             Err(e) => {
-                eprintln!("failed to save Tabs offset for '{}': {e}", slug);
+                eprintln!("failed to save Tabs offset: {e}");
                 set_tab_status(&a, &format!("Failed to save offset: {e}"));
-                cur.offset
+                let Some(slug) = a.core.setup_session.song().map(|s| s.slug.as_str()) else {
+                    return;
+                };
+                a.core.catalog.song_tabs_cfg(slug).offset
             }
         }
     };
@@ -1351,17 +1289,15 @@ pub(super) fn build_tabs_drawer(app: &Rc<RefCell<App>>) -> TabsView {
             kit::set_state(&rm_btn_c, UiState::Danger, false);
             {
                 let mut a = app_rm.borrow_mut();
-                if let Some(slug) = a.core.setup_session.song().map(|s| s.slug.clone()) {
-                    match a.core.catalog.remove_song_tab_file(&slug) {
-                        Ok(_updated) => {
-                            a.refresh_active_song_tabs();
-                            set_tab_status(&a, "");
-                            load_song_tabs_state(&mut a, true);
-                        }
-                        Err(e) => {
-                            eprintln!("failed to remove tab file for '{}': {e}", slug);
-                            set_tab_status(&a, &format!("Failed to remove tab: {e}"));
-                        }
+                match a.core.remove_active_song_tab_file() {
+                    Ok(Some(plan)) => {
+                        set_tab_status(&a, "");
+                        execute_tabs_plan(&mut a, plan);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("failed to remove tab file: {e}");
+                        set_tab_status(&a, &format!("Failed to remove tab: {e}"));
                     }
                 }
             }

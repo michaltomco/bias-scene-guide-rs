@@ -376,9 +376,30 @@ pub struct AppStateParts<P> {
     pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
     pub codec: Arc<dyn crate::audio_codec::AudioCodec>,
+    pub tab_converter: Arc<dyn crate::tabs_sourcing::ExternalTabConverter + Send + Sync>,
 }
 
 /// Bundle of headless adapters for [`AppState::new_headless`].
+#[cfg(test)]
+struct NullTabConverter;
+
+#[cfg(test)]
+impl crate::tabs_sourcing::ExternalTabConverter for NullTabConverter {
+    fn converter_name(&self) -> &str {
+        "null"
+    }
+    fn is_available(&self) -> bool {
+        false
+    }
+    fn convert_to_gp(
+        &self,
+        _src_path: &std::path::Path,
+        _out_dir: &std::path::Path,
+    ) -> Result<std::path::PathBuf, crate::tabs_sourcing::TabConvertError> {
+        Err(crate::tabs_sourcing::TabConvertError::NotInstalled)
+    }
+}
+
 #[cfg(test)]
 pub struct HeadlessAppDeps<P> {
     pub catalog: SongCatalog,
@@ -423,6 +444,7 @@ pub struct AppState<P: PlayModePlayerAdapter> {
     pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
     codec: Arc<dyn crate::audio_codec::AudioCodec>,
+    tab_converter: Arc<dyn crate::tabs_sourcing::ExternalTabConverter + Send + Sync>,
     pending_catalog_reload: Option<PendingCatalogReload>,
 }
 
@@ -456,6 +478,133 @@ pub struct RecallSessionContext {
 }
 
 impl<P: PlayModePlayerAdapter> AppState<P> {
+    /// Shared external tab converter adapter injected at construction.
+    pub fn tab_converter(
+        &self,
+    ) -> Arc<dyn crate::tabs_sourcing::ExternalTabConverter + Send + Sync> {
+        self.tab_converter.clone()
+    }
+
+    /// Import a native `.gp*` file into `SongCatalog`, refresh `SetupSession`
+    /// if active, and force-reload `TabsSession`.
+    pub fn import_native_tab(
+        &mut self,
+        slug: &str,
+        path: &std::path::Path,
+    ) -> Result<TabsUpdatePlan, String> {
+        let _updated = self.catalog.import_song_tab_file(slug, path)?;
+        if self.setup_session.song().is_some_and(|s| s.slug == slug) {
+            self.setup_session.refresh_active_song_tabs(&self.catalog);
+        }
+        Ok(self.load_song_tabs(true, true))
+    }
+
+    fn apply_active_tabs_offset(
+        &mut self,
+        off: f64,
+    ) -> Result<Option<(f64, TabsUpdatePlan)>, String> {
+        let Some(song) = self.setup_session.song().cloned() else {
+            return Ok(None);
+        };
+        let clamped = (off.clamp(-600.0, 600.0) * 100.0).round() / 100.0;
+        let updated = self
+            .catalog
+            .update_tabs_offset(&song.slug, clamped)
+            .map_err(|e| e.to_string())?;
+        self.setup_session.refresh_active_song_tabs(&self.catalog);
+        let dur = if self.playback.state().duration_s > 0.0 {
+            self.playback.state().duration_s
+        } else {
+            song.duration
+        };
+        let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+        let plan = self.tabs_session.recompute_timings(&tcfg, dur, true);
+        Ok(Some((updated.offset, plan)))
+    }
+
+    /// Commit an explicit **Tabs** global offset (seconds).
+    pub fn commit_active_tabs_offset(
+        &mut self,
+        off: f64,
+    ) -> Result<Option<(f64, TabsUpdatePlan)>, String> {
+        let Some(song) = self.setup_session.song() else {
+            return Ok(None);
+        };
+        let cur = self.catalog.song_tabs_cfg(&song.slug);
+        if (cur.offset - off).abs() < 1e-4 {
+            return Ok(None);
+        }
+        self.apply_active_tabs_offset(off)
+    }
+
+    /// Nudge the active **Song**'s **Tabs** global offset by `delta` seconds.
+    pub fn nudge_active_tabs_offset(
+        &mut self,
+        delta: f64,
+    ) -> Result<Option<(f64, TabsUpdatePlan)>, String> {
+        let Some(song) = self.setup_session.song() else {
+            return Ok(None);
+        };
+        let cur = self.catalog.song_tabs_cfg(&song.slug);
+        self.apply_active_tabs_offset(cur.offset + delta)
+    }
+
+    /// Snap the active **Song**'s **Tabs** global offset so the nearest edge of
+    /// `(slot_start, slot_end)` aligns with `pos_s`.
+    pub fn snap_active_tabs_offset_for_slot(
+        &mut self,
+        pos_s: f64,
+        slot_start: f64,
+        slot_end: f64,
+    ) -> Result<Option<(f64, TabsUpdatePlan)>, String> {
+        let Some(song) = self.setup_session.song() else {
+            return Ok(None);
+        };
+        let cur = self.catalog.song_tabs_cfg(&song.slug);
+        let off =
+            crate::tabs_session::snap_tab_offset_for_slot(cur.offset, pos_s, slot_start, slot_end);
+        self.apply_active_tabs_offset(off)
+    }
+
+    /// Persist a **Tabs** **Part** selection in `SongCatalog`, refresh
+    /// `SetupSession` when not scoped to a preset key, and update `TabsSession`.
+    pub fn select_active_tabs_part(
+        &mut self,
+        part_idx: usize,
+    ) -> Result<Option<TabsUpdatePlan>, String> {
+        let Some(song) = self.setup_session.song().cloned() else {
+            return Ok(None);
+        };
+        let tk_opt = self.setup_session.active_tab_part_key().map(str::to_string);
+        self.catalog
+            .select_tabs_part(&song.slug, tk_opt.as_deref(), part_idx)
+            .map_err(|e| e.to_string())?;
+        if tk_opt.is_none() {
+            self.setup_session.refresh_active_song_tabs(&self.catalog);
+        }
+        let tcfg = self.catalog.song_tabs_cfg(&song.slug);
+        let dur = if self.playback.state().duration_s > 0.0 {
+            self.playback.state().duration_s
+        } else {
+            song.duration
+        };
+        Ok(Some(self.tabs_session.select_part(part_idx, &tcfg, dur)))
+    }
+
+    /// Remove the active **Song**'s attached **Tabs** file in `SongCatalog`,
+    /// refresh `SetupSession`, and reload `TabsSession`.
+    pub fn remove_active_song_tab_file(&mut self) -> Result<Option<TabsUpdatePlan>, String> {
+        let Some(slug) = self.setup_session.song().map(|s| s.slug.clone()) else {
+            return Ok(None);
+        };
+        let _updated = self
+            .catalog
+            .remove_song_tab_file(&slug)
+            .map_err(|e| e.to_string())?;
+        self.setup_session.refresh_active_song_tabs(&self.catalog);
+        Ok(Some(self.load_song_tabs(true, true)))
+    }
+
     /// Resolve active **Preset**, **Song**, and **Instrument** attribution for
     /// saving a **Recall Buffer** slice as a **Lick**.
     pub fn resolve_recall_context(&self) -> RecallSessionContext {
@@ -537,6 +686,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             routines: parts.routines,
             audio_settings: parts.audio_settings,
             codec: parts.codec,
+            tab_converter: parts.tab_converter,
             pending_catalog_reload: None,
         }
     }
@@ -648,6 +798,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             routines: PracticeSessionStores::in_memory(),
             audio_settings,
             codec: codec_for_state,
+            tab_converter: Arc::new(NullTabConverter),
         })
     }
 

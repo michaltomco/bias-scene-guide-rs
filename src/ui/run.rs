@@ -201,6 +201,7 @@ pub fn run(
         routines: init_routine_stores,
         audio_settings: audio_settings.clone(),
         codec: init_codec,
+        tab_converter: Arc::new(crate::tabs_converter::SystemTabConverter::new()),
     });
 
     let app = Rc::new(RefCell::new(App {

@@ -6,7 +6,6 @@
 
 use crate::gp_parser;
 use crate::song_catalog::SUPPORTED_TAB_EXTS;
-#[cfg(test)]
 use crate::song_catalog::{SongCatalog, TabsCfg};
 use std::collections::HashSet;
 use std::fmt;
@@ -812,7 +811,6 @@ pub fn prepare_converted_tab_file(
 
 /// Unified import entry point for both native `.gp*` files and convertible
 /// notation formats (`.ptb`, `.tg`, `.xml`, `.mxl`, `.mid`, `.midi`).
-#[cfg(test)]
 pub fn import_tab_candidate(
     catalog: &mut SongCatalog,
     slug: &str,

@@ -2190,3 +2190,51 @@ fn headless_resolve_recall_context_song_and_lick_mode() {
         crate::lick_library::LickInstrument::Bass
     );
 }
+
+#[test]
+fn headless_tabs_import_offset_part_and_remove_through_app_state() {
+    let root = TempDir::new("tabs-orchestration");
+    let (_tmp, mut state) = make_headless_state_with_tabs(&root.0, serde_json::json!({}));
+    let _ = activate_song_default(&mut state, "song-a");
+
+    // Offset commit clamps & rounds; nudge adds delta; snap aligns nearest edge.
+    let (committed, _) = state
+        .commit_active_tabs_offset(1.234)
+        .expect("commit offset")
+        .expect("active song");
+    assert!((committed - 1.23).abs() < 1e-6);
+    assert!((state.catalog.song_tabs_cfg("song-a").offset - 1.23).abs() < 1e-6);
+
+    let (nudged, _) = state
+        .nudge_active_tabs_offset(0.5)
+        .expect("nudge offset")
+        .expect("active song");
+    assert!((nudged - 1.73).abs() < 1e-6);
+
+    let (snapped, _) = state
+        .snap_active_tabs_offset_for_slot(10.2, 10.0, 12.0)
+        .expect("snap offset")
+        .expect("active song");
+    assert!((snapped - 1.93).abs() < 1e-6);
+
+    // Part selection updates catalog & returns TabsUpdatePlan.
+    let part_plan = state
+        .select_active_tabs_part(1)
+        .expect("select part")
+        .expect("active song");
+    assert!(part_plan.refresh_play_canvas_data || part_plan.refresh_play_canvas_pos);
+
+    // Native tab import & removal both go through AppState.
+    let new_gp = root.0.join("imported.gp");
+    crate::tabs_session::write_minimal_gp_fixture(&new_gp);
+    let _import_plan = state
+        .import_native_tab("song-a", &new_gp)
+        .expect("import native tab");
+
+    let rm_plan = state
+        .remove_active_song_tab_file()
+        .expect("remove tab")
+        .expect("active song");
+    assert!(rm_plan.refresh_play_canvas_data || rm_plan.refresh_play_canvas_pos);
+    assert!(state.catalog.song_tabs_cfg("song-a").file.is_empty());
+}

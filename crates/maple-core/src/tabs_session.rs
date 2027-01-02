@@ -169,7 +169,7 @@ pub fn resolve_preferred_part_idx_for_instrument(
             .find(|p| p.name.to_ascii_lowercase().contains("bass"))
             .or_else(|| {
                 parts.iter().find(|p| {
-                    p.is_fretted && !p.is_percussion && (4..=5).contains(&p.tuning_midi.len())
+                    crate::tab_sync::classify_part_role(p) == crate::tab_sync::PartRole::Bass
                 })
             })
             .map(|p| p.index)
@@ -197,6 +197,24 @@ pub fn resolve_preferred_part_idx_for_instrument(
         return idx.min(parts.len().saturating_sub(1));
     }
     resolve_preferred_part_idx(parts, None, default_part)
+}
+
+/// Snap a **Tabs** global offset (seconds) so the nearest boundary of the
+/// active measure slot aligns with `pos_s`, clamped to `[-600.0, 600.0]` and
+/// rounded to 0.01 s.
+pub fn snap_tab_offset_for_slot(
+    cur_offset: f64,
+    pos_s: f64,
+    slot_start: f64,
+    slot_end: f64,
+) -> f64 {
+    let nearest = if (pos_s - slot_start).abs() <= (pos_s - slot_end).abs() {
+        slot_start
+    } else {
+        slot_end
+    };
+    let delta = pos_s - nearest;
+    ((cur_offset + delta).clamp(-600.0, 600.0) * 100.0).round() / 100.0
 }
 
 /// Pure fingerprint-based cache decision for loading a Song's Tabs file.

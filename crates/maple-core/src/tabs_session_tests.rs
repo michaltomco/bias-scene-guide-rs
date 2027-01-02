@@ -503,3 +503,28 @@ fn resolves_preferred_part_for_detected_instrument_respecting_preset_override() 
         1
     );
 }
+
+#[test]
+fn part_role_distinguishes_ukulele_from_bass_using_tab_sync_classifier() {
+    let mk_part = |index: usize, name: &str, tuning: &[i32]| TabPart {
+        index,
+        name: name.to_string(),
+        is_percussion: false,
+        is_fretted: true,
+        string_count: tuning.len(),
+        tuning_midi: tuning.to_vec(),
+        tuning_labels: Vec::new(),
+        measures: Vec::new(),
+    };
+    let parts = vec![
+        mk_part(0, "Ukulele", &[67, 60, 64, 69]),
+        mk_part(1, "4-string", &[43, 38, 33, 28]),
+    ];
+    assert_eq!(
+        resolve_preferred_part_idx_for_instrument(&parts, None, "bass", Some(0)),
+        1,
+        "4-string high-tuned Ukulele must not be classified as Bass"
+    );
+    assert!((snap_tab_offset_for_slot(1.0, 10.2, 10.0, 12.0) - 1.2).abs() < 1e-6);
+    assert!((snap_tab_offset_for_slot(599.0, 15.0, 10.0, 12.0) - 600.0).abs() < 1e-6);
+}

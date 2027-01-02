@@ -208,6 +208,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         routines: crate::practice_routine::PracticeSessionStores::in_memory(),
         audio_settings,
         codec: Arc::new(crate::audio_codec::FakeAudioCodec::new()),
+        tab_converter: Arc::new(crate::tabs_converter::SystemTabConverter::new()),
     });
     let app = Rc::new(RefCell::new(App {
         core,

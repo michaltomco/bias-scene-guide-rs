@@ -899,21 +899,8 @@ impl App {
         self.core.setup_session.scene_capacity()
     }
 
-    fn refresh_active_song_tabs(&mut self) {
-        self.core
-            .setup_session
-            .refresh_active_song_tabs(&self.core.catalog);
-    }
-
     fn active_preset_set_for_timeline(&self) -> Option<&song_catalog::PresetSet> {
         self.core.setup_session.active_preset_set_for_timeline()
-    }
-
-    fn active_tab_part_key(&self) -> Option<String> {
-        self.core
-            .setup_session
-            .active_tab_part_key()
-            .map(|s| s.to_string())
     }
 
     fn run_setup_transition(
