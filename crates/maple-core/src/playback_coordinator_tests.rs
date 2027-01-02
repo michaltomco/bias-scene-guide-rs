@@ -648,6 +648,57 @@ fn runtime_count_in_uses_silent_owner_after_refresh_reveals_short_intro() {
 }
 
 #[test]
+fn runtime_count_in_can_be_cancelled_before_execute_loop_count_in() {
+    // Pre-roll: CancelLoopCountIn before execute_loop_count_in must emit cancel_count_in.
+    let mut h = loaded_runtime();
+    h.rt.handle(PlaybackIntent::SelectLoop {
+        loop_id: "l1".to_string(),
+    });
+    h.rt.handle(PlaybackIntent::ToggleCountIn);
+    let start = h.rt.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert_eq!(start.start_count_in_at, Some(20.0));
+    assert_eq!(
+        h.rt.state().owner,
+        AudioOwner::LoopCountIn {
+            mode: CountInMode::PreRoll
+        }
+    );
+    let cancelled = h.rt.handle(PlaybackIntent::CancelLoopCountIn);
+    assert!(cancelled.cancel_count_in);
+    assert_eq!(h.rt.state().owner, AudioOwner::Idle);
+
+    // Silent + AddLoop: adding a Loop before execute_loop_count_in cancels and stops playing.
+    let mut h_silent = loaded_runtime();
+    h_silent.rt.handle(PlaybackIntent::SelectLoop {
+        loop_id: "l1".to_string(),
+    });
+    h_silent.rt.handle(PlaybackIntent::ToggleSilentCountIn);
+    let start_silent = h_silent.rt.handle(PlaybackIntent::TogglePlay {
+        practice_popover_open: false,
+    });
+    assert_eq!(start_silent.start_count_in_at, Some(20.0));
+    assert_eq!(
+        h_silent.rt.state().owner,
+        AudioOwner::LoopCountIn {
+            mode: CountInMode::Silent
+        }
+    );
+    let added = h_silent.rt.handle(PlaybackIntent::AddLoop {
+        loop_spec: LoopSpec {
+            id: "l2".to_string(),
+            start_s: 10.0,
+            end_s: 15.0,
+        },
+        seek: true,
+    });
+    assert!(added.cancel_count_in);
+    assert_eq!(h_silent.rt.state().owner, AudioOwner::Idle);
+    assert!(!h_silent.rt.state().playing);
+}
+
+#[test]
 fn runtime_count_in_cancel_seek_and_clear_passes_emit_outcome_effects() {
     let mut h = loaded_runtime();
     let _ = h.rt.handle(PlaybackIntent::SelectLoop {

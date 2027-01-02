@@ -1400,6 +1400,64 @@ mod tests {
         ok_res = run_cmd([CHECK_GUARDRAILS, ok_repo])
         self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
 
+    def test_ui_playback_dispatch_seam(self) -> None:
+        bad_repo = self.make_repo("ui-playback-seam-bad")
+        write_file(
+            bad_repo / "src/ui/looper.rs",
+            """pub fn bad(app: &mut App) {
+    app.core.playback.handle(PlaybackIntent::CancelLoopCountIn);
+}
+""",
+        )
+        write_file(
+            bad_repo / "src/ui/recording/takes.rs",
+            """pub fn bad_sub(app: &mut App) {
+    let _ = app.core.playback.handle(PlaybackIntent::StopRecordingCapture);
+}
+""",
+        )
+        bad_res = run_cmd([CHECK_GUARDRAILS, bad_repo])
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("src/ui/looper.rs:2:", bad_res.stderr)
+        self.assertIn("src/ui/recording/takes.rs:2:", bad_res.stderr)
+        self.assertIn("dispatch_playback", bad_res.stderr)
+
+        ok_repo = self.make_repo("ui-playback-seam-ok")
+        write_file(
+            ok_repo / "src/ui/playback.rs",
+            """pub fn dispatch(app: &mut App, intent: PlaybackIntent) {
+    let _ = app.core.playback.handle(intent);
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/ui/looper.rs",
+            """pub fn ok(app: &mut App) {
+    // app.core.playback.handle(PlaybackIntent::CancelLoopCountIn);
+    let _s = "app.core.playback.handle(x)";
+    app.dispatch_playback(PlaybackIntent::CancelLoopCountIn);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allowed_in_inline_test() {
+        let _ = app.core.playback.handle(intent);
+    }
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/ui/recording/tests.rs",
+            """#[test]
+fn allowed_in_sibling_test() {
+    let _ = app.core.playback.handle(intent);
+}
+""",
+        )
+        ok_res = run_cmd([CHECK_GUARDRAILS, ok_repo])
+        self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
+
     def test_workspace_member_rust_violations_caught(self) -> None:
         repo = self.make_repo("ws-member-rust-violations")
         write_file(

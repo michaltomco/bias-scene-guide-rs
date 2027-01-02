@@ -1264,6 +1264,15 @@ exit 0
         self.assertIn("test --locked -q --workspace", cargo_log.read_text(encoding="utf-8").splitlines())
         self.assertIn(tree_unv, cache.read_text(encoding="utf-8").splitlines())
 
+        # 10. Delete-only push skips full check even on a dirty working tree with no cache file.
+        write_file(repo / "README.md", "dirty-on-delete-push\n")
+        cache.unlink()
+        cargo_log.write_text("", encoding="utf-8")
+        delete_only = f"(delete) {'0' * 40} refs/heads/old {head_a}\n"
+        proc = run_cmd([repo / ".githooks/pre-push", "origin", "https://example.invalid/repo.git"], cwd=repo, env=env, input=delete_only)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(cargo_log.read_text(encoding="utf-8"), "")
+
     def test_dirty_tree_pre_commit_oid_and_partial_staging(self) -> None:
         repo, cargo_log, env = self._init_pre_push_repo("prepush-dirty-oid")
         cache = self._cache_path(repo)
