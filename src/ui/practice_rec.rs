@@ -205,51 +205,6 @@ pub(super) fn create_practice_engine_with_hub(
     PracticeRecEngine::new(hub, io, backing, audio_settings)
 }
 
-fn current_song_tracks_map(a: &App) -> BTreeMap<String, PathBuf> {
-    a.core
-        .setup_session
-        .song()
-        .as_ref()
-        .map(|s| {
-            s.tracks
-                .iter()
-                .map(|(k, v)| (k.clone(), PathBuf::from(v)))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-pub(super) fn ensure_practice_engine_tracks(a: &mut App) {
-    let slug = a
-        .core
-        .setup_session
-        .song()
-        .map(|s| s.slug.as_str())
-        .unwrap_or("");
-    if a.practice_engine_slug == slug && a.practice_engine().is_some() {
-        return;
-    }
-    let tracks = current_song_tracks_map(a);
-    if let Some(eng) = a.practice_engine() {
-        let _ = eng.on_song_switch(slug);
-        eng.update_tracks(crate::practice_rec::BackingTracks::new(
-            tracks,
-            Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-        ));
-        a.practice_engine_slug = slug.to_string();
-        return;
-    }
-    let eng = create_practice_engine_with_hub(
-        a.practice_wet_hub.clone(),
-        a.practice_audio_io.clone(),
-        tracks,
-        a.core.audio_settings.clone(),
-    );
-    eng.set_event_callback(a.practice_emit.clone());
-    a.core.playback.set_practice_engine(Some(eng));
-    a.practice_engine_slug = slug.to_string();
-}
-
 fn is_practice_bias_ready(a: &App) -> bool {
     a.bias_state != BiasWinState::Stopped
         && matches!(
@@ -450,7 +405,6 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
         a.practice_banner_override = None;
         a.practice_count_in_text = None;
         a.practice_error_msg = None;
-        ensure_practice_engine_tracks(&mut a);
         let Some(song) = a.core.setup_session.song() else {
             return;
         };
@@ -507,11 +461,10 @@ pub(super) fn toggle_practice_capture(app: &Rc<RefCell<App>>) {
 
 pub(super) fn toggle_practice_review(app: &Rc<RefCell<App>>) {
     let intent = {
-        let mut a = app.borrow_mut();
+        let a = app.borrow();
         if is_practice_capturing(&a) {
             return;
         }
-        ensure_practice_engine_tracks(&mut a);
         let snap = a.practice_engine().map(|e| e.snapshot());
         if snap
             .as_ref()

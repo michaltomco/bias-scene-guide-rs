@@ -192,18 +192,22 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
                 Arc::new(crate::audio_codec::FakeAudioCodec::new()),
             ),
             &Default::default(),
+            None,
             rec_controller,
-            crate::lick_library::LickPreviewController::new(
-                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-                fake_io.clone(),
+            (
+                crate::lick_library::LickPreviewController::new(
+                    Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+                    fake_io.clone(),
+                ),
+                crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
             ),
-            crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
             audio_settings.clone(),
         ),
         licks: lick_session,
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
         routines: crate::practice_routine::PracticeSessionStores::in_memory(),
         audio_settings,
+        codec: Arc::new(crate::audio_codec::FakeAudioCodec::new()),
     });
     let app = Rc::new(RefCell::new(App {
         core,
@@ -273,7 +277,6 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         practice_latency_ms: 0,
         practice_audio_io,
         practice_wet_hub,
-        practice_engine_slug: String::new(),
         practice_emit: None,
         practice_banner_override: None,
         practice_count_in_text: None,

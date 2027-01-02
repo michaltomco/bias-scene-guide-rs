@@ -378,7 +378,6 @@ pub struct App {
     practice_latency_ms: i32,
     practice_audio_io: Arc<crate::audio_io::PlatformAudioIo>,
     practice_wet_hub: crate::audio_io::WetAudioHub,
-    practice_engine_slug: String,
     practice_emit: Option<crate::practice_rec::PracticeEventCallback>,
     practice_banner_override: Option<String>,
     practice_count_in_text: Option<String>,
@@ -1779,7 +1778,7 @@ fn position_card_popup(
     }
 }
 
-fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActivationOutcome) {
+fn render_song_info(app: &Rc<RefCell<App>>, _song: SongInfo, activation: SongActivationOutcome) {
     let is_song_switch = match activation.kind {
         SongActivationKind::NotRun => return,
         SongActivationKind::Refresh => false,
@@ -1788,23 +1787,8 @@ fn render_song_info(app: &Rc<RefCell<App>>, song: SongInfo, activation: SongActi
     if let Some(outcome) = activation.playback.as_ref() {
         if is_song_switch {
             let mut a = app.borrow_mut();
-            let slug_changed = a.practice_engine_slug != song.slug;
-            if let Some(eng) = a.practice_engine() {
-                let tracks_map: BTreeMap<String, PathBuf> = song
-                    .tracks
-                    .iter()
-                    .map(|(k, v)| (k.clone(), PathBuf::from(v)))
-                    .collect();
-                eng.update_tracks(crate::practice_rec::BackingTracks::new(
-                    tracks_map,
-                    Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-                ));
-            }
-            if slug_changed {
-                a.practice_engine_slug = song.slug.clone();
-                a.practice_count_in_text = None;
-                a.practice_error_msg = None;
-            }
+            a.practice_count_in_text = None;
+            a.practice_error_msg = None;
         }
         apply_playback_outcome(app, outcome);
     }

@@ -2123,3 +2123,70 @@ fn headless_refresh_play_metronome_beats_and_start_loop_count_in() {
     assert!(state.playback.engines().metronome.is_count_in_active());
     state.playback.engines().metronome.stop();
 }
+
+#[test]
+fn headless_practice_engine_tracks_sync_on_activate_reload_and_lick_exit() {
+    let root = TempDir::new("practice-tracks-sync");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    {
+        let eng = state
+            .playback
+            .engines()
+            .practice
+            .as_ref()
+            .expect("eager practice engine");
+        assert!(eng.has_backing_track("full"));
+        assert!(eng.has_backing_track("no_bass"));
+    }
+
+    // Add a new Audio Mix to song-a and reload catalog -> tracks sync automatically.
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    let iso_path = root.0.join("songs/song-a/bass.wav");
+    fs::write(&iso_path, b"stub").unwrap();
+    json["songs"][0]["tracks"]["bass"] = serde_json::json!(iso_path);
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    let plan = state.reload_catalog_with(Some("song-a"), false);
+    assert!(plan.catalog_error.is_none());
+    assert!(
+        state
+            .playback
+            .engines()
+            .practice
+            .as_ref()
+            .unwrap()
+            .has_backing_track("bass")
+    );
+
+    // Switch to song-b, enter Lick Mode, exit back to song-b -> tracks match song-b.
+    let _ = activate_song_default(&mut state, "song-b");
+    let _ = enter_test_lick(&mut state, "pk-lick", "pk-lick.wav");
+    let exit = state.exit_lick_mode_to_return_song();
+    assert!(exit.restored_song);
+    let eng = state.playback.engines().practice.as_ref().unwrap();
+    assert!(eng.has_backing_track("full"));
+    assert!(!eng.has_backing_track("no_bass"));
+}
+
+#[test]
+fn headless_resolve_recall_context_song_and_lick_mode() {
+    let root = TempDir::new("recall-context");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+
+    let song_ctx = state.resolve_recall_context();
+    assert_eq!(
+        song_ctx.song.as_ref().map(|(s, _)| s.as_str()),
+        Some("song-a")
+    );
+
+    let _ = enter_test_lick(&mut state, "rc-lick", "rc-lick.wav");
+    let lick_ctx = state.resolve_recall_context();
+    assert!(lick_ctx.song.is_none(), "Lick mode must not attribute Song");
+    assert_eq!(
+        lick_ctx.instrument,
+        crate::lick_library::LickInstrument::Bass
+    );
+}

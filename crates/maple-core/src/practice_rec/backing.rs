@@ -16,6 +16,10 @@ impl BackingTracks {
         Self { tracks, codec }
     }
 
+    pub fn has_track(&self, mix_mode: &str) -> bool {
+        self.tracks.contains_key(mix_mode)
+    }
+
     pub fn open(
         &self,
         mix_mode: &str,

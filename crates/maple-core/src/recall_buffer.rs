@@ -1152,6 +1152,86 @@ impl Drop for RecallAuditionPlayer {
     }
 }
 
+/// Core session owning the **Recall Buffer** engine, frozen snapshot, audition
+/// loop/bounds state, and export settings (GTK-free, testable via `WetAudioHub`
+/// + `FakeAudioIo`).
+pub struct RecallSession {
+    pub enabled: bool,
+    pub duration_mins: u16,
+    pub export_format: RecallExportFormat,
+    pub export_dir: String,
+    pub engine: RecallEngine,
+    pub snapshot: Option<RecallSnapshot>,
+    pub audition_loop: bool,
+    pub audition_loop_flag: Arc<AtomicBool>,
+    pub audition_bounds: Arc<Mutex<(usize, usize)>>,
+    pub audition_active_seq: Option<u64>,
+}
+
+impl RecallSession {
+    pub fn new(
+        hub: WetAudioHub,
+        enabled: bool,
+        duration_mins: u16,
+        export_format: RecallExportFormat,
+        export_dir: String,
+        on_change: Option<RecallChangeCallback>,
+    ) -> Self {
+        let dur_norm = normalize_recall_duration_mins(duration_mins);
+        Self {
+            enabled,
+            duration_mins: dur_norm,
+            export_format,
+            export_dir,
+            engine: RecallEngine::new(hub, enabled, dur_norm, on_change),
+            snapshot: None,
+            audition_loop: false,
+            audition_loop_flag: Arc::new(AtomicBool::new(false)),
+            audition_bounds: Arc::new(Mutex::new((0, 0))),
+            audition_active_seq: None,
+        }
+    }
+
+    pub fn open_snapshot(&mut self, waveform_bins: usize) {
+        self.snapshot = Some(self.engine.take_snapshot(waveform_bins));
+        self.sync_audition_bounds();
+    }
+
+    pub fn refresh_snapshot(&mut self, waveform_bins: usize) {
+        self.snapshot = Some(self.engine.take_snapshot(waveform_bins));
+        self.sync_audition_bounds();
+    }
+
+    pub fn sync_audition_bounds(&self) {
+        if let Some(ref snap) = self.snapshot {
+            *self.audition_bounds.lock().unwrap() = snap.trim_frame_range();
+        }
+    }
+
+    pub fn set_audition_loop(&mut self, enabled: bool) {
+        self.audition_loop = enabled;
+        self.audition_loop_flag.store(enabled, Ordering::Release);
+    }
+
+    pub fn extract_selected_slice(&self) -> Option<Vec<i16>> {
+        self.snapshot.as_ref().map(|s| s.slice_samples().to_vec())
+    }
+
+    pub fn configure(&mut self, enabled: bool, duration_mins: u16) {
+        let dur_norm = normalize_recall_duration_mins(duration_mins);
+        self.enabled = enabled;
+        self.duration_mins = dur_norm;
+        self.engine.set_enabled(enabled);
+        let _ = self.engine.set_duration_mins(dur_norm);
+    }
+
+    pub fn clear_buffer(&mut self) {
+        self.audition_active_seq = None;
+        self.snapshot = None;
+        self.engine.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1619,5 +1699,34 @@ mod tests {
         assert!(!player.is_playing());
         assert!(fake.playback_frames().len() >= samples.len() * 2);
         assert!(fake.playback_stop_count() >= 1);
+    }
+
+    #[test]
+    fn recall_session_manages_snapshot_bounds_loop_and_clear() {
+        let fake = Arc::new(FakeAudioIo::ready_bias());
+        let hub = WetAudioHub::new(fake, 256);
+        let mut session = RecallSession::new(
+            hub,
+            false,
+            2,
+            RecallExportFormat::Flac,
+            "/tmp".to_string(),
+            None,
+        );
+        assert!(!session.enabled);
+        assert_eq!(session.duration_mins, 2);
+        assert!(session.snapshot.is_none());
+
+        session.open_snapshot(120);
+        assert!(session.snapshot.is_some());
+        session.set_audition_loop(true);
+        assert!(session.audition_loop);
+        assert!(session.audition_loop_flag.load(Ordering::Acquire));
+
+        session.sync_audition_bounds();
+        assert_eq!(*session.audition_bounds.lock().unwrap(), (0, 0));
+
+        session.clear_buffer();
+        assert!(session.snapshot.is_none());
     }
 }

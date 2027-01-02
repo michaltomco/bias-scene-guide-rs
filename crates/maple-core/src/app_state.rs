@@ -375,6 +375,7 @@ pub struct AppStateParts<P> {
     pub session_mgr: PracticeSessionManager,
     pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
+    pub codec: Arc<dyn crate::audio_codec::AudioCodec>,
 }
 
 /// Bundle of headless adapters for [`AppState::new_headless`].
@@ -421,6 +422,7 @@ pub struct AppState<P: PlayModePlayerAdapter> {
     pub session_mgr: PracticeSessionManager,
     pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
+    codec: Arc<dyn crate::audio_codec::AudioCodec>,
     pending_catalog_reload: Option<PendingCatalogReload>,
 }
 
@@ -445,7 +447,77 @@ pub fn resolve_lick_target(licks: &LickCatalog, lick_id: &str) -> Option<Resolve
     })
 }
 
+/// Attribution context resolved for a **Recall Buffer** **Lick** export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecallSessionContext {
+    pub preset: Option<(String, String)>,
+    pub song: Option<(String, String)>,
+    pub instrument: crate::lick_library::LickInstrument,
+}
+
 impl<P: PlayModePlayerAdapter> AppState<P> {
+    /// Resolve active **Preset**, **Song**, and **Instrument** attribution for
+    /// saving a **Recall Buffer** slice as a **Lick**.
+    pub fn resolve_recall_context(&self) -> RecallSessionContext {
+        use crate::setup_session::ActiveSetup;
+        let in_lick = self.in_lick_mode();
+        let preset = if in_lick {
+            self.licks.active_lick().and_then(|l| {
+                let uuid = l.preset_uuid.as_deref().filter(|s| !s.is_empty())?;
+                let name = l
+                    .preset_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(uuid);
+                Some((uuid.to_string(), name.to_string()))
+            })
+        } else {
+            None
+        }
+        .or_else(|| match self.setup_session.active_setup() {
+            ActiveSetup::StandalonePreset { uuid, name, .. } if !uuid.is_empty() => {
+                Some((uuid.clone(), name.clone()))
+            }
+            ActiveSetup::PresetSet { set: ps, .. } => ps
+                .member_uuids
+                .first()
+                .filter(|u| !u.is_empty())
+                .map(|u| (u.clone(), ps.label.clone())),
+            ActiveSetup::NoPreset | ActiveSetup::StandalonePreset { .. } => None,
+        });
+
+        let song = if !in_lick {
+            self.setup_session
+                .song()
+                .map(|s| (s.slug.clone(), s.title.clone()))
+        } else {
+            None
+        };
+
+        let preset_inst = if in_lick {
+            self.licks
+                .active_lick()
+                .and_then(|l| l.instrument.map(|i| i.as_str()))
+        } else {
+            self.setup_session.active_setup().instrument()
+        };
+        let song_inst = (!in_lick).then(|| self.setup_session.timeline_inst());
+        let detected_inst = self
+            .inst_detect
+            .snapshot()
+            .effective_instrument()
+            .map(|i| i.as_str());
+        let instrument = crate::lick_library::default_recall_lick_instrument_with_detected(
+            detected_inst,
+            preset_inst,
+            song_inst,
+        );
+        RecallSessionContext {
+            preset,
+            song,
+            instrument,
+        }
+    }
     /// Construct a production `AppState` from initialized subsystems.
     pub fn from_parts(parts: AppStateParts<P>) -> Self {
         Self {
@@ -464,6 +536,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             session_mgr: parts.session_mgr,
             routines: parts.routines,
             audio_settings: parts.audio_settings,
+            codec: parts.codec,
             pending_catalog_reload: None,
         }
     }
@@ -539,6 +612,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             BackingTracks::new(BTreeMap::new(), deps.codec.clone()),
             audio_settings.clone(),
         );
+        let codec_for_state = deps.codec.clone();
         let engines = PlaybackEngines {
             player: deps.player,
             metronome: PlayMetronome::with_adapters(
@@ -573,6 +647,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             session_mgr: PracticeSessionManager::new(),
             routines: PracticeSessionStores::in_memory(),
             audio_settings,
+            codec: codec_for_state,
         })
     }
 
@@ -735,6 +810,21 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         }
     }
 
+    fn sync_practice_engine_tracks(&self, song: &SongInfo) {
+        if let Some(eng) = self.playback.engines().practice.as_ref() {
+            let tracks_map: BTreeMap<String, std::path::PathBuf> = song
+                .tracks
+                .iter()
+                .map(|(k, v)| (k.clone(), std::path::PathBuf::from(v)))
+                .collect();
+            let _ = eng.on_song_switch(&song.slug);
+            eng.update_tracks(crate::practice_rec::BackingTracks::new(
+                tracks_map,
+                self.codec.clone(),
+            ));
+        }
+    }
+
     /// Activates an already resolved **Song** with explicit switch/refresh options.
     pub fn activate_loaded_song_with(
         &mut self,
@@ -776,6 +866,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         let tuner_restored_bias_mute = self.tuner.stop_and_restore_bias_mute();
 
         self.setup_session.replace_active_song(song.clone());
+        self.sync_practice_engine_tracks(song);
         self.dropdowns.set_tabs_open(false);
         let _ = self.tabs_session.clear(None, None);
         let tabs_plan = self.load_song_tabs(false, true);
@@ -1767,6 +1858,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         );
         self.loaded_song = Some(LoadedSongState::from_song(&song));
         self.mix_inst = pick_default_mix_instrument(&song.default_inst, &song.tracks);
+        self.sync_practice_engine_tracks(&song);
 
         let mut playback = self.playback.handle(PlaybackIntent::ExitLickMode {
             song: snapshot,
@@ -2001,6 +2093,9 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         };
         if !audio_reloaded && let Some(loaded) = self.loaded_song.as_mut() {
             loaded.title = refreshed_song.title.clone();
+        }
+        if audio_reloaded {
+            self.sync_practice_engine_tracks(&refreshed_song);
         }
 
         let tabs_plan = self.load_song_tabs(true, !playback_active);

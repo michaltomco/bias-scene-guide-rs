@@ -61,13 +61,6 @@ pub(super) enum RecallDragMode {
     RangeBody,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RecallSessionContext {
-    preset: Option<(String, String)>,
-    song: Option<(String, String)>,
-    instrument: LickInstrument,
-}
-
 pub(super) fn format_ctx_chip_label(kind: &str, value: &str, attached: bool) -> String {
     if attached {
         format!("{kind}: {value}")
@@ -1147,74 +1140,6 @@ pub(super) fn refresh_recall_ui(a: &App) {
     }
 }
 
-fn resolve_active_recall_context(a: &App) -> RecallSessionContext {
-    let in_lick = a.core.in_lick_mode();
-    let preset = if in_lick {
-        a.core.licks.active_lick().and_then(|l| {
-            let uuid = l.preset_uuid.as_deref().filter(|s| !s.is_empty())?;
-            let name = l
-                .preset_name
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(uuid);
-            Some((uuid.to_string(), name.to_string()))
-        })
-    } else {
-        None
-    }
-    .or_else(|| match a.core.setup_session.active_setup() {
-        ActiveSetup::StandalonePreset { uuid, name, .. } if !uuid.is_empty() => {
-            Some((uuid.clone(), name.clone()))
-        }
-        ActiveSetup::PresetSet { set: ps, .. } => ps
-            .member_uuids
-            .first()
-            .filter(|u| !u.is_empty())
-            .map(|u| (u.clone(), ps.label.clone())),
-        ActiveSetup::NoPreset | ActiveSetup::StandalonePreset { .. } => None,
-    });
-
-    let song = if !in_lick {
-        a.core
-            .setup_session
-            .song()
-            .map(|s| (s.slug.clone(), s.title.clone()))
-    } else {
-        None
-    };
-
-    let preset_inst = if in_lick {
-        a.core
-            .licks
-            .active_lick()
-            .and_then(|l| l.instrument.map(|i| i.as_str()))
-    } else {
-        a.core.setup_session.active_setup().instrument()
-    };
-    let song_inst = if !in_lick {
-        Some(a.core.setup_session.timeline_inst())
-    } else {
-        None
-    };
-    let detected_inst = a
-        .core
-        .inst_detect
-        .snapshot()
-        .effective_instrument()
-        .map(|i| i.as_str());
-    let instrument = crate::lick_library::default_recall_lick_instrument_with_detected(
-        detected_inst,
-        preset_inst,
-        song_inst,
-    );
-
-    RecallSessionContext {
-        preset,
-        song,
-        instrument,
-    }
-}
-
 pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
     let (file_entry, default_stem, title_entry, default_title, tags_entry) = {
         let mut a = app.borrow_mut();
@@ -1225,7 +1150,7 @@ pub(super) fn on_recall_open(app: &Rc<RefCell<App>>) {
         let ts = local_timestamp_ymd_hm();
         let slug = a.core.setup_session.song().map(|s| s.slug.as_str());
         let stem = default_export_stem(slug, &ts);
-        let ctx = resolve_active_recall_context(&a);
+        let ctx = a.core.resolve_recall_context();
         let default_title = default_recall_lick_title(
             ctx.song.as_ref().map(|(_, t)| t.as_str()),
             ctx.preset.as_ref().map(|(_, n)| n.as_str()),

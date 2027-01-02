@@ -1700,17 +1700,20 @@ mod tests {
                 Arc::new(crate::audio_codec::FakeAudioCodec::new()),
             ),
             &Default::default(),
+            None,
             RecordingController::with_audio_io(
                 fake_io.clone(),
                 fake_io.clone(),
                 settings.clone(),
                 None,
             ),
-            crate::lick_library::LickPreviewController::new(
-                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-                fake_io.clone(),
+            (
+                crate::lick_library::LickPreviewController::new(
+                    Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+                    fake_io.clone(),
+                ),
+                crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
             ),
-            crate::recall_buffer::RecallAuditionPlayer::new(fake_io),
             settings,
         );
         let _ = rt.handle(PlaybackIntent::SwitchSong {

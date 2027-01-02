@@ -61,6 +61,10 @@ enum WorkerCommand {
         backing_tracks: BackingTracks,
         reply: mpsc::Sender<()>,
     },
+    HasTrack {
+        mix_mode: String,
+        reply: mpsc::Sender<bool>,
+    },
     SongSwitch {
         slug: String,
         reply: mpsc::Sender<Vec<PracticeEvent>>,
@@ -292,6 +296,9 @@ impl PracticeWorker {
             } => {
                 self.backing_tracks = backing_tracks;
                 let _ = reply.send(());
+            }
+            WorkerCommand::HasTrack { mix_mode, reply } => {
+                let _ = reply.send(self.backing_tracks.has_track(&mix_mode));
             }
             WorkerCommand::SongSwitch { slug, reply } => {
                 self.wet_sub = None;
@@ -726,6 +733,21 @@ impl PracticeRecEngine {
             .map_err(|_| "practice worker stopped".to_string())?;
         rx.recv()
             .map_err(|_| "practice worker dropped reply".to_string())?
+    }
+
+    pub fn has_backing_track(&self, mix_mode: &str) -> bool {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .cmd_tx
+            .send(WorkerCommand::HasTrack {
+                mix_mode: mix_mode.to_string(),
+                reply,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv().unwrap_or(false)
     }
 
     pub fn update_tracks(&self, backing_tracks: BackingTracks) {

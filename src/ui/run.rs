@@ -141,6 +141,14 @@ pub fn run(
             prefs.last_routine_id.clone(),
             prefs.routine_cue_chime,
         );
+    let init_practice_eng = create_practice_engine_with_hub(
+        practice_wet_hub.clone(),
+        practice_audio_io.clone(),
+        BTreeMap::new(),
+        audio_settings.clone(),
+    );
+    let init_codec: Arc<dyn maple_core::audio_codec::AudioCodec> =
+        Arc::new(crate::ffmpeg_decoder::SystemAudioCodec);
     let bias_source = Arc::new(maple_core::app_state::GlobalBiasLibrarySource);
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
@@ -171,6 +179,7 @@ pub fn run(
             player,
             init_metro,
             &prefs,
+            Some(init_practice_eng),
             RecordingController::with_dry_hub(
                 dry_di_hub.clone(),
                 practice_audio_io.clone(),
@@ -178,17 +187,20 @@ pub fn run(
                 None,
                 Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
             ),
-            crate::lick_library::LickPreviewController::new(
-                Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
-                practice_audio_io.clone(),
+            (
+                crate::lick_library::LickPreviewController::new(
+                    Arc::new(crate::ffmpeg_decoder::SystemAudioCodec),
+                    practice_audio_io.clone(),
+                ),
+                crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
             ),
-            crate::recall_buffer::RecallAuditionPlayer::new(practice_audio_io.clone()),
             audio_settings.clone(),
         ),
         licks: init_lick_session,
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
         routines: init_routine_stores,
         audio_settings: audio_settings.clone(),
+        codec: init_codec,
     });
 
     let app = Rc::new(RefCell::new(App {
@@ -266,7 +278,6 @@ pub fn run(
         practice_latency_ms: prefs.practice_latency_ms,
         practice_audio_io: practice_audio_io.clone(),
         practice_wet_hub,
-        practice_engine_slug: String::new(),
         practice_emit: None,
         practice_banner_override: None,
         practice_count_in_text: None,
@@ -711,7 +722,13 @@ pub fn run(
     });
     let practice_emit: crate::practice_rec::PracticeEventCallback =
         Arc::new(move |ev| practice_tx.send(ev));
-    app.borrow_mut().practice_emit = Some(practice_emit);
+    {
+        let mut a = app.borrow_mut();
+        if let Some(eng) = a.practice_engine() {
+            eng.set_event_callback(Some(practice_emit.clone()));
+        }
+        a.practice_emit = Some(practice_emit);
+    }
 
     // Recall Buffer event drain -> coalesced GTK main-thread wakeup via MainThreadChannel
     let app_rc_d = app.clone();

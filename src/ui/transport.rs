@@ -626,9 +626,9 @@ mod tests {
                 loop_silent_count_in: true,
                 ..Default::default()
             },
+            None,
             rec_controller,
-            lick_preview,
-            recall_audition,
+            (lick_preview, recall_audition),
             settings,
         );
         assert!(rt.state().loop_count_in && rt.state().loop_silent_count_in);
