@@ -3,7 +3,7 @@ use crate::song_catalog::SongCatalog;
 use crate::util::{atomic_write_json, read_json_optional};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SCHEMA_VERSION: u64 = 1;
@@ -1732,6 +1732,88 @@ pub fn synthesize_routine_chime_stereo_f32(sample_rate: u32, metronome_volume: i
         out.push(sample);
     }
     out
+}
+
+/// Core owner of persisted **Practice Routine** and **Playlist** stores plus
+/// session stepping state (`last_eof_seq`, summary, ad-hoc save draft).
+pub struct PracticeSessionStores {
+    pub routines_path: PathBuf,
+    pub playlists_path: PathBuf,
+    pub routine_store: RoutineStore,
+    pub playlist_store: PlaylistStore,
+    pub last_routine_id: String,
+    pub routine_cue_chime: bool,
+    pub last_eof_seq: u64,
+    pub summary: Option<RoutineSummary>,
+    pub adhoc_to_save: Option<PracticeRoutine>,
+}
+
+impl PracticeSessionStores {
+    pub fn load(
+        routines_path: PathBuf,
+        playlists_path: PathBuf,
+        last_routine_id: String,
+        routine_cue_chime: bool,
+    ) -> (Self, Option<String>) {
+        let mut errors = Vec::new();
+        let routine_store = match RoutineStore::load(&routines_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("routines load failed: {e}");
+                errors.push(e);
+                RoutineStore::default()
+            }
+        };
+        let playlist_store = match PlaylistStore::load(&playlists_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("playlists load failed: {e}");
+                errors.push(e);
+                PlaylistStore::default()
+            }
+        };
+        let err = if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join(" · "))
+        };
+        (
+            Self {
+                routines_path,
+                playlists_path,
+                routine_store,
+                playlist_store,
+                last_routine_id,
+                routine_cue_chime,
+                last_eof_seq: 0,
+                summary: None,
+                adhoc_to_save: None,
+            },
+            err,
+        )
+    }
+
+    pub fn in_memory() -> Self {
+        Self {
+            routines_path: PathBuf::from("routines.json"),
+            playlists_path: PathBuf::from("playlists.json"),
+            routine_store: RoutineStore::default(),
+            playlist_store: PlaylistStore::default(),
+            last_routine_id: String::new(),
+            routine_cue_chime: false,
+            last_eof_seq: 0,
+            summary: None,
+            adhoc_to_save: None,
+        }
+    }
+
+    pub fn save_routines(&self) -> Result<(), String> {
+        self.routine_store.save(&self.routines_path)
+    }
+
+    pub fn save_playlists(&self) -> Result<(), String> {
+        self.playlist_store.save(&self.playlists_path)
+    }
 }
 
 #[cfg(test)]

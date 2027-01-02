@@ -128,6 +128,13 @@ pub fn run(
     );
 
     let (init_licks, init_lick_session) = LickModeState::new(practice_audio_io.clone());
+    let (init_routine_stores, init_routine_err) =
+        maple_core::practice_routine::PracticeSessionStores::load(
+            crate::util::routines_file_path(),
+            crate::util::playlists_file_path(),
+            prefs.last_routine_id.clone(),
+            prefs.routine_cue_chime,
+        );
     let bias_source = Arc::new(maple_core::app_state::GlobalBiasLibrarySource);
     let core = AppState::from_parts(AppStateParts {
         catalog: SongCatalog::new(songs_file_path(), songs_dir_path()),
@@ -174,6 +181,7 @@ pub fn run(
         ),
         licks: init_lick_session,
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
+        routines: init_routine_stores,
         audio_settings: audio_settings.clone(),
     });
 
@@ -209,7 +217,7 @@ pub fn run(
         bias_route_status: BiasRouteStatus::default(),
         bias_sinks: Vec::new(),
         playlists_tab: PlaylistsTabState::new(),
-        routines: RoutinesUiState::new(prefs.last_routine_id.clone(), prefs.routine_cue_chime),
+        routines: RoutinesUiState::new(init_routine_err),
         stem_runner: StemRunner::new(),
         stem_emit: None,
         stem_running_slug: None,

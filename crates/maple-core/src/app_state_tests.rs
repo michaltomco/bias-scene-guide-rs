@@ -1984,3 +1984,119 @@ fn headless_lick_mode_enter_exit_clear_and_ephemeral_loop() {
     assert!(!state.in_lick_mode());
     assert!(!state.setup_session.in_lick_mode());
 }
+
+#[test]
+fn headless_playlist_load_uses_lowercase_full_fallback_and_in_band_origin() {
+    let root = TempDir::new("playlist-full-fallback");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    let _ = state.playback.handle(PlaybackIntent::SetAudioMix {
+        mix_mode: "no_bass".to_string(),
+    });
+    assert_eq!(state.playback.state().mix_mode, "no_bass");
+
+    // Start a Playlist so we can verify InBandRoutine does NOT stop it.
+    let pl = Playlist {
+        id: "pl-1".to_string(),
+        name: "Gig".to_string(),
+        song_slugs: vec!["song-a".to_string(), "song-b".to_string()],
+    };
+    let resolver = SongCatalogResolver::new(&state.catalog, &state.bias_library.presets);
+    let _ = state.session_mgr.start_playlist(&pl, 0, &resolver);
+
+    // song-b only has "full" (no "no_bass"); fallback MUST be lowercase "full".
+    let out = state.load_playlist_song_and_play("song-b", true, true, true, true);
+    assert!(out.switch_plan.ran);
+    assert_eq!(
+        state.playback.state().mix_mode,
+        "full",
+        "Playlist mix fallback must be canonical lowercase 'full'"
+    );
+    assert!(state.playback.state().playing);
+    assert!(matches!(
+        state.session_mgr.active(),
+        ActiveSession::Playlist(p) if !p.is_stopped()
+    ));
+}
+
+#[test]
+fn headless_poll_sessions_and_routine_item_load_and_repertoire_jump() {
+    let root = TempDir::new("routine-poll-jump");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = state.catalog.add_song_loop(
+        "song-a",
+        crate::song_catalog::SavedLoop {
+            id: "lp-1".to_string(),
+            label: "Intro".to_string(),
+            start_s: 5.0,
+            end_s: 15.0,
+            start_coord: None,
+            end_coord: None,
+            mastery: crate::song_catalog::MasteryState::NotStarted,
+            best_clean_speed_pct: None,
+            practice_time_s: 0,
+            last_practiced_at: None,
+        },
+    );
+
+    // Start a Playlist and verify poll_sessions fires EOF only on rising eof_seq edge.
+    let pl = Playlist {
+        id: "pl-eof".to_string(),
+        name: "Set".to_string(),
+        song_slugs: vec!["song-a".to_string(), "song-b".to_string()],
+    };
+    let resolver = SongCatalogResolver::new(&state.catalog, &state.bias_library.presets);
+    let _ = state.session_mgr.start_playlist(&pl, 0, &resolver);
+    let p0 = state.poll_sessions(0.1, 0);
+    assert!(p0.playlist_effects.is_empty());
+    let p1 = state.poll_sessions(0.1, 1);
+    assert_eq!(p1.playlist_effects.len(), 1);
+    let p1_dup = state.poll_sessions(0.1, 1);
+    assert!(p1_dup.playlist_effects.is_empty());
+
+    // Routine item load paused uses InBandRoutine origin (does not auto-pause).
+    let rt = crate::practice_routine::PracticeRoutine {
+        id: "rt-1".to_string(),
+        name: "Daily".to_string(),
+        items: vec![crate::practice_routine::RoutineItem {
+            id: "i1".to_string(),
+            target: RoutineItemTarget::Loop {
+                song_slug: "song-a".to_string(),
+                loop_id: "lp-1".to_string(),
+                start_ramp: false,
+            },
+            target_duration_s: Some(60),
+            note: String::new(),
+            preset_override: None,
+            fallback_title: None,
+        }],
+    };
+    let resolver = SongCatalogResolver::new(&state.catalog, &state.bias_library.presets);
+    let _ = state
+        .session_mgr
+        .start_routine(&rt, false, false, &resolver);
+    let load_out = state.load_routine_item_paused(
+        &RoutineItemTarget::Loop {
+            song_slug: "song-a".to_string(),
+            loop_id: "lp-1".to_string(),
+            start_ramp: false,
+        },
+        None,
+    );
+    assert!(load_out.switch_plan.is_some());
+    assert!(state.playback.state().loop_enabled);
+    assert!(!state.playback.state().playing);
+    assert!(matches!(
+        state.session_mgr.active(),
+        ActiveSession::Routine(r) if r.auto_pause_reasons().is_empty()
+    ));
+
+    // Repertoire jump switches to target loop and starts playback.
+    let jump = state.jump_to_repertoire_loop("song-b", "missing-loop", 2.0);
+    assert!(jump.switch_plan.is_some());
+    assert!(state.playback.state().playing);
+    assert_eq!(
+        state.loaded_song.as_ref().map(|s| s.slug.as_str()),
+        Some("song-b")
+    );
+}

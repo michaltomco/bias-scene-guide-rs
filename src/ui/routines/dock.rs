@@ -44,19 +44,21 @@ pub(in crate::ui) fn set_playlist_queue_open(app: &Rc<RefCell<App>>, open: bool)
     execute_dropdown_plan(app, plan);
 }
 
-pub(super) fn try_save_adhoc_summary(state: &mut RoutinesUiState) -> Result<(), String> {
-    let Some(adhoc) = state.adhoc_to_save.clone() else {
+pub(super) fn try_save_adhoc_summary(
+    stores: &mut PracticeSessionStores,
+    error_msg: &mut Option<String>,
+) -> Result<(), String> {
+    let Some(adhoc) = stores.adhoc_to_save.clone() else {
         return Ok(());
     };
-    let saved = state.routine_store.save_adhoc_routine(&adhoc);
-    if persist_routines(state) {
-        state.adhoc_to_save = None;
-        state.last_routine_id = saved.id;
+    let saved = stores.routine_store.save_adhoc_routine(&adhoc);
+    if persist_routines(stores, error_msg) {
+        stores.adhoc_to_save = None;
+        stores.last_routine_id = saved.id;
         Ok(())
     } else {
-        state.routine_store.delete(&saved.id);
-        let msg = state
-            .error_msg
+        stores.routine_store.delete(&saved.id);
+        let msg = error_msg
             .clone()
             .unwrap_or_else(|| "Failed to save routine".to_string());
         Err(msg)
@@ -82,7 +84,7 @@ pub(super) fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSumma
     };
     execute_dropdown_plan(app, plan);
     let (ov, title_lbl, stats_lbl, loops_box, err_lbl, save_btn) = {
-        app.borrow_mut().routines.summary = Some(summary.clone());
+        app.borrow_mut().core.routines.summary = Some(summary.clone());
         let Some(sw) = shell::ui_widgets() else {
             return;
         };
@@ -107,7 +109,7 @@ pub(super) fn show_session_summary(app: &Rc<RefCell<App>>, summary: RoutineSumma
         lbl.set_visible(false);
     }
     if let Some(btn) = save_btn {
-        let can_save = app.borrow().routines.adhoc_to_save.is_some() && summary.is_adhoc;
+        let can_save = app.borrow().core.routines.adhoc_to_save.is_some() && summary.is_adhoc;
         btn.set_visible(can_save);
     }
     if let Some(lb) = loops_box {
@@ -205,7 +207,8 @@ pub(in crate::ui) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
                     let mut a = app_cb.borrow_mut();
                     let all_presets = BiasLibrary::global().list_presets();
                     let App { core, .. } = &mut *a;
-                    let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
+                    let lick_fn =
+                        |id: &str| crate::app_state::resolve_lick_target(core.licks.catalog(), id);
                     let resolver = SongCatalogResolver::new(&core.catalog, &all_presets)
                         .with_lick_resolver(&lick_fn);
                     if let ActiveSession::Routine(r) = core.session_mgr.active_mut()
@@ -251,15 +254,16 @@ pub(in crate::ui) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
             let mut a = app_mrm.borrow_mut();
             let all_presets = BiasLibrary::global().list_presets();
             let App { core, routines, .. } = &mut *a;
-            let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
+            let lick_fn =
+                |id: &str| crate::app_state::resolve_lick_target(core.licks.catalog(), id);
             let resolver =
                 SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
             let effs = if let ActiveSession::Routine(r) = core.session_mgr.active_mut() {
-                r.remove_current_missing(&mut routines.routine_store, &resolver)
+                r.remove_current_missing(&mut core.routines.routine_store, &resolver)
             } else {
                 Vec::new()
             };
-            persist_routines(routines);
+            persist_routines(&core.routines, &mut routines.error_msg);
             effs
         };
         if !effects.is_empty() {
@@ -299,16 +303,16 @@ pub(in crate::ui) fn build_top_dock(app: &Rc<RefCell<App>>) -> gtk4::Box {
                 _ => None,
             };
             if let Some(routine) = adhoc {
-                let saved = a.routines.routine_store.save_adhoc_routine(&routine);
-                if persist_routines(&mut a.routines) {
+                let saved = a.core.routines.routine_store.save_adhoc_routine(&routine);
+                if persist_routines_app(&mut a) {
                     if let ActiveSession::Routine(r) = a.core.session_mgr.active_mut() {
                         let _ = r.save_adhoc_to_store(&mut RoutineStore::default());
                     }
-                    a.routines.adhoc_to_save = None;
-                    a.routines.last_routine_id = saved.id;
+                    a.core.routines.adhoc_to_save = None;
+                    a.core.routines.last_routine_id = saved.id;
                     true
                 } else {
-                    a.routines.routine_store.delete(&saved.id);
+                    a.core.routines.routine_store.delete(&saved.id);
                     false
                 }
             } else {
@@ -758,7 +762,8 @@ pub(in crate::ui) fn build_session_summary_overlay(app: &Rc<RefCell<App>>) -> gt
     save_btn.connect_clicked(move |_| {
         let res = {
             let mut a = app_sv.borrow_mut();
-            try_save_adhoc_summary(&mut a.routines)
+            let App { core, routines, .. } = &mut *a;
+            try_save_adhoc_summary(&mut core.routines, &mut routines.error_msg)
         };
         match res {
             Ok(()) => {

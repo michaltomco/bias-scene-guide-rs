@@ -5,14 +5,13 @@
 use super::*;
 use crate::audio_io::{AudioPlayback, PlaybackProfile};
 use crate::practice_routine::{
-    ActiveSession, AutoPauseReason, PlaylistEffect, PlaylistStore, PracticeRoutine,
-    PracticeSessionManager, PresetOverride, QuickQueueOutcome, ResolvedTarget, RoutineEffect,
+    ActiveSession, AutoPauseReason, PlaylistEffect, PracticeRoutine, PracticeSessionManager,
+    PracticeSessionStores, PresetOverride, QuickQueueOutcome, ResolvedTarget, RoutineEffect,
     RoutineItem, RoutineItemPatch, RoutineItemTarget, RoutineStore, RoutineSummary,
     RoutineTargetResolver, SongCatalogResolver, build_adhoc_routine,
     synthesize_routine_chime_stereo_f32,
 };
 use crate::repertoire::RepertoireQueueSeed;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -247,15 +246,7 @@ pub(super) struct RoutinesWidgets {
     pub(super) summary_save_btn: Option<Button>,
 }
 
-pub(super) use crate::app_state::apply_out_of_band_navigation;
-
 pub(super) struct RoutinesUiState {
-    pub(super) routines_path: PathBuf,
-    pub(super) playlists_path: PathBuf,
-    pub(super) routine_store: RoutineStore,
-    pub(super) playlist_store: PlaylistStore,
-    pub(super) last_routine_id: String,
-    pub(super) routine_cue_chime: bool,
     pub(super) expanded_routine_id: Option<String>,
     pub(super) adder_open_for_id: Option<String>,
     pub(super) adder_tab: RoutineAdderTab,
@@ -263,57 +254,20 @@ pub(super) struct RoutinesUiState {
     pub(super) new_routine_draft: String,
     pub(super) error_msg: Option<String>,
     pub(super) notice_msg: Option<String>,
-    pub(super) last_eof_seq: u64,
     pub(super) last_tick_instant: Option<Instant>,
-    pub(super) summary: Option<RoutineSummary>,
-    pub(super) adhoc_to_save: Option<PracticeRoutine>,
-    pub(super) suppress_oob_depth: u32,
 }
 
 impl RoutinesUiState {
-    pub(super) fn new(last_routine_id: String, routine_cue_chime: bool) -> Self {
-        let routines_path = crate::util::routines_file_path();
-        let playlists_path = crate::util::playlists_file_path();
-        let mut errors = Vec::new();
-        let routine_store = match RoutineStore::load(&routines_path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("routines load failed: {e}");
-                errors.push(e);
-                RoutineStore::default()
-            }
-        };
-        let playlist_store = match PlaylistStore::load(&playlists_path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("playlists load failed: {e}");
-                errors.push(e);
-                PlaylistStore::default()
-            }
-        };
+    pub(super) fn new(error_msg: Option<String>) -> Self {
         Self {
-            routines_path,
-            playlists_path,
-            routine_store,
-            playlist_store,
-            last_routine_id,
-            routine_cue_chime,
             expanded_routine_id: None,
             adder_open_for_id: None,
             adder_tab: RoutineAdderTab::Songs,
             adder_query: String::new(),
             new_routine_draft: String::new(),
-            error_msg: if errors.is_empty() {
-                None
-            } else {
-                Some(errors.join(" · "))
-            },
+            error_msg,
             notice_msg: None,
-            last_eof_seq: 0,
             last_tick_instant: None,
-            summary: None,
-            adhoc_to_save: None,
-            suppress_oob_depth: 0,
         }
     }
 
@@ -342,55 +296,46 @@ impl RoutinesUiState {
     }
 }
 
-pub(super) fn persist_routines(state: &mut RoutinesUiState) -> bool {
-    match state.routine_store.save(&state.routines_path) {
+pub(super) fn persist_routines_app(a: &mut App) -> bool {
+    persist_routines(&a.core.routines, &mut a.routines.error_msg)
+}
+
+pub(super) fn persist_playlists_app(a: &mut App) -> bool {
+    persist_playlists(&a.core.routines, &mut a.routines.error_msg)
+}
+
+pub(super) fn persist_routines(
+    stores: &PracticeSessionStores,
+    error_msg: &mut Option<String>,
+) -> bool {
+    match stores.save_routines() {
         Ok(()) => {
-            state.error_msg = None;
+            *error_msg = None;
             true
         }
         Err(e) => {
             eprintln!("routines save failed: {e}");
-            state.error_msg = Some(e);
+            *error_msg = Some(e);
             false
         }
     }
 }
 
-pub(super) fn persist_playlists(state: &mut RoutinesUiState) -> bool {
-    match state.playlist_store.save(&state.playlists_path) {
+pub(super) fn persist_playlists(
+    stores: &PracticeSessionStores,
+    error_msg: &mut Option<String>,
+) -> bool {
+    match stores.save_playlists() {
         Ok(()) => {
-            state.error_msg = None;
+            *error_msg = None;
             true
         }
         Err(e) => {
             eprintln!("playlists save failed: {e}");
-            state.error_msg = Some(e);
+            *error_msg = Some(e);
             false
         }
     }
-}
-
-fn resolve_lick_target(
-    licks: &crate::lick_library::LickCatalog,
-    lick_id: &str,
-) -> Option<ResolvedTarget> {
-    licks.licks.iter().find(|l| l.id == lick_id).map(|l| {
-        if l.file.trim().is_empty() {
-            ResolvedTarget::Missing {
-                fallback_title: l.title.clone(),
-            }
-        } else {
-            ResolvedTarget::Found {
-                title: l.title.clone(),
-                subtitle: l
-                    .instrument
-                    .map(|i| i.label().to_string())
-                    .unwrap_or_default(),
-                duration_s: (l.duration_s > 0.0).then_some(l.duration_s),
-                default_preset_hint: l.preset_uuid.clone(),
-            }
-        }
-    })
 }
 
 fn resolve_routine_target(
@@ -398,11 +343,7 @@ fn resolve_routine_target(
     target: &RoutineItemTarget,
     fallback: Option<&str>,
 ) -> ResolvedTarget {
-    let all_presets = BiasLibrary::global().list_presets();
-    let lick_fn = |id: &str| resolve_lick_target(a.core.licks.catalog(), id);
-    let resolver =
-        SongCatalogResolver::new(&a.core.catalog, &all_presets).with_lick_resolver(&lick_fn);
-    resolver.resolve(target, fallback)
+    a.core.resolve_routine_target(target, fallback)
 }
 
 fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&str>) -> String {
@@ -413,19 +354,7 @@ fn target_display_title(a: &App, target: &RoutineItemTarget, fallback: Option<&s
 }
 
 fn count_missing_items(a: &App, items: &[RoutineItem]) -> usize {
-    let all_presets = BiasLibrary::global().list_presets();
-    let lick_fn = |id: &str| resolve_lick_target(a.core.licks.catalog(), id);
-    let resolver =
-        SongCatalogResolver::new(&a.core.catalog, &all_presets).with_lick_resolver(&lick_fn);
-    items
-        .iter()
-        .filter(|i| {
-            matches!(
-                resolver.resolve(&i.target, i.fallback_title.as_deref()),
-                ResolvedTarget::Missing { .. }
-            )
-        })
-        .count()
+    a.core.count_missing_routine_items(items)
 }
 
 fn routine_item_from_seed(a: &App, seed: RepertoireQueueSeed) -> RoutineItem {

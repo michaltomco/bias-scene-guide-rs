@@ -18,8 +18,9 @@ use crate::playback_coordinator::{
     LoopSpec, PlayModePlayerAdapter, PlaybackIntent, PlaybackRuntime, RuntimeOutcome, SongSnapshot,
 };
 use crate::practice_routine::{
-    ActiveSession, AutoPauseReason, PlaylistEffect, PracticeSessionManager, ResolvedTarget,
-    RoutineEffect, RoutineItem, RoutineItemTarget, SongCatalogResolver,
+    ActiveSession, AutoPauseReason, PlaylistEffect, PracticeSessionManager, PracticeSessionStores,
+    PresetOverride, ResolvedTarget, RoutineEffect, RoutineItem, RoutineItemTarget,
+    RoutineTargetResolver, SongCatalogResolver,
 };
 use crate::retune::is_valid_tuning;
 use crate::setup_session::{ActivationRequest, ActivationTarget, SetupPlan, SetupSession};
@@ -248,6 +249,39 @@ pub struct SongSwitchPlan {
     pub loaded_song: Option<LoadedSongState>,
 }
 
+/// Outcome of [`AppState::poll_sessions`].
+#[derive(Clone, Debug, Default)]
+pub struct SessionPollPlan {
+    pub routine_effects: Vec<RoutineEffect>,
+    pub playlist_effects: Vec<PlaylistEffect>,
+    pub refresh_dock: bool,
+}
+
+/// Outcome of [`AppState::load_playlist_song_and_play`].
+#[derive(Clone, Debug, Default)]
+pub struct PlaylistLoadOutcome {
+    pub switch_plan: SongSwitchPlan,
+    pub playback: RuntimeOutcome,
+}
+
+/// Outcome of [`AppState::load_routine_item_paused`].
+#[derive(Clone, Debug, Default)]
+pub struct RoutineItemLoadOutcome {
+    pub switch_plan: Option<SongSwitchPlan>,
+    pub enter_lick: Option<EnterLickOutcome>,
+    pub playback: RuntimeOutcome,
+    pub missing_lick_id: Option<String>,
+}
+
+/// Outcome of [`AppState::jump_to_repertoire_loop`].
+#[derive(Clone, Debug, Default)]
+pub struct RepertoireJumpOutcome {
+    pub oob_changed: bool,
+    pub oob_close_queue: bool,
+    pub switch_plan: Option<SongSwitchPlan>,
+    pub playback: RuntimeOutcome,
+}
+
 /// Compact refresh plan returned by [`AppState::advance_active_session`].
 #[derive(Clone, Debug, Default)]
 pub struct SessionAdvancePlan {
@@ -339,6 +373,7 @@ pub struct AppStateParts<P> {
     pub playback: PlaybackRuntime<P>,
     pub licks: LickSession,
     pub session_mgr: PracticeSessionManager,
+    pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
 }
 
@@ -384,6 +419,7 @@ pub struct AppState<P: PlayModePlayerAdapter> {
     pub playback: PlaybackRuntime<P>,
     pub licks: LickSession,
     pub session_mgr: PracticeSessionManager,
+    pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
     pending_catalog_reload: Option<PendingCatalogReload>,
 }
@@ -426,6 +462,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             playback: parts.playback,
             licks: parts.licks,
             session_mgr: parts.session_mgr,
+            routines: parts.routines,
             audio_settings: parts.audio_settings,
             pending_catalog_reload: None,
         }
@@ -534,6 +571,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             playback,
             licks,
             session_mgr: PracticeSessionManager::new(),
+            routines: PracticeSessionStores::in_memory(),
             audio_settings,
         })
     }
@@ -1064,6 +1102,35 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         Ok((new_mastery, is_active))
     }
 
+    /// Resolve a **Practice Routine** item target against `SongCatalog`,
+    /// `bias_library`, and `LickSession`.
+    pub fn resolve_routine_target(
+        &self,
+        target: &RoutineItemTarget,
+        fallback: Option<&str>,
+    ) -> ResolvedTarget {
+        let lick_fn = |id: &str| resolve_lick_target(self.licks.catalog(), id);
+        let resolver = SongCatalogResolver::new(&self.catalog, &self.bias_library.presets)
+            .with_lick_resolver(&lick_fn);
+        resolver.resolve(target, fallback)
+    }
+
+    /// Count missing targets in a **Practice Routine** item list.
+    pub fn count_missing_routine_items(&self, items: &[RoutineItem]) -> usize {
+        let lick_fn = |id: &str| resolve_lick_target(self.licks.catalog(), id);
+        let resolver = SongCatalogResolver::new(&self.catalog, &self.bias_library.presets)
+            .with_lick_resolver(&lick_fn);
+        items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    resolver.resolve(&i.target, i.fallback_title.as_deref()),
+                    ResolvedTarget::Missing { .. }
+                )
+            })
+            .count()
+    }
+
     /// Core transition 2: **Playlist** / **Practice Routine** advance (`delta < 0` prev, `delta >= 0` next).
     pub fn advance_active_session(&mut self, delta: i32) -> SessionAdvancePlan {
         self.refresh_bias_library();
@@ -1091,6 +1158,264 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             playlist_effects,
             refresh_dock: has_active,
             refresh_practice_hub_btn: has_active,
+        }
+    }
+
+    /// Tick an active **Practice Routine** timer or step an active **Playlist**
+    /// on rising `eof_seq` edges.
+    pub fn poll_sessions(&mut self, dt_s: f64, eof_seq: u64) -> SessionPollPlan {
+        let eof_changed = eof_seq != self.routines.last_eof_seq;
+        self.routines.last_eof_seq = eof_seq;
+        let resolver = SongCatalogResolver::new(&self.catalog, &self.bias_library.presets);
+        match self.session_mgr.active_mut() {
+            ActiveSession::Routine(r) => SessionPollPlan {
+                routine_effects: r.tick(dt_s),
+                playlist_effects: Vec::new(),
+                refresh_dock: true,
+            },
+            ActiveSession::Playlist(p) if eof_changed && !p.is_stopped() => SessionPollPlan {
+                routine_effects: Vec::new(),
+                playlist_effects: p.on_song_eof(eof_seq, &resolver),
+                refresh_dock: true,
+            },
+            _ => SessionPollPlan::default(),
+        }
+    }
+
+    /// Load a **Playlist** **Song** in-band, preserve or fall back to canonical
+    /// lowercase `"full"` **Audio Mix**, reset requested parameters, seek to
+    /// `0.0`, and start playback.
+    pub fn load_playlist_song_and_play(
+        &mut self,
+        song_slug: &str,
+        preserve_audio_mix: bool,
+        reset_transpose: bool,
+        reset_speed: bool,
+        disable_looper: bool,
+    ) -> PlaylistLoadOutcome {
+        let prev_mode = self.playback.state().mix_mode.clone();
+        let switch_plan = self.switch_song(
+            song_slug,
+            ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: true,
+            },
+            NavigationOrigin::InBandRoutine,
+            true,
+            true,
+        );
+        let mut playback = RuntimeOutcome::default();
+        if disable_looper {
+            let out = self
+                .playback
+                .handle(PlaybackIntent::SetLoopEnabled { enabled: false });
+            playback.dirty |= out.dirty;
+        }
+        if reset_transpose {
+            let out = self.playback.handle(PlaybackIntent::SetTranspose {
+                semitones: crate::mpv::DEFAULT_TRANSPOSE,
+            });
+            playback.dirty |= out.dirty;
+        }
+        if reset_speed {
+            let out = self.playback.handle(PlaybackIntent::SetLoopSpeed {
+                speed: 1.0,
+                source: crate::playback_coordinator::SpeedChangeSource::Reset,
+            });
+            playback.dirty |= out.dirty;
+        }
+        if preserve_audio_mix && !prev_mode.is_empty() {
+            let has_mode = self
+                .setup_session
+                .song()
+                .is_some_and(|s| s.tracks.contains_key(&prev_mode));
+            let mode = if has_mode {
+                prev_mode
+            } else {
+                "full".to_string()
+            };
+            let out = self
+                .playback
+                .handle(PlaybackIntent::SetAudioMix { mix_mode: mode });
+            playback.dirty |= out.dirty;
+        }
+        let seek_out = self
+            .playback
+            .handle(PlaybackIntent::SeekTo { target_s: 0.0 });
+        playback.dirty |= seek_out.dirty;
+        if !self.playback.state().playing {
+            let play_out = self.playback.handle(PlaybackIntent::TogglePlay {
+                practice_popover_open: false,
+            });
+            playback.dirty |= play_out.dirty;
+        }
+        PlaylistLoadOutcome {
+            switch_plan,
+            playback,
+        }
+    }
+
+    /// Load a **Practice Routine** item paused in-band (without auto-pausing
+    /// the active **Practice Routine**).
+    pub fn load_routine_item_paused(
+        &mut self,
+        target: &RoutineItemTarget,
+        preset_override: Option<&PresetOverride>,
+    ) -> RoutineItemLoadOutcome {
+        let mut playback = self.playback.handle(PlaybackIntent::CancelLoopCountIn);
+        let activation_target = match preset_override {
+            Some(PresetOverride::Preset(uuid)) => {
+                ActivationTarget::StandalonePresetByUuid(uuid.clone())
+            }
+            Some(PresetOverride::PresetSet(id)) => ActivationTarget::PresetSetById(id.clone()),
+            None => ActivationTarget::ResolveSongDefault {
+                prefer_current_if_linked: true,
+            },
+        };
+        let skip_if_same = preset_override.is_none();
+        let mut switch_plan = None;
+        let mut enter_lick = None;
+        let mut missing_lick_id = None;
+
+        match target {
+            RoutineItemTarget::Song { song_slug } => {
+                switch_plan = Some(self.switch_song(
+                    song_slug,
+                    activation_target,
+                    NavigationOrigin::InBandRoutine,
+                    skip_if_same,
+                    true,
+                ));
+                let lo = self
+                    .playback
+                    .handle(PlaybackIntent::SetLoopEnabled { enabled: false });
+                playback.dirty |= lo.dirty;
+                if self.playback.state().playing {
+                    let p = self.playback.handle(PlaybackIntent::TogglePlay {
+                        practice_popover_open: false,
+                    });
+                    playback.dirty |= p.dirty;
+                }
+                let s = self
+                    .playback
+                    .handle(PlaybackIntent::SeekTo { target_s: 0.0 });
+                playback.dirty |= s.dirty;
+            }
+            RoutineItemTarget::Loop {
+                song_slug,
+                loop_id,
+                start_ramp: _,
+            } => {
+                switch_plan = Some(self.switch_song(
+                    song_slug,
+                    activation_target,
+                    NavigationOrigin::InBandRoutine,
+                    skip_if_same,
+                    true,
+                ));
+                let lo = self
+                    .playback
+                    .handle(PlaybackIntent::SetLoopEnabled { enabled: true });
+                playback.dirty |= lo.dirty;
+                let sel = self.playback.handle(PlaybackIntent::SelectLoop {
+                    loop_id: loop_id.clone(),
+                });
+                playback.dirty |= sel.dirty;
+                if self.playback.state().playing {
+                    let p = self.playback.handle(PlaybackIntent::TogglePlay {
+                        practice_popover_open: false,
+                    });
+                    playback.dirty |= p.dirty;
+                }
+            }
+            RoutineItemTarget::Lick { lick_id } => {
+                let lick = self
+                    .licks
+                    .catalog()
+                    .licks
+                    .iter()
+                    .find(|l| l.id == *lick_id)
+                    .cloned();
+                if let Some(l) = lick {
+                    match self.enter_lick_mode(&l) {
+                        Ok(out) => {
+                            playback.dirty |= out.playback.dirty;
+                            enter_lick = Some(out);
+                            if self.playback.state().playing {
+                                let p = self.playback.handle(PlaybackIntent::TogglePlay {
+                                    practice_popover_open: false,
+                                });
+                                playback.dirty |= p.dirty;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("routine: failed to enter lick '{lick_id}': {e}");
+                            missing_lick_id = Some(lick_id.clone());
+                        }
+                    }
+                } else {
+                    eprintln!("routine: missing lick id {lick_id}");
+                    missing_lick_id = Some(lick_id.clone());
+                }
+            }
+        }
+
+        RoutineItemLoadOutcome {
+            switch_plan,
+            enter_lick,
+            playback,
+            missing_lick_id,
+        }
+    }
+
+    /// Jump from **Repertoire** directly to a saved **Loop**, notifying OOB
+    /// navigation with `(slug, Some(loop_id))`.
+    pub fn jump_to_repertoire_loop(
+        &mut self,
+        slug: &str,
+        loop_id: &str,
+        start_s: f64,
+    ) -> RepertoireJumpOutcome {
+        let (oob_changed, oob_close_queue) =
+            apply_out_of_band_navigation(&mut self.session_mgr, slug, Some(loop_id));
+        let active_slug = self.setup_session.song().map(|s| s.slug.as_str());
+        let reload_song = self.in_lick_mode() || active_slug != Some(slug);
+        let switch_plan = reload_song.then(|| {
+            self.switch_song(
+                slug,
+                ActivationTarget::ResolveSongDefault {
+                    prefer_current_if_linked: true,
+                },
+                NavigationOrigin::InBandRoutine,
+                false,
+                true,
+            )
+        });
+        let mut playback = RuntimeOutcome::default();
+        let lo = self
+            .playback
+            .handle(PlaybackIntent::SetLoopEnabled { enabled: true });
+        playback.dirty |= lo.dirty;
+        let sel = self.playback.handle(PlaybackIntent::SelectLoop {
+            loop_id: loop_id.to_string(),
+        });
+        playback.dirty |= sel.dirty;
+        if !self.playback.engines().metronome.is_count_in_active() {
+            let s = self
+                .playback
+                .handle(PlaybackIntent::SeekTo { target_s: start_s });
+            playback.dirty |= s.dirty;
+            if !self.playback.state().playing {
+                let p = self.playback.handle(PlaybackIntent::TogglePlay {
+                    practice_popover_open: false,
+                });
+                playback.dirty |= p.dirty;
+            }
+        }
+        RepertoireJumpOutcome {
+            oob_changed,
+            oob_close_queue,
+            switch_plan,
+            playback,
         }
     }
 

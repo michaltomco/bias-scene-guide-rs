@@ -72,11 +72,11 @@ fn create_routine_from_draft(app: &Rc<RefCell<App>>) {
     }
     {
         let mut a = app.borrow_mut();
-        let id = a.routines.routine_store.create(&name).id.clone();
+        let id = a.core.routines.routine_store.create(&name).id.clone();
         a.routines.expanded_routine_id = Some(id.clone());
-        a.routines.last_routine_id = id;
+        a.core.routines.last_routine_id = id;
         a.routines.new_routine_draft.clear();
-        persist_routines(&mut a.routines);
+        persist_routines_app(&mut a);
     }
     if let Some(sw) = shell::ui_widgets()
         && let Some(ref ent) = sw.routines.borrow().new_name_entry
@@ -93,9 +93,9 @@ fn commit_routine_rename(app: &Rc<RefCell<App>>, routine_id: &str, raw: &str, cu
     };
     let changed = {
         let mut a = app.borrow_mut();
-        let ok = a.routines.routine_store.rename(routine_id, &next_name);
+        let ok = a.core.routines.routine_store.rename(routine_id, &next_name);
         if ok {
-            persist_routines(&mut a.routines);
+            persist_routines_app(&mut a);
         }
         ok
     };
@@ -171,7 +171,7 @@ pub(in crate::ui) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
         let a = app.borrow();
         (
             a.kit_ctx(),
-            a.routines.routine_store.all().to_vec(),
+            a.core.routines.routine_store.all().to_vec(),
             a.routines.expanded_routine_id.clone(),
             a.routines.error_msg.clone(),
         )
@@ -337,13 +337,14 @@ pub(in crate::ui) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                 {
                     let mut a = app_dp.borrow_mut();
                     if let Some(copy_id) = a
+                        .core
                         .routines
                         .routine_store
                         .duplicate(&rid_dp)
                         .map(|r| r.id.clone())
                     {
                         a.routines.expanded_routine_id = Some(copy_id);
-                        persist_routines(&mut a.routines);
+                        persist_routines_app(&mut a);
                     }
                 }
                 rebuild_routines_pane(&app_dp);
@@ -364,14 +365,14 @@ pub(in crate::ui) fn rebuild_routines_pane(app: &Rc<RefCell<App>>) {
                 move || {
                     {
                         let mut a = app_dl.borrow_mut();
-                        a.routines.routine_store.delete(&rid_dl);
+                        a.core.routines.routine_store.delete(&rid_dl);
                         if a.routines.expanded_routine_id.as_deref() == Some(rid_dl.as_str()) {
                             a.routines.expanded_routine_id = None;
                         }
                         if a.routines.adder_open_for_id.as_deref() == Some(rid_dl.as_str()) {
                             a.routines.adder_open_for_id = None;
                         }
-                        persist_routines(&mut a.routines);
+                        persist_routines_app(&mut a);
                     }
                     rebuild_routines_pane(&app_dl);
                 },
@@ -869,15 +870,16 @@ fn append_adder_row(
 
 pub(super) fn mutate_routine_and_sync_state(
     session_mgr: &mut PracticeSessionManager,
-    routines: &mut RoutinesUiState,
+    stores: &mut PracticeSessionStores,
+    error_msg: &mut Option<String>,
     routine_id: &str,
     resolver: &dyn RoutineTargetResolver,
     mutate: impl FnOnce(&mut RoutineStore),
 ) -> Vec<RoutineEffect> {
-    mutate(&mut routines.routine_store);
-    routines.last_routine_id = routine_id.to_string();
-    persist_routines(routines);
-    let Some(rt) = routines.routine_store.get(routine_id).cloned() else {
+    mutate(&mut stores.routine_store);
+    stores.last_routine_id = routine_id.to_string();
+    persist_routines(stores, error_msg);
+    let Some(rt) = stores.routine_store.get(routine_id).cloned() else {
         return Vec::new();
     };
     if let ActiveSession::Routine(session) = session_mgr.active_mut()
@@ -898,12 +900,13 @@ fn mutate_routine_and_sync(
         let mut a = app.borrow_mut();
         let all_presets = BiasLibrary::global().list_presets();
         let App { core, routines, .. } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
+        let lick_fn = |id: &str| crate::app_state::resolve_lick_target(core.licks.catalog(), id);
         let resolver =
             SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
         mutate_routine_and_sync_state(
             &mut core.session_mgr,
-            routines,
+            &mut core.routines,
+            &mut routines.error_msg,
             routine_id,
             &resolver,
             mutate,

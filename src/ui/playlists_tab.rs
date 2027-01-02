@@ -201,10 +201,10 @@ fn create_playlist_from_draft(app: &Rc<RefCell<App>>) {
     }
     {
         let mut a = app.borrow_mut();
-        let created_id = a.routines.playlist_store.create(&name).id.clone();
+        let created_id = a.core.routines.playlist_store.create(&name).id.clone();
         a.playlists_tab.expanded_playlist_id = Some(created_id);
         a.playlists_tab.new_playlist_draft.clear();
-        persist_playlists(&mut a.routines);
+        persist_playlists_app(&mut a);
     }
     if let Some(s) = shell::try_ui_shell()
         && let Some(ref ent) = s.playlists_tab.borrow().new_name_entry
@@ -254,7 +254,7 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
         };
         (
             rb,
-            a.routines.playlist_store.all().to_vec(),
+            a.core.routines.playlist_store.all().to_vec(),
             a.core.catalog.list_repertoire_songs(),
             a.playlists_tab.expanded_playlist_id.clone(),
             apl_id,
@@ -389,11 +389,11 @@ pub(super) fn rebuild_playlists_tab(app: &Rc<RefCell<App>>) {
                         crate::practice_routine::ActiveSession::Playlist(p)
                             if p.playlist_id() == pid_dl
                     );
-                    a.routines.playlist_store.delete(&pid_dl);
+                    a.core.routines.playlist_store.delete(&pid_dl);
                     if a.playlists_tab.expanded_playlist_id.as_deref() == Some(pid_dl.as_str()) {
                         a.playlists_tab.expanded_playlist_id = None;
                     }
-                    persist_playlists(&mut a.routines);
+                    persist_playlists_app(&mut a);
                     active
                 };
                 if was_active {
@@ -566,7 +566,7 @@ fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
         let Some(sheet) = shell::try_ui_shell().map(|s| s.songs.sheet.clone()) else {
             return;
         };
-        let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {
+        let Some(pl) = a.core.routines.playlist_store.get(playlist_id).cloned() else {
             return;
         };
         a.playlists_tab.picker_query.clear();
@@ -613,7 +613,7 @@ fn open_playlist_add_song_view(app: &Rc<RefCell<App>>, playlist_id: &str) {
         let (cur_pl, songs) = {
             let a = app_ps.borrow();
             (
-                a.routines.playlist_store.get(&pid_ps).cloned(),
+                a.core.routines.playlist_store.get(&pid_ps).cloned(),
                 a.core.catalog.list_repertoire_songs(),
             )
         };
@@ -701,7 +701,7 @@ fn populate_picker_rows(
             let (cur_pl, songs, q) = {
                 let a = app_ap.borrow();
                 (
-                    a.routines.playlist_store.get(&pid_ap).cloned(),
+                    a.core.routines.playlist_store.get(&pid_ap).cloned(),
                     a.core.catalog.list_repertoire_songs(),
                     a.playlists_tab.picker_query.clone(),
                 )
@@ -721,10 +721,10 @@ fn mutate_playlist_and_sync(
 ) {
     let effects = {
         let mut a = app.borrow_mut();
-        mutate(&mut a.routines.playlist_store);
-        persist_playlists(&mut a.routines);
+        mutate(&mut a.core.routines.playlist_store);
+        persist_playlists_app(&mut a);
         let (updated, all_presets) = (
-            a.routines.playlist_store.get(playlist_id).cloned(),
+            a.core.routines.playlist_store.get(playlist_id).cloned(),
             BiasLibrary::global().list_presets(),
         );
         if let Some(pl) = updated {

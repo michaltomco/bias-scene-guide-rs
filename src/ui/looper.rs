@@ -270,23 +270,6 @@ pub(super) fn resolved_loop_specs(a: &App) -> Vec<LoopSpec> {
     a.core.active_loop_specs()
 }
 
-pub(super) fn set_looper_enabled(app: &Rc<RefCell<App>>, enabled: bool) {
-    if app.borrow().core.in_lick_mode() {
-        if !enabled {
-            app.borrow_mut()
-                .core
-                .licks
-                .ephemeral_loop_draft_mut()
-                .clear();
-        }
-        dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
-        refresh_lick_ab_controls(&app.borrow());
-        return;
-    }
-    dispatch_playback(app, PlaybackIntent::SetLoopEnabled { enabled });
-    rebuild_loop_rows(app);
-}
-
 pub(super) fn select_saved_loop(app: &Rc<RefCell<App>>, loop_id: &str) {
     dispatch_playback(
         app,

@@ -564,3 +564,33 @@ fn test_chime_synthesis_bounds_and_mute() {
     assert!(peak_q > 0.0 && peak_q < peak_l && peak_l <= 1.0);
     assert!(loud.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
 }
+
+#[test]
+fn practice_session_stores_load_and_persist_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("maple-practice-stores-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let r_path = dir.join("routines.json");
+    let p_path = dir.join("playlists.json");
+
+    let (mut stores, err) =
+        PracticeSessionStores::load(r_path.clone(), p_path.clone(), "last-1".into(), true);
+    assert!(err.is_none());
+    assert_eq!(stores.last_routine_id, "last-1");
+    assert!(stores.routine_cue_chime);
+    assert_eq!(stores.last_eof_seq, 0);
+
+    let rid = stores.routine_store.create("Warmup").id.clone();
+    let pid = stores.playlist_store.create("Setlist").id.clone();
+    assert!(stores.save_routines().is_ok());
+    assert!(stores.save_playlists().is_ok());
+
+    let (reloaded, err2) = PracticeSessionStores::load(r_path, p_path, String::new(), false);
+    assert!(err2.is_none());
+    assert_eq!(reloaded.routine_store.all().len(), 1);
+    assert_eq!(reloaded.routine_store.all()[0].id, rid);
+    assert_eq!(reloaded.playlist_store.all().len(), 1);
+    assert_eq!(reloaded.playlist_store.all()[0].id, pid);
+
+    let _ = fs::remove_dir_all(&dir);
+}

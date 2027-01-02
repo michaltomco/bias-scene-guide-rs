@@ -138,37 +138,6 @@ pub(super) fn mastery_tone(mastery: MasteryState) -> kit::Tone {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct JumpToLoopPlan {
-    pub(super) reload_song: bool,
-    pub(super) enable_looper: bool,
-    pub(super) select_loop: bool,
-    pub(super) seek_to_start: bool,
-    pub(super) start_playback: bool,
-}
-
-#[allow(clippy::too_many_arguments)] // Pure decision helper taking explicit scalar state flags.
-pub(super) fn plan_jump_to_loop(
-    active_slug: Option<&str>,
-    in_lick_mode: bool,
-    target_slug: &str,
-    target_loop_id: &str,
-    selected_loop_id: Option<&str>,
-    looper_enabled: bool,
-    cur_playing: bool,
-    count_in_active: bool,
-) -> JumpToLoopPlan {
-    let reload_song = in_lick_mode || active_slug != Some(target_slug);
-    let already_selected = !reload_song && selected_loop_id == Some(target_loop_id);
-    JumpToLoopPlan {
-        reload_song,
-        enable_looper: reload_song || !looper_enabled,
-        select_loop: reload_song || !already_selected,
-        seek_to_start: true,
-        start_playback: reload_song || (!cur_playing && !count_in_active),
-    }
-}
-
 /// Build the segmented `Catalog | Repertoire | Playlists (N)` tab strip at the top of `songs_drawer`.
 pub(super) fn build_songs_tab_strip(
     app: &Rc<RefCell<App>>,
@@ -403,7 +372,7 @@ pub(super) fn sync_songs_dialog_tab_visibility(a: &App) {
     let is_cat = a.songs_tab == SongsDialogTab::Catalog;
     let is_parts = a.songs_tab == SongsDialogTab::Parts;
     let is_pl = a.songs_tab == SongsDialogTab::Playlists;
-    let pl_count = a.routines.playlist_store.all().len();
+    let pl_count = a.core.routines.playlist_store.all().len();
     if let Some(sw) = shell::ui_widgets() {
         let rep_ui = sw.repertoire_ui.borrow();
         if let Some(ref btn) = rep_ui.tab_catalog_btn {
@@ -804,51 +773,39 @@ fn load_zero_loop_song(app: &Rc<RefCell<App>>, slug: &str) {
 }
 
 fn jump_to_loop(app: &Rc<RefCell<App>>, slug: &str, loop_id: &str, start_s: f64) {
-    notify_out_of_band_navigation(app, slug, Some(loop_id));
     set_songs_open(app, false);
-
-    let plan = {
+    let out = app
+        .borrow_mut()
+        .core
+        .jump_to_repertoire_loop(slug, loop_id, start_s);
+    if out.oob_close_queue {
+        let plan = app
+            .borrow_mut()
+            .core
+            .dropdowns
+            .close_overlay(OverlayId::PlaylistQueue);
+        execute_dropdown_plan(app, plan);
+    }
+    if let Some(plan) = out.switch_plan {
+        if let Some(dp) = plan.dropdown_plan {
+            execute_dropdown_plan(app, dp);
+        }
+        if plan.ran {
+            execute_activated_setup_plan(app, plan.setup_plan, Some(plan.activation));
+        }
+    }
+    apply_playback_outcome(app, &out.playback);
+    if out.oob_changed {
         let a = app.borrow();
-        let active_slug = a.core.setup_session.song().map(|s| s.slug.as_str());
-        plan_jump_to_loop(
-            active_slug,
-            a.core.in_lick_mode(),
-            slug,
-            loop_id,
-            a.pb().selected_loop_id.as_deref(),
-            a.pb().loop_enabled,
-            a.pb().playing,
-            a.play_metro().is_count_in_active(),
-        )
-    };
-
-    if plan.reload_song {
-        // Restores the Song's default/last-used Preset or Preset Set and derives
-        // `will_auto_switch` post-switch per CODING_STANDARDS.md rule 3.
-        // Skip a second out-of-band notification because `jump_to_loop` already
-        // notified with the specific `(slug, Some(loop_id))` target above.
-        load_song_by_slug_inner(app, slug, false);
-    }
-    if plan.enable_looper {
-        set_looper_enabled(app, true);
-    }
-    if plan.select_loop {
-        select_saved_loop(app, loop_id);
-    }
-    if plan.seek_to_start && !app.borrow().play_metro().is_count_in_active() {
-        seek_to(app, start_s, true);
-    }
-    if plan.start_playback
-        && !app.borrow().pb().playing
-        && !app.borrow().play_metro().is_count_in_active()
-    {
-        toggle_play(app);
+        refresh_top_dock(&a);
+        refresh_practice_hub_btn(&a);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::apply_out_of_band_navigation;
     use crate::repertoire::RepertoireViewState;
     use crate::song_catalog::{RepertoireSongSource, SavedLoop, SongCatalog};
     use std::path::PathBuf;
@@ -986,51 +943,6 @@ mod tests {
         // Closing overlay clears pin so song-a disappears from InProgress filter.
         view.on_overlay_closed();
         assert!(project_repertoire(&updated, &view).is_empty());
-    }
-
-    #[test]
-    fn plan_jump_to_loop_handles_same_song_different_song_and_lick_mode() {
-        // Different song: reloads, enables looper, selects loop, seeks, starts playback.
-        assert_eq!(
-            plan_jump_to_loop(Some("a"), false, "b", "l1", Some("l1"), true, true, false),
-            JumpToLoopPlan {
-                reload_song: true,
-                enable_looper: true,
-                select_loop: true,
-                seek_to_start: true,
-                start_playback: true,
-            }
-        );
-
-        // Same song, already selected loop, paused: skips reload & select (avoids toggle-off bug!), starts playback.
-        assert_eq!(
-            plan_jump_to_loop(Some("a"), false, "a", "l1", Some("l1"), true, false, false),
-            JumpToLoopPlan {
-                reload_song: false,
-                enable_looper: false,
-                select_loop: false,
-                seek_to_start: true,
-                start_playback: true,
-            }
-        );
-
-        // Same song, different loop, already playing: skips reload & toggle_play, selects loop and seeks.
-        assert_eq!(
-            plan_jump_to_loop(Some("a"), false, "a", "l2", Some("l1"), true, true, false),
-            JumpToLoopPlan {
-                reload_song: false,
-                enable_looper: false,
-                select_loop: true,
-                seek_to_start: true,
-                start_playback: false,
-            }
-        );
-
-        // Lick mode active: must reload target song even if underlying slug matches.
-        assert!(
-            plan_jump_to_loop(Some("a"), true, "a", "l1", Some("l1"), true, false, false)
-                .reload_song
-        );
     }
 
     #[test]

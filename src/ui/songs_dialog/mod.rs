@@ -552,14 +552,9 @@ pub(super) fn activate_song_setup(
 ) -> bool {
     let (plan, close_queue_plan) = {
         let mut a = app.borrow_mut();
-        let effective_origin = if a.routines.suppress_oob_depth > 0 {
-            NavigationOrigin::InBandRoutine
-        } else {
-            origin
-        };
         let plan = a
             .core
-            .switch_song(song_slug, target, effective_origin, skip_if_same_song, true);
+            .switch_song(song_slug, target, origin, skip_if_same_song, true);
         if plan.exited_lick_mode {
             clear_lick_mode_state(&mut a);
         }

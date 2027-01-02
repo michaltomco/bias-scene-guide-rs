@@ -65,19 +65,20 @@ fn summary_save_failure_preserves_adhoc_to_save() {
     let dir = std::env::temp_dir().join(format!("maple_rt_save_fail_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     // Point routines_path at an existing directory so writing fails reliably.
-    let mut state = RoutinesUiState::new(String::new(), false);
-    state.routines_path = dir.clone();
-    state.playlists_path = dir.join("playlists.json");
+    let mut stores = PracticeSessionStores::in_memory();
+    stores.routines_path = dir.clone();
+    stores.playlists_path = dir.join("playlists.json");
+    let mut error_msg = None;
     let adhoc = build_adhoc_routine(
         "Repertoire Queue",
         vec![RoutineItem::new(RoutineItemTarget::song("s1"))],
     );
-    state.adhoc_to_save = Some(adhoc);
-    let res = try_save_adhoc_summary(&mut state);
+    stores.adhoc_to_save = Some(adhoc);
+    let res = try_save_adhoc_summary(&mut stores, &mut error_msg);
     assert!(res.is_err());
-    assert!(state.adhoc_to_save.is_some());
-    assert!(state.error_msg.is_some());
-    assert!(state.routine_store.all().is_empty());
+    assert!(stores.adhoc_to_save.is_some());
+    assert!(error_msg.is_some());
+    assert!(stores.routine_store.all().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -97,28 +98,31 @@ fn mutate_routine_and_sync_updates_last_routine_id_and_returns_effects() {
 
     let dir = std::env::temp_dir().join(format!("maple_rt_sync_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
-    let mut state = RoutinesUiState::new("other".to_string(), false);
-    state.routines_path = dir.join("routines.json");
-    state.playlists_path = dir.join("playlists.json");
-    let rid = state.routine_store.create("Warmup").id.clone();
-    state
+    let mut stores = PracticeSessionStores::in_memory();
+    stores.last_routine_id = "other".to_string();
+    stores.routines_path = dir.join("routines.json");
+    stores.playlists_path = dir.join("playlists.json");
+    let mut error_msg = None;
+    let rid = stores.routine_store.create("Warmup").id.clone();
+    stores
         .routine_store
         .add_item(&rid, RoutineItem::new(RoutineItemTarget::song("song-a")));
-    let rt = state.routine_store.get(&rid).unwrap().clone();
+    let rt = stores.routine_store.get(&rid).unwrap().clone();
     let mut session_mgr = PracticeSessionManager::new();
     let _ = session_mgr.start_routine(&rt, false, false, &FoundResolver);
 
     // Removing the only item emits a Stopped effect and updates last_routine_id.
     let effects = mutate_routine_and_sync_state(
         &mut session_mgr,
-        &mut state,
+        &mut stores,
+        &mut error_msg,
         &rid,
         &FoundResolver,
         |store| {
             store.remove_item(&rid, 0);
         },
     );
-    assert_eq!(state.last_routine_id, rid);
+    assert_eq!(stores.last_routine_id, rid);
     assert!(
         effects
             .iter()

@@ -446,8 +446,8 @@ pub(super) fn run_dropdown_on_close(app: &Rc<RefCell<App>>, which: OverlayId) {
         OverlayId::SessionSummary => {
             {
                 let mut a = app.borrow_mut();
-                a.routines.summary = None;
-                a.routines.adhoc_to_save = None;
+                a.core.routines.summary = None;
+                a.core.routines.adhoc_to_save = None;
             }
             let ov_opt = shell::ui_widgets().and_then(|sw| {
                 let rw = sw.routines.borrow();

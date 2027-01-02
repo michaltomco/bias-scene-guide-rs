@@ -11,18 +11,18 @@ pub(in crate::ui) fn quick_queue_repertoire_seed(
     {
         let mut a = app.borrow_mut();
         let item = routine_item_from_seed(&a, seed);
-        let last_id = a.routines.last_routine_id.clone();
+        let last_id = a.core.routines.last_routine_id.clone();
         let outcome = {
-            let App { core, routines, .. } = &mut *a;
+            let App { core, .. } = &mut *a;
             core.session_mgr
-                .quick_queue_item(&mut routines.routine_store, &last_id, item)
+                .quick_queue_item(&mut core.routines.routine_store, &last_id, item)
         };
         let target_id = match outcome {
             QuickQueueOutcome::AppendedToActiveSession { routine_id }
             | QuickQueueOutcome::AppendedToStoredRoutine { routine_id } => routine_id,
         };
-        a.routines.last_routine_id = target_id;
-        persist_routines(&mut a.routines);
+        a.core.routines.last_routine_id = target_id;
+        persist_routines_app(&mut a);
     }
     schedule_prefs_save(app, false);
     refresh_top_dock(&app.borrow());
@@ -45,13 +45,13 @@ pub(in crate::ui) fn start_quick_queue_from_repertoire(
             .collect();
         let routine = build_adhoc_routine("Repertoire Queue", items);
         let all_presets = BiasLibrary::global().list_presets();
-        let chime = a.routines.routine_cue_chime;
-        a.routines.summary = None;
-        a.routines.adhoc_to_save = Some(routine.clone());
+        let chime = a.core.routines.routine_cue_chime;
+        a.core.routines.summary = None;
+        a.core.routines.adhoc_to_save = Some(routine.clone());
         a.routines.last_tick_instant = Some(Instant::now());
         let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App { core, .. } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
+        let lick_fn = |id: &str| crate::app_state::resolve_lick_target(core.licks.catalog(), id);
         let resolver =
             SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
         let fx = core
@@ -62,37 +62,6 @@ pub(in crate::ui) fn start_quick_queue_from_repertoire(
     execute_dropdown_plan(app, close_plan);
     apply_routine_effects(app, effects);
     {
-        let a = app.borrow();
-        refresh_top_dock(&a);
-        refresh_practice_hub_btn(&a);
-    }
-}
-
-/// Returns `true` when an out-of-band navigation target points at the active
-/// Routine item itself (so jumping to it must NOT auto-pause the Routine).
-pub(in crate::ui) fn notify_out_of_band_navigation(
-    app: &Rc<RefCell<App>>,
-    target_song_slug: &str,
-    target_loop_id: Option<&str>,
-) {
-    let (changed, close_plan) = {
-        let mut a = app.borrow_mut();
-        if a.routines.suppress_oob_depth > 0 {
-            return;
-        }
-        let (changed, close_queue) =
-            apply_out_of_band_navigation(&mut a.core.session_mgr, target_song_slug, target_loop_id);
-        let close_plan = if close_queue {
-            Some(a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue))
-        } else {
-            None
-        };
-        (changed, close_plan)
-    };
-    if let Some(plan) = close_plan {
-        execute_dropdown_plan(app, plan);
-    }
-    if changed {
         let a = app.borrow();
         refresh_top_dock(&a);
         refresh_practice_hub_btn(&a);
@@ -123,7 +92,7 @@ pub(in crate::ui) fn set_routine_auto_pause(
 // ---------------------------------------------------------------------------
 
 pub(in crate::ui) fn poll_routines_and_playlists(app: &Rc<RefCell<App>>, eof_seq: u64) {
-    let (routine_effects, playlist_effects, should_refresh_dock) = {
+    let plan = {
         let mut a = app.borrow_mut();
         let now = Instant::now();
         let dt_s = a
@@ -132,33 +101,15 @@ pub(in crate::ui) fn poll_routines_and_playlists(app: &Rc<RefCell<App>>, eof_seq
             .map(|prev| now.duration_since(prev).as_secs_f64().clamp(0.0, 2.0))
             .unwrap_or(0.0);
         a.routines.last_tick_instant = Some(now);
-
-        let eof_changed = eof_seq != a.routines.last_eof_seq;
-        a.routines.last_eof_seq = eof_seq;
-
-        let all_presets = BiasLibrary::global().list_presets();
-        let App { core, .. } = &mut *a;
-        let resolver = SongCatalogResolver::new(&core.catalog, &all_presets);
-
-        match core.session_mgr.active_mut() {
-            ActiveSession::Routine(r) => {
-                let effs = r.tick(dt_s);
-                (effs, Vec::new(), true)
-            }
-            ActiveSession::Playlist(p) if eof_changed && !p.is_stopped() => {
-                let effs = p.on_song_eof(eof_seq, &resolver);
-                (Vec::new(), effs, true)
-            }
-            _ => (Vec::new(), Vec::new(), false),
-        }
+        a.core.poll_sessions(dt_s, eof_seq)
     };
-    if !routine_effects.is_empty() {
-        apply_routine_effects(app, routine_effects);
+    if !plan.routine_effects.is_empty() {
+        apply_routine_effects(app, plan.routine_effects);
     }
-    if !playlist_effects.is_empty() {
-        apply_playlist_effects(app, playlist_effects);
+    if !plan.playlist_effects.is_empty() {
+        apply_playlist_effects(app, plan.playlist_effects);
     }
-    if should_refresh_dock {
+    if plan.refresh_dock {
         let a = app.borrow();
         refresh_top_dock(&a);
         refresh_practice_hub_btn(&a);
@@ -205,7 +156,7 @@ pub(super) fn apply_routine_effects(app: &Rc<RefCell<App>>, effects: Vec<Routine
                     (
                         a.practice_audio_io.clone() as Arc<dyn AudioPlayback>,
                         a.metronome_volume,
-                        a.routines.routine_cue_chime,
+                        a.core.routines.routine_cue_chime,
                     )
                 };
                 if enabled {
@@ -272,95 +223,26 @@ fn load_routine_item_paused(
     target: &RoutineItemTarget,
     preset_override: Option<&PresetOverride>,
 ) {
-    app.borrow_mut().routines.suppress_oob_depth += 1;
-    // Stop active Count-In before transitioning via PlaybackRuntime.
-    dispatch_playback(app, PlaybackIntent::CancelLoopCountIn);
-    match target {
-        RoutineItemTarget::Song { song_slug } => {
-            load_song_with_optional_override(app, song_slug, preset_override);
-            set_looper_enabled(app, false);
-            if app.borrow().pb().playing {
-                dispatch_playback(
-                    app,
-                    PlaybackIntent::TogglePlay {
-                        practice_popover_open: false,
-                    },
-                );
-            }
-            seek_to(app, 0.0, true);
+    let out = app
+        .borrow_mut()
+        .core
+        .load_routine_item_paused(target, preset_override);
+    if let Some(plan) = out.switch_plan {
+        if let Some(dp) = plan.dropdown_plan {
+            execute_dropdown_plan(app, dp);
         }
-        RoutineItemTarget::Loop {
-            song_slug,
-            loop_id,
-            start_ramp: _,
-        } => {
-            load_song_with_optional_override(app, song_slug, preset_override);
-            set_looper_enabled(app, true);
-            select_saved_loop(app, loop_id);
-            if app.borrow().pb().playing {
-                dispatch_playback(
-                    app,
-                    PlaybackIntent::TogglePlay {
-                        practice_popover_open: false,
-                    },
-                );
-            }
-        }
-        RoutineItemTarget::Lick { lick_id } => {
-            let lick = app
-                .borrow()
-                .core
-                .licks
-                .catalog()
-                .licks
-                .iter()
-                .find(|l| l.id == *lick_id)
-                .cloned();
-            if let Some(l) = lick {
-                enter_lick_mode(app, &l);
-                if app.borrow().pb().playing {
-                    dispatch_playback(
-                        app,
-                        PlaybackIntent::TogglePlay {
-                            practice_popover_open: false,
-                        },
-                    );
-                }
-            } else {
-                eprintln!("routine: missing lick id {lick_id}");
-            }
+        if plan.ran {
+            execute_activated_setup_plan(app, plan.setup_plan, Some(plan.activation));
         }
     }
-    let mut a = app.borrow_mut();
-    a.routines.suppress_oob_depth = a.routines.suppress_oob_depth.saturating_sub(1);
-}
-
-pub(in crate::ui) fn load_song_with_optional_override(
-    app: &Rc<RefCell<App>>,
-    slug: &str,
-    preset_override: Option<&PresetOverride>,
-) {
-    let target = match preset_override {
-        Some(PresetOverride::Preset(uuid)) => {
-            crate::setup_session::ActivationTarget::StandalonePresetByUuid(uuid.clone())
-        }
-        Some(PresetOverride::PresetSet(id)) => {
-            crate::setup_session::ActivationTarget::PresetSetById(id.clone())
-        }
-        None => crate::setup_session::ActivationTarget::ResolveSongDefault {
-            prefer_current_if_linked: true,
-        },
-    };
-    // When no override is specified and this Song is already active (and not
-    // exiting Lick Mode), `skip_if_same_song` returns a no-op plan to avoid a
-    // redundant MIDI PC.
-    activate_song_setup(
-        app,
-        slug,
-        target,
-        NavigationOrigin::InBandRoutine,
-        preset_override.is_none(),
-    );
+    if let Some(lick_out) = out.enter_lick {
+        dispatch_midi(lick_out.midi_switch, send_target);
+        let mut a = app.borrow_mut();
+        apply_lick_mode_chrome(&mut a);
+        update_loop_controls(&a);
+        refresh_player_widgets(&a);
+    }
+    apply_playback_outcome(app, &out.playback);
 }
 
 fn load_playlist_song_and_play(
@@ -371,51 +253,24 @@ fn load_playlist_song_and_play(
     reset_speed: bool,
     disable_looper: bool,
 ) {
-    let prev_mode = app.borrow().pb().mix_mode.clone();
-    app.borrow_mut().routines.suppress_oob_depth += 1;
-    load_song_by_slug_into_app(app, slug);
-    if disable_looper {
-        set_looper_enabled(app, false);
+    let out = app.borrow_mut().core.load_playlist_song_and_play(
+        slug,
+        preserve_audio_mix,
+        reset_transpose,
+        reset_speed,
+        disable_looper,
+    );
+    if let Some(dp) = out.switch_plan.dropdown_plan {
+        execute_dropdown_plan(app, dp);
     }
-    if reset_transpose {
-        set_transpose(app, crate::mpv::DEFAULT_TRANSPOSE);
-    }
-    if reset_speed {
-        dispatch_playback(
+    if out.switch_plan.ran {
+        execute_activated_setup_plan(
             app,
-            PlaybackIntent::SetLoopSpeed {
-                speed: 1.0,
-                source: SpeedChangeSource::Reset,
-            },
+            out.switch_plan.setup_plan,
+            Some(out.switch_plan.activation),
         );
     }
-    if preserve_audio_mix && !prev_mode.is_empty() {
-        let has_mode = app
-            .borrow()
-            .core
-            .setup_session
-            .song()
-            .is_some_and(|s| s.tracks.contains_key(&prev_mode));
-        let mode = if has_mode {
-            prev_mode
-        } else {
-            "Full".to_string()
-        };
-        dispatch_playback(app, PlaybackIntent::SetAudioMix { mix_mode: mode });
-    }
-    seek_to(app, 0.0, true);
-    if !app.borrow().pb().playing {
-        dispatch_playback(
-            app,
-            PlaybackIntent::TogglePlay {
-                practice_popover_open: false,
-            },
-        );
-    }
-    {
-        let mut a = app.borrow_mut();
-        a.routines.suppress_oob_depth = a.routines.suppress_oob_depth.saturating_sub(1);
-    }
+    apply_playback_outcome(app, &out.playback);
     rebuild_playlist_queue_popover(app);
 }
 
@@ -426,18 +281,18 @@ fn load_playlist_song_and_play(
 pub(in crate::ui) fn start_routine_by_id(app: &Rc<RefCell<App>>, routine_id: &str) {
     let (effects, close_plan) = {
         let mut a = app.borrow_mut();
-        let Some(routine) = a.routines.routine_store.get(routine_id).cloned() else {
+        let Some(routine) = a.core.routines.routine_store.get(routine_id).cloned() else {
             return;
         };
         let all_presets = BiasLibrary::global().list_presets();
-        let chime = a.routines.routine_cue_chime;
-        a.routines.last_routine_id = routine.id.clone();
-        a.routines.summary = None;
-        a.routines.adhoc_to_save = None;
+        let chime = a.core.routines.routine_cue_chime;
+        a.core.routines.last_routine_id = routine.id.clone();
+        a.core.routines.summary = None;
+        a.core.routines.adhoc_to_save = None;
         a.routines.last_tick_instant = Some(Instant::now());
         let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App { core, .. } = &mut *a;
-        let lick_fn = |id: &str| resolve_lick_target(core.licks.catalog(), id);
+        let lick_fn = |id: &str| crate::app_state::resolve_lick_target(core.licks.catalog(), id);
         let resolver =
             SongCatalogResolver::new(&core.catalog, &all_presets).with_lick_resolver(&lick_fn);
         let fx = core
@@ -461,12 +316,12 @@ pub(in crate::ui) fn start_playlist_by_id(
 ) {
     let (effects, close_plan) = {
         let mut a = app.borrow_mut();
-        let Some(pl) = a.routines.playlist_store.get(playlist_id).cloned() else {
+        let Some(pl) = a.core.routines.playlist_store.get(playlist_id).cloned() else {
             return;
         };
         let all_presets = BiasLibrary::global().list_presets();
-        a.routines.summary = None;
-        a.routines.adhoc_to_save = None;
+        a.core.routines.summary = None;
+        a.core.routines.adhoc_to_save = None;
         let close_plan = a.core.dropdowns.close_overlay(OverlayId::PlaylistQueue);
         let App { core, .. } = &mut *a;
         let resolver = SongCatalogResolver::new(&core.catalog, &all_presets);

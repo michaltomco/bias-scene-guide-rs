@@ -668,7 +668,7 @@ pub(super) fn build_app_settings_drawer(
 
     let routine_chime_sw = kit::switch_row(
         "Routine Cue Chime",
-        app.borrow().routines.routine_cue_chime,
+        app.borrow().core.routines.routine_cue_chime,
         None,
         ctx,
         {
@@ -676,10 +676,10 @@ pub(super) fn build_app_settings_drawer(
             move |on| {
                 {
                     let mut a = app_rc.borrow_mut();
-                    if a.routines.routine_cue_chime == on {
+                    if a.core.routines.routine_cue_chime == on {
                         return;
                     }
-                    a.routines.routine_cue_chime = on;
+                    a.core.routines.routine_cue_chime = on;
                     if let crate::practice_routine::ActiveSession::Routine(r) =
                         a.core.session_mgr.active_mut()
                     {

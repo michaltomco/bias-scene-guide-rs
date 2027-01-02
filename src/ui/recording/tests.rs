@@ -197,6 +197,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         ),
         licks: lick_session,
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
+        routines: crate::practice_routine::PracticeSessionStores::in_memory(),
         audio_settings,
     });
     let app = Rc::new(RefCell::new(App {
@@ -228,7 +229,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         bias_route_status: BiasRouteStatus::default(),
         bias_sinks: Vec::new(),
         playlists_tab: PlaylistsTabState::new(),
-        routines: RoutinesUiState::new(String::new(), false),
+        routines: RoutinesUiState::new(None),
         stem_runner: StemRunner::new(),
         stem_emit: None,
         stem_running_slug: None,
