@@ -770,7 +770,6 @@ pub(super) fn build_bias_popover(
                 shared.clear();
             }
             a.bias_route_worker.request_restore_focusrite();
-            a.inst_audio.request_refresh();
         }
         schedule_prefs_save(&app_bfx, true);
     });

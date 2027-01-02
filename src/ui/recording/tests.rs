@@ -138,10 +138,14 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
     );
     let (_route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
     let rec_input_port_shared = Arc::new(Mutex::new(String::new()));
-    let route_worker =
-        BiasRouteWorker::with_adapter(fake_io.clone(), rec_input_port_shared.clone(), move |s| {
-            route_tx.send(s)
-        });
+    let route_worker = BiasAudioCoordinator::with_adapter(
+        fake_io.clone(),
+        rec_input_port_shared.clone(),
+        Arc::new(Mutex::new(String::new())),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        move |s| route_tx.send(s.route),
+        || {},
+    );
     let (_inst_ch, inst_tx) = MainThreadChannel::<InstrumentAudioState>::new();
     let inst_audio =
         InstrumentAudioWorker::with_adapter(fake_io.clone(), move |st| inst_tx.send(st));

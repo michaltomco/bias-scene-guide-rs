@@ -60,8 +60,8 @@ use crate::app_state::{
 use crate::audio_codec::WaveformPeaks;
 use crate::audio_settings::AudioMixSettings;
 use crate::bias_audio::{
-    AudioSinkInfo, BiasRouteSnapshot, BiasRouteStatus, BiasRouteWorker, is_focusrite_name,
-    short_sink_label,
+    AudioSinkInfo, BiasAudioCoordinator, BiasAudioSnapshot, BiasRouteSnapshot, BiasRouteStatus,
+    BiasRouteTone, derive_bias_audio_display, short_sink_label,
 };
 use crate::bias_audio::{InstrumentAudioState, InstrumentAudioWorker, MAX_INSTRUMENT_PCT};
 use crate::bias_library::{self, BiasLibrary};
@@ -331,7 +331,7 @@ pub struct App {
     bias_output_sink: String,
     bias_output_sink_shared: Arc<Mutex<String>>,
     midi_output_port: String,
-    bias_route_worker: BiasRouteWorker,
+    bias_route_worker: BiasAudioCoordinator,
     bias_route_status: BiasRouteStatus,
     bias_sinks: Vec<AudioSinkInfo>,
     playlists_tab: PlaylistsTabState,
@@ -580,30 +580,16 @@ fn stop_nudge_repeat() {
     }
 }
 
-fn bias_alert_active(
-    bias_state: BiasWinState,
-    route_status: &BiasRouteStatus,
-    inst_available: bool,
-    inst_vol_muted: bool,
-    tuner_muted_bias: bool,
-) -> bool {
-    if bias_state == BiasWinState::Stopped || route_status.reamp_active {
-        return false;
-    }
-    if inst_available && inst_vol_muted && !tuner_muted_bias {
-        return true;
-    }
-    route_status.bias_running && (!route_status.input_linked || !route_status.output_linked)
-}
-
 fn bias_has_alert(a: &App) -> bool {
-    bias_alert_active(
-        a.bias_state,
+    derive_bias_audio_display(
+        a.bias_state != BiasWinState::Stopped,
         &a.bias_route_status,
         a.inst_available,
         a.inst_vol_muted,
         a.core.tuner.muted_bias(),
+        &a.bias_sinks,
     )
+    .alert
 }
 
 fn active_preset_display_label(a: &App) -> Option<String> {
@@ -673,61 +659,27 @@ fn update_bias_sink_toggle_label(a: &App) {
 
 fn refresh_bias_route_widgets(a: &App) {
     update_bias_sink_toggle_label(a);
-    let st = &a.bias_route_status;
-    let (status_txt, status_tone) = if st.reamp_active {
-        ("Re-amping…", kit::Tone::Warn)
-    } else if !st.bias_running {
-        ("Offline", kit::Tone::Neutral)
-    } else if a.inst_available && a.inst_vol_muted {
-        ("Muted", kit::Tone::Warn)
-    } else if !st.input_linked || !st.output_linked {
-        ("Not routed", kit::Tone::Warn)
-    } else if let Some(ref sink) = st.output_sink {
-        let lbl = a
-            .bias_sinks
-            .iter()
-            .find(|s| s.name == *sink)
-            .map(short_sink_label)
-            .unwrap_or_else(|| sink.clone());
-        return refresh_bias_route_labels(
-            a,
-            &lbl,
-            if is_focusrite_name(sink) {
-                kit::Tone::Ok
-            } else {
-                kit::Tone::Neutral
-            },
-        );
-    } else {
-        ("Not routed", kit::Tone::Warn)
+    let d = derive_bias_audio_display(
+        a.bias_state != BiasWinState::Stopped,
+        &a.bias_route_status,
+        a.inst_available,
+        a.inst_vol_muted,
+        a.core.tuner.muted_bias(),
+        &a.bias_sinks,
+    );
+    let status_tone = match d.status_tone {
+        BiasRouteTone::Neutral => kit::Tone::Neutral,
+        BiasRouteTone::Ok => kit::Tone::Ok,
+        BiasRouteTone::Warn => kit::Tone::Warn,
     };
-    refresh_bias_route_labels(a, status_txt, status_tone);
-}
-
-fn refresh_bias_route_labels(a: &App, status_txt: &str, status_tone: kit::Tone) {
     if let Some(views) = shell::try_ui_shell() {
         let lbl = &views.transport.bias.route_status_lbl;
-        lbl.set_text(status_txt);
+        lbl.set_text(&d.status_text);
         kit::set_tone(lbl, status_tone);
         let fix_btn = &views.transport.bias.fix_btn;
-        let st = &a.bias_route_status;
-        let muted = a.inst_available && a.inst_vol_muted;
-        let needs_route = st.bias_running
-            && !st.reamp_active
-            && (!st.input_linked
-                || !st.output_linked
-                || (st.focusrite_available && !st.routed_to_focusrite));
-        let show_fix = !st.reamp_active && (muted || needs_route);
-        fix_btn.set_visible(show_fix);
-        if show_fix {
-            let label = if muted && st.routed_to_focusrite {
-                "Unmute BIAS FX 2"
-            } else if muted {
-                "Unmute & Play Focusrite"
-            } else {
-                "Route to Focusrite"
-            };
-            kit::set_button_label(fix_btn, label);
+        fix_btn.set_visible(d.show_fix_btn);
+        if d.show_fix_btn {
+            kit::set_button_label(fix_btn, d.fix_label);
         }
     }
 }
@@ -782,7 +734,6 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
                 }
                 a.bias_route_worker
                     .request_switch_output(target_sink.clone(), true, true);
-                a.inst_audio.request_refresh();
             }
             set_floating_submenu_open(&app_c, OverlayId::BiasSinks, false);
             schedule_prefs_save(&app_c, true);
@@ -790,6 +741,14 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
         container.append(&btn);
     }
     update_bias_sink_toggle_label(&app.borrow());
+}
+
+fn apply_bias_audio_snapshot(app: &Rc<RefCell<App>>, snap: BiasAudioSnapshot) {
+    {
+        let mut a = app.borrow_mut();
+        apply_instrument_audio_state(&mut a, snap.instrument);
+    }
+    apply_bias_route_snapshot(app, snap.route);
 }
 
 fn apply_bias_route_snapshot(app: &Rc<RefCell<App>>, snap: BiasRouteSnapshot) {
@@ -2502,54 +2461,12 @@ mod tests {
             ..linked.clone()
         };
 
-        assert!(!bias_alert_active(
-            BiasWinState::Stopped,
-            &unlinked_in,
-            true,
-            true,
-            false
-        ));
-        assert!(!bias_alert_active(
-            BiasWinState::Visible,
-            &reamping,
-            true,
-            true,
-            false
-        ));
-        assert!(!bias_alert_active(
-            BiasWinState::Visible,
-            &linked,
-            true,
-            false,
-            false
-        ));
-        assert!(!bias_alert_active(
-            BiasWinState::Visible,
-            &linked,
-            true,
-            true,
-            true
-        ));
-        assert!(bias_alert_active(
-            BiasWinState::Visible,
-            &linked,
-            true,
-            true,
-            false
-        ));
-        assert!(bias_alert_active(
-            BiasWinState::Visible,
-            &unlinked_in,
-            true,
-            true,
-            true
-        ));
-        assert!(bias_alert_active(
-            BiasWinState::Visible,
-            &unlinked_out,
-            true,
-            true,
-            true
-        ));
+        assert!(!derive_bias_audio_display(false, &unlinked_in, true, true, false, &[]).alert);
+        assert!(!derive_bias_audio_display(true, &reamping, true, true, false, &[]).alert);
+        assert!(!derive_bias_audio_display(true, &linked, true, false, false, &[]).alert);
+        assert!(!derive_bias_audio_display(true, &linked, true, true, true, &[]).alert);
+        assert!(derive_bias_audio_display(true, &linked, true, true, false, &[]).alert);
+        assert!(derive_bias_audio_display(true, &unlinked_in, true, true, true, &[]).alert);
+        assert!(derive_bias_audio_display(true, &unlinked_out, true, true, true, &[]).alert);
     }
 }

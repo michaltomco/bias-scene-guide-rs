@@ -604,3 +604,108 @@ fn worker_reports_unavailable_when_bias_missing_on_mute() {
     );
     assert!(fake.mute_calls().is_empty());
 }
+
+#[test]
+fn bias_audio_coordinator_emits_unified_snapshot_and_joins_on_drop() {
+    let fake = Arc::new(FakeAudioIo::ready_bias());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let coord = BiasAudioCoordinator::with_adapter(
+        fake,
+        Arc::new(Mutex::new(String::new())),
+        Arc::new(Mutex::new(String::new())),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        move |snap| {
+            let _ = tx.send(snap);
+        },
+        || {},
+    );
+    coord.request_refresh();
+    let snap = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("unified snapshot");
+    assert!(!snap.route.status.reamp_active);
+    drop(coord);
+}
+
+#[test]
+fn derive_bias_audio_display_covers_alert_status_and_fix_button() {
+    let offline =
+        derive_bias_audio_display(false, &BiasRouteStatus::default(), false, false, false, &[]);
+    assert!(!offline.alert);
+    assert_eq!(offline.status_text, "Offline");
+    assert!(!offline.show_fix_btn);
+
+    let muted_fr = derive_bias_audio_display(
+        true,
+        &BiasRouteStatus {
+            bias_running: true,
+            input_linked: true,
+            output_linked: true,
+            routed_to_focusrite: true,
+            focusrite_available: true,
+            ..BiasRouteStatus::default()
+        },
+        true,
+        true,
+        false,
+        &[],
+    );
+    assert!(muted_fr.alert);
+    assert_eq!(muted_fr.status_text, "Muted");
+    assert!(muted_fr.show_fix_btn);
+    assert_eq!(muted_fr.fix_label, "Unmute BIAS FX 2");
+
+    // Tuner mute suppresses the alert flag.
+    let muted_by_tuner = derive_bias_audio_display(
+        true,
+        &BiasRouteStatus {
+            bias_running: true,
+            input_linked: true,
+            output_linked: true,
+            routed_to_focusrite: true,
+            focusrite_available: true,
+            ..BiasRouteStatus::default()
+        },
+        true,
+        true,
+        true,
+        &[],
+    );
+    assert!(!muted_by_tuner.alert);
+
+    let not_routed = derive_bias_audio_display(
+        true,
+        &BiasRouteStatus {
+            bias_running: true,
+            input_linked: false,
+            output_linked: false,
+            routed_to_focusrite: false,
+            focusrite_available: true,
+            ..BiasRouteStatus::default()
+        },
+        false,
+        false,
+        false,
+        &[],
+    );
+    assert!(not_routed.alert);
+    assert_eq!(not_routed.status_text, "Not routed");
+    assert!(not_routed.show_fix_btn);
+    assert_eq!(not_routed.fix_label, "Route to Focusrite");
+
+    let reamp = derive_bias_audio_display(
+        true,
+        &BiasRouteStatus {
+            bias_running: true,
+            reamp_active: true,
+            ..BiasRouteStatus::default()
+        },
+        true,
+        true,
+        false,
+        &[],
+    );
+    assert!(!reamp.alert);
+    assert_eq!(reamp.status_text, "Re-amping…");
+    assert!(!reamp.show_fix_btn);
+}

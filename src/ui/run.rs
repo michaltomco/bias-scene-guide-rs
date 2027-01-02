@@ -98,15 +98,6 @@ pub fn run(
             count_in_tx.send(ev);
         });
     }
-    let (route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
-    let init_bias_route_worker = BiasRouteWorker::with_adapter(
-        practice_audio_io.clone(),
-        rec_input_port_shared.clone(),
-        move |snap| {
-            route_tx.send(snap);
-        },
-    );
-
     let (inst_ch, inst_tx) = MainThreadChannel::<InstrumentAudioState>::new();
     let init_inst_audio =
         InstrumentAudioWorker::with_adapter(practice_audio_io.clone(), move |st| {
@@ -130,6 +121,24 @@ pub fn run(
         dry_di_hub.clone(),
         practice_audio_io.clone(),
         init_inst_audio.clone(),
+    );
+
+    let (route_ch, route_tx) = MainThreadChannel::<BiasAudioSnapshot>::new();
+    let is_capture_for_hp = capture_mode;
+    let det_for_hp = init_detector.clone();
+    let init_bias_route_worker = BiasAudioCoordinator::with_adapter(
+        practice_audio_io.clone(),
+        rec_input_port_shared.clone(),
+        bias_output_sink_shared.clone(),
+        init_tuner.bias_mute_suppressed_flag(),
+        move |snap| {
+            route_tx.send(snap);
+        },
+        move || {
+            if !is_capture_for_hp {
+                det_for_hp.on_focusrite_hotplug();
+            }
+        },
     );
 
     let (init_licks, init_lick_session) = LickModeState::new(practice_audio_io.clone());
@@ -762,7 +771,6 @@ pub fn run(
                     *shared = sink;
                 }
                 a.bias_route_worker.request_refresh();
-                a.inst_audio.request_refresh();
             }
             schedule_prefs_save(&app_i, true);
         }
@@ -774,31 +782,8 @@ pub fn run(
 
     let app_br = app.clone();
     let route_drain = route_ch.attach(move |snap| {
-        apply_bias_route_snapshot(&app_br, snap);
+        apply_bias_audio_snapshot(&app_br, snap);
     });
-
-    let rec_input_port_shared = app.borrow().rec_input_port_shared.clone();
-    let bias_output_sink_shared = app.borrow().bias_output_sink_shared.clone();
-    let tuner_suppress_unmute = app.borrow().core.tuner.bias_mute_suppressed_flag();
-    let route_worker_for_watch = app.borrow().bias_route_worker.clone();
-    let det_for_hotplug = app.borrow().core.inst_detect.clone();
-    let is_capture_mode = capture_mode;
-    let audio_io_for_watch = app.borrow().practice_audio_io.clone();
-    crate::bias_audio::start_bias_audio_route_watcher_with_adapter(
-        audio_io_for_watch,
-        rec_input_port_shared,
-        bias_output_sink_shared,
-        tuner_suppress_unmute,
-        move |_status| {
-            route_worker_for_watch.request_refresh();
-        },
-        move || {
-            if is_capture_mode {
-                return;
-            }
-            det_for_hotplug.on_focusrite_hotplug();
-        },
-    );
 
     let app_det = app.clone();
     let det_drain = det_ch.attach(move |ev| {
