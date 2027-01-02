@@ -660,11 +660,11 @@ impl ThemePalette {
     }
 }
 
-/// Builds the full token CSS payload (`:root` + pure-token `COMPONENT_CSS`).
-pub fn build_app_css(palette: &ThemePalette) -> String {
+/// Builds the full token CSS payload (`:root` + caller-supplied `component_css`).
+pub fn build_app_css(palette: &ThemePalette, component_css: &str) -> String {
     let mut css = palette.to_root_css();
     css.push('\n');
-    css.push_str(crate::ui::css::COMPONENT_CSS);
+    css.push_str(component_css);
     css
 }
 
@@ -718,7 +718,6 @@ pub fn read_omarchy_live_theme() -> (String, String, Option<ThemePalette>) {
 
 /// Loads a named Omarchy theme from `/usr/share/omarchy/themes/<slug>/colors.toml`,
 /// falling back to `fallback_toml` when absent.
-#[cfg(test)]
 pub fn load_named_omarchy_theme(slug: &str, fallback_toml: &str) -> ThemePalette {
     #[cfg(unix)]
     let raw = {

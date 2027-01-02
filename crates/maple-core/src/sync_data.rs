@@ -46,7 +46,7 @@ pub fn resolve_repo_dir_from(
     }
     if let Some(exe_path) = exe {
         let mut cur = exe_path.parent();
-        for _ in 0..4 {
+        for _ in 0..8 {
             if let Some(dir) = cur {
                 if dir.join("Cargo.toml").is_file() {
                     return Ok(dir.to_path_buf());
@@ -1213,6 +1213,20 @@ mod tests {
                 Some(&cwd_repo.0),
             ),
             Ok(cwd_repo.0.clone())
+        );
+
+        // 5b. Resolves workspace root from a deep member test binary path
+        //     (`target/debug/build/maple-core/<hash>/out/maple_core`).
+        let deep_exe = exe_repo
+            .0
+            .join("target/debug/build/maple-core/deadbeef/out/maple_core");
+        assert_eq!(
+            resolve_repo_dir_from(
+                make_env(None, None, None),
+                Some(&deep_exe),
+                Some(&cwd_repo.0)
+            ),
+            Ok(exe_repo.0.clone())
         );
 
         // 6. Returns Err when no candidate resolves (no hardcoded personal fallback).

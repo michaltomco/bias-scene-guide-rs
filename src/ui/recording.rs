@@ -3363,7 +3363,7 @@ mod tests {
     #[test]
     fn recording_plain_di_drawer_dispatches_only_dry_and_restore_switches() {
         use crate::instrument_detection::{DetectedInstrument, DetectionState};
-        use crate::setup_session::tests::{activate_preset, dry_library, recording_fixture};
+        use crate::setup_session::test_support::{activate_preset, dry_library, recording_fixture};
 
         crate::tab_view::tests::with_gtk_thread(|| {
             let fx = recording_fixture("plain_di_drawer");

@@ -21,21 +21,21 @@ class TestRustChecks(TempRepoTestCase):
         cases = [
             (
                 "bad-gtk",
-                "src/prefs.rs",
+                "crates/maple-core/src/prefs.rs",
                 "pub fn bad() {\n    let _ = gtk4::Application::default();\n}\n",
-                ("src/prefs.rs", ":2:", "gtk4::"),
+                ("crates/maple-core/src/prefs.rs", ":2:", "gtk4::"),
             ),
             (
                 "bad-libc",
-                "src/toolbar_dropdowns.rs",
+                "crates/maple-core/src/toolbar_dropdowns.rs",
                 "pub fn bad() -> i32 {\n    unsafe { libc::getpid() }\n}\n",
-                ("src/toolbar_dropdowns.rs", ":2:", "libc::"),
+                ("crates/maple-core/src/toolbar_dropdowns.rs", ":2:", "libc::"),
             ),
             (
                 "bad-proc",
-                "src/practice_groove.rs",
+                "crates/maple-core/src/practice_groove.rs",
                 'pub fn bad() {\n    let _ = std::process::Command::new("ls");\n}\n',
-                ("src/practice_groove.rs", ":11:", "std::process::Command"),
+                ("crates/maple-core/src/practice_groove.rs", ":11:", "std::process::Command"),
             ),
         ]
         for name, rel, snippet, expected in cases:
@@ -49,7 +49,7 @@ class TestRustChecks(TempRepoTestCase):
     def test_pure_domain_raw_byte_and_char_literals(self) -> None:
         ok_repo = self.make_repo("raw-byte-ok")
         write_file(
-            ok_repo / "src/prefs.rs",
+            ok_repo / "crates/maple-core/src/prefs.rs",
             """pub fn ok_literals() {
     let _b = br"x"; // gtk4::Application comment after raw byte string
     let _br = br#"hello"#; // libc::getpid comment after hashed raw byte string
@@ -63,14 +63,14 @@ class TestRustChecks(TempRepoTestCase):
 
         bad_repo = self.make_repo("char-bad-gtk")
         write_file(
-            bad_repo / "src/prefs.rs",
+            bad_repo / "crates/maple-core/src/prefs.rs",
             """pub fn bad_after_quote_char() {
     let _q = '"';
     let _ = gtk4::Application::default();
 }
 """,
         )
-        self.assert_checks_fail(bad_repo, "src/prefs.rs", ":3:", "gtk4::")
+        self.assert_checks_fail(bad_repo, "crates/maple-core/src/prefs.rs", ":3:", "gtk4::")
 
     def test_inner_clippy_allow_positive_and_negative(self) -> None:
         ok_repo = self.make_repo("clippy-allow-ok")
@@ -235,7 +235,7 @@ mod tests {
 """,
         )
         write_file(
-            ok_repo / "src/hypr.rs",
+            ok_repo / "crates/maple-core/src/hypr.rs",
             """pub fn detached() {
     let _ = std::process::Command::new("bias").spawn();
 }
@@ -1666,19 +1666,23 @@ fn bad_path_in_nested() {
 
     def test_pure_domain_directory_split_module(self) -> None:
         ok_repo = self.make_repo("pure-domain-dir-ok")
-        (ok_repo / "src/prefs.rs").unlink()
-        write_file(ok_repo / "src/prefs/mod.rs", "mod sub;\npub fn ok() {}\n")
-        write_file(ok_repo / "src/prefs/sub.rs", "pub fn helper() -> i32 { 1 }\n")
+        (ok_repo / "crates/maple-core/src/prefs.rs").unlink()
+        write_file(
+            ok_repo / "crates/maple-core/src/prefs/mod.rs", "mod sub;\npub fn ok() {}\n"
+        )
+        write_file(
+            ok_repo / "crates/maple-core/src/prefs/sub.rs", "pub fn helper() -> i32 { 1 }\n"
+        )
         self.assert_checks_pass(ok_repo)
 
         bad_repo = self.make_repo("pure-domain-dir-bad")
-        (bad_repo / "src/prefs.rs").unlink()
-        write_file(bad_repo / "src/prefs/mod.rs", "mod sub;\n")
+        (bad_repo / "crates/maple-core/src/prefs.rs").unlink()
+        write_file(bad_repo / "crates/maple-core/src/prefs/mod.rs", "mod sub;\n")
         write_file(
-            bad_repo / "src/prefs/sub.rs",
+            bad_repo / "crates/maple-core/src/prefs/sub.rs",
             "pub fn bad() {\n    let _ = gtk4::Application::default();\n}\n",
         )
-        self.assert_checks_fail(bad_repo, "src/prefs/sub.rs:2:", "gtk4::")
+        self.assert_checks_fail(bad_repo, "crates/maple-core/src/prefs/sub.rs:2:", "gtk4::")
 
         ws_bad_repo = self.make_repo("pure-domain-dir-ws-bad")
         write_file(
@@ -1689,7 +1693,7 @@ fn bad_path_in_nested() {
             ws_bad_repo / "crates/maple-core/Cargo.toml",
             '[package]\nname = "maple-core"\n',
         )
-        (ws_bad_repo / "src/prefs.rs").unlink()
+        (ws_bad_repo / "crates/maple-core/src/prefs.rs").unlink()
         write_file(ws_bad_repo / "crates/maple-core/src/prefs/mod.rs", "mod sub;\n")
         write_file(
             ws_bad_repo / "crates/maple-core/src/prefs/sub.rs",
@@ -1700,8 +1704,10 @@ fn bad_path_in_nested() {
         )
 
         missing_repo = self.make_repo("pure-domain-dir-missing")
-        (missing_repo / "src/prefs.rs").unlink()
-        self.assert_checks_fail(missing_repo, "src/prefs.rs: missing pure-domain module")
+        (missing_repo / "crates/maple-core/src/prefs.rs").unlink()
+        self.assert_checks_fail(
+            missing_repo, "crates/maple-core/src/prefs.rs: missing pure-domain module"
+        )
 
     def test_recording_ui_directory_split_module(self) -> None:
         repo = self.make_repo("recording-ui-dir-bad")

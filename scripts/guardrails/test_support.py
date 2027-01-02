@@ -44,7 +44,7 @@ Ignore https://example.com/nope.md and `<placeholder>.md`.
     for rel in PURE_DOMAIN_MODULES:
         write_file(repo_root / rel, "")
     write_file(
-        repo_root / "src/practice_groove.rs",
+        repo_root / "crates/maple-core/src/practice_groove.rs",
         """//! Pure-Rust groove analysis DSP.
 //! Zero `gtk4`, `libc`, or `std::process::Command` dependencies.
 /// Also mentions `gtk4::Widget` and `libc::c_int` in doc comments.

@@ -28,7 +28,7 @@ mod tuner_view;
 
 use build_player::*;
 use channel::{MainThreadChannel, MainThreadDrain};
-#[allow(unused_imports)] // Loaded via theme::build_app_css in run.rs.
+#[allow(unused_imports)] // Loaded via ui::css::build_app_css in run.rs.
 use css::*;
 use dropdowns::*;
 use edit_drawer::*;

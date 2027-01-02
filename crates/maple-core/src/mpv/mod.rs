@@ -687,6 +687,12 @@ impl MpvPlayer {
     }
 }
 
+impl Default for MpvPlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,53 +1,18 @@
-mod app_state;
-mod audio_codec;
-mod audio_io;
-mod audio_settings;
-mod bias_audio;
-mod bias_library;
-mod click_audio;
-mod count_in;
-mod ffmpeg_decoder;
-mod focusrite_control;
-mod gp_parser;
-mod hypr;
 mod icons;
-mod instrument_detection;
-mod instrument_detector;
-mod lick_library;
-mod metronome;
-mod midi;
-mod mpv;
-mod playback_coordinator;
-mod practice_groove;
-mod practice_rec;
-mod practice_routine;
-mod prefs;
-mod preset_set_editor;
-mod rec_controller;
-mod rec_store;
-mod recall_buffer;
-mod repertoire;
-mod retune;
-mod setup_session;
-mod song_bundle;
-mod song_catalog;
-mod song_picker;
-mod stems;
-mod sync_data;
-mod tab_info;
-mod tab_sync;
-pub mod tab_timing;
 mod tab_view;
-mod tabs_converter;
-mod tabs_session;
-mod tabs_sourcing;
-mod theme;
-mod toolbar_dropdowns;
-mod tuner;
-mod tuner_session;
 mod ui;
-mod util;
 mod waveform;
+
+pub use maple_core::tab_timing;
+use maple_core::{
+    app_state, audio_codec, audio_io, audio_settings, bias_audio, bias_library, click_audio,
+    count_in, ffmpeg_decoder, focusrite_control, gp_parser, hypr, instrument_detection,
+    instrument_detector, lick_library, metronome, midi, mpv, playback_coordinator, practice_groove,
+    practice_rec, practice_routine, prefs, preset_set_editor, rec_controller, rec_store,
+    recall_buffer, repertoire, retune, setup_session, song_bundle, song_catalog, song_picker,
+    stems, sync_data, tab_info, tab_sync, tabs_converter, tabs_session, tabs_sourcing, theme,
+    toolbar_dropdowns, tuner, tuner_session, util,
+};
 
 use serde_json::json;
 use std::fs;

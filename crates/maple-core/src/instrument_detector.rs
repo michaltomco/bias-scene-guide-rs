@@ -362,8 +362,8 @@ impl InstrumentDetector {
     }
 
     /// Seed the detector without starting a background capture in GTK tests.
-    #[cfg(test)]
-    pub(crate) fn seed_active_for_test(&self, inst: DetectedInstrument) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn seed_active_for_test(&self, inst: DetectedInstrument) {
         let mut g = self.shared.lock().unwrap();
         g.machine = DetectorStateMachine::new(true, true);
         g.machine.seed_effective_instrument(Some(inst));

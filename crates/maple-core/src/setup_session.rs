@@ -1824,20 +1824,19 @@ impl SetupSession {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
     use super::*;
-    use crate::song_catalog::{PresetSetOrigin, Timelines};
     use std::fs;
 
-    pub(crate) struct TempFixture {
-        pub(crate) dir: PathBuf,
-        catalog: SongCatalog,
-        pub(crate) presets: Vec<PresetInfo>,
+    pub struct TempFixture {
+        pub dir: PathBuf,
+        pub(crate) catalog: SongCatalog,
+        pub presets: Vec<PresetInfo>,
     }
 
     impl TempFixture {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "maple_setup_session_{}_{}_{}",
                 name,
@@ -1944,7 +1943,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn activate_preset(
+    pub fn activate_preset(
         session: &mut SetupSession,
         fx: &TempFixture,
         song_slug: &str,
@@ -1963,6 +1962,34 @@ pub(crate) mod tests {
             resolve_bias_scene,
         )
     }
+
+    pub fn recording_fixture(name: &str) -> TempFixture {
+        let mut fx = TempFixture::new(name);
+        fx.presets.push(PresetInfo {
+            name: "Plain Dry DI".into(),
+            uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+            bank: "AI Bass".into(),
+        });
+        fx
+    }
+
+    pub fn dry_library(fx: &TempFixture) -> RecordingMidiLibrary {
+        (
+            fx.presets.clone(),
+            std::collections::HashMap::from([(
+                crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
+                14,
+            )]),
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::test_support::{TempFixture, activate_preset, dry_library, recording_fixture};
+    use super::*;
+    use crate::song_catalog::{PresetSetOrigin, Timelines};
+    use std::fs;
 
     fn activate_set(
         session: &mut SetupSession,
@@ -3214,26 +3241,6 @@ pub(crate) mod tests {
         let _ = fx.catalog.update_tabs_offset("pneuma", 1.25).unwrap();
         assert!(session.refresh_active_song_tabs(&fx.catalog));
         assert!((session.song().unwrap().tabs.offset - 1.25).abs() < 1e-6);
-    }
-
-    pub(crate) fn recording_fixture(name: &str) -> TempFixture {
-        let mut fx = TempFixture::new(name);
-        fx.presets.push(PresetInfo {
-            name: "Plain Dry DI".into(),
-            uuid: crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
-            bank: "AI Bass".into(),
-        });
-        fx
-    }
-
-    pub(crate) fn dry_library(fx: &TempFixture) -> RecordingMidiLibrary {
-        (
-            fx.presets.clone(),
-            std::collections::HashMap::from([(
-                crate::bias_library::PLAIN_DRY_PRESET_UUID.into(),
-                14,
-            )]),
-        )
     }
 
     const BIAS_RUNNING: bool = true;
