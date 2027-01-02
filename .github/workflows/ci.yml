@@ -17,6 +17,7 @@ jobs:
             libgtk-4-dev \
             libpango1.0-dev \
             libcairo2-dev \
+            mold \
             pkg-config \
             python3-numpy \
             python3-scipy \
