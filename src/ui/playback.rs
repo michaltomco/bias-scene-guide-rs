@@ -108,6 +108,16 @@ fn flush(runtime: &RefCell<shell::UiRuntime>, app: &Rc<RefCell<App>>) {
         }
     }
     runtime.borrow_mut().playback.flushing = false;
+    let should_flush_reload = {
+        let a = app.borrow();
+        !a.pb().playing
+            && !a.rec_running()
+            && !is_practice_capturing(&a)
+            && a.core.has_pending_catalog_reload()
+    };
+    if should_flush_reload {
+        flush_deferred_catalog_reload(app);
+    }
 }
 
 #[derive(Default)]
