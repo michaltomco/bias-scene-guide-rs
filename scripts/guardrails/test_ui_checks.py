@@ -427,6 +427,81 @@ pub fn prod() {
         )
         self.assertNotIn("src/ui/sample.rs:3:", out)
 
+    def test_workspace_member_disallowed_methods_and_ui_scope(self) -> None:
+        repo = self.make_repo("ws-member-ui-rules")
+        write_file(
+            repo / "Cargo.toml",
+            """[workspace]
+members = ["crates/maple-core"]
+
+[package]
+name = "maple"
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/Cargo.toml",
+            '[package]\nname = "maple-core"\n',
+        )
+        write_file(
+            repo / "crates/maple-core/src/bad.rs",
+            """// Trying to bypass disallowed_methods in a workspace member crate
+#[allow(clippy::disallowed_methods)]
+pub fn bad() {}
+""",
+        )
+        # Non-UI crate files under crates/*/src/ui/ must not trigger root src/ui checks.
+        write_file(
+            repo / "crates/maple-core/src/ui/data.rs",
+            'pub fn sym() -> &\'static str { "▶" }\n',
+        )
+        # Root src/ui theme check still runs in a workspace repo.
+        write_file(
+            repo / "src/ui/css.rs",
+            'pub(super) const COMPONENT_CSS: &str = r#"\n.x { color: #123456; }\n"#;\n',
+        )
+        out = self.assert_checks_fail(
+            repo,
+            "crates/maple-core/src/bad.rs:2:",
+            "unauthorized #[allow(clippy::disallowed_methods)]",
+            "src/ui/css.rs:2:",
+            "raw hex color",
+        )
+        self.assertNotIn("crates/maple-core/src/ui/data.rs", out)
+
+    def test_sibling_test_files_ignored_by_prod_ui_checks(self) -> None:
+        repo = self.make_repo("sibling-ui-tests-ok")
+        write_file(
+            repo / "GLOSSARY.md",
+            "**Song**\n_Avoid_: track file\n",
+        )
+        write_file(
+            repo / "src/ui/panel.rs",
+            """pub fn ok() -> &'static str {
+    "Ready"
+}
+
+#[cfg(test)]
+#[path = "panel_tests.rs"]
+mod tests;
+""",
+        )
+        write_file(
+            repo / "src/ui/panel_tests.rs",
+            """#[test]
+fn ui_prod_checks_skip_sibling_test_file() {
+    let _ = "▶";
+    let _ = "track file";
+    let _ = HelpSpec { title: "Click the button to start" };
+    let _ = switch_row("A very long test switch label with many words", false, None, ctx, |_| {});
+    let _ = action_btn("Much Too Long For A Button", None, ButtonVariant::Action, None, ctx);
+    let g = app.borrow_mut();
+    other_fn(app);
+    drop(g);
+}
+""",
+        )
+        self.assert_checks_pass(repo)
+
 
 if __name__ == "__main__":
     unittest.main()

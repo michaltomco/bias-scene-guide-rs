@@ -1400,6 +1400,341 @@ mod tests {
         ok_res = run_cmd([CHECK_GUARDRAILS, ok_repo])
         self.assertEqual(ok_res.returncode, 0, msg=ok_res.stderr)
 
+    def test_workspace_member_rust_violations_caught(self) -> None:
+        repo = self.make_repo("ws-member-rust-violations")
+        write_file(
+            repo / "Cargo.toml",
+            """[workspace]
+members = ["crates/*"]
+
+[package]
+name = "maple"
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/Cargo.toml",
+            '[package]\nname = "maple-core"\n',
+        )
+        write_file(
+            repo / "crates/maple-core/src/prefs.rs",
+            "pub fn bad() {\n    let _ = gtk4::Application::default();\n}\n",
+        )
+        write_file(
+            repo / "crates/maple-core/src/lib.rs",
+            """#![allow(clippy::too_many_arguments)]
+#[allow(clippy::needless_return)]
+pub fn bad() {}
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/src/spawner.rs",
+            'pub fn go() {\n    let _ = std::process::Command::new("ls").spawn();\n}\n',
+        )
+        write_file(
+            repo / "crates/maple-core/src/unix_dead.rs",
+            """fn unix_only_helper() {}
+#[cfg(unix)]
+pub fn run() {
+    unix_only_helper();
+}
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/src/unix_imp.rs",
+            """use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+pub fn run(p: &PermissionsExt) {}
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/src/unix_helper.rs",
+            """#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    fn unix_helper() {}
+
+    #[test]
+    fn bad_test() {
+        unix_helper();
+    }
+}
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/src/win.rs",
+            """#[cfg(windows)]
+pub fn f() -> i32 {
+    return 1;
+}
+""",
+        )
+        write_file(
+            repo / "crates/maple-core/src/test_paths.rs",
+            """#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    #[test]
+    fn bad_path() {
+        let _ = PathBuf::from("/tmp/foo");
+    }
+}
+""",
+        )
+        self.assert_checks_fail(
+            repo,
+            "crates/maple-core/src/prefs.rs:2:",
+            "gtk4::",
+            "crates/maple-core/src/lib.rs:1:",
+            "inner Clippy allow",
+            "crates/maple-core/src/lib.rs:2:",
+            "outer Clippy allow",
+            "crates/maple-core/src/spawner.rs:2:",
+            "PR_SET_PDEATHSIG",
+            "crates/maple-core/src/unix_dead.rs:1:",
+            "unix_only_helper",
+            "crates/maple-core/src/unix_imp.rs:1:",
+            "PermissionsExt",
+            "crates/maple-core/src/unix_helper.rs:7:",
+            "unix_helper",
+            "crates/maple-core/src/win.rs:3:",
+            "needless trailing return",
+            "crates/maple-core/src/test_paths.rs:6:",
+            "/tmp/foo",
+        )
+
+    def test_workspace_explicit_member_and_single_crate_fallback(self) -> None:
+        ws_repo = self.make_repo("ws-explicit-member")
+        write_file(
+            ws_repo / "Cargo.toml",
+            """[workspace]
+members = ["crates/maple-core"]
+
+[package]
+name = "maple"
+""",
+        )
+        write_file(
+            ws_repo / "crates/maple-core/Cargo.toml",
+            '[package]\nname = "maple-core"\n',
+        )
+        write_file(
+            ws_repo / "crates/maple-core/src/bad.rs",
+            "#![allow(clippy::all)]\npub fn f() {}\n",
+        )
+        self.assert_checks_fail(ws_repo, "crates/maple-core/src/bad.rs:1:", "inner Clippy allow")
+
+        single_repo = self.make_repo("single-crate-cargo")
+        write_file(single_repo / "Cargo.toml", '[package]\nname = "maple"\n')
+        self.assert_checks_pass(single_repo)
+
+    def test_sibling_test_files_skip_prod_checks_and_enforce_test_checks(self) -> None:
+        # 1. Valid sibling test files: prod-only violations inside them must NOT fire.
+        ok_repo = self.make_repo("sibling-tests-prod-skip")
+        write_file(
+            ok_repo / "src/alpha.rs",
+            """pub fn ok() {}
+
+#[cfg(test)]
+#[path = "alpha_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "alpha_unix_tests.rs"]
+mod unix_tests;
+""",
+        )
+        write_file(
+            ok_repo / "src/alpha_tests.rs",
+            """use std::process::Command;
+
+#[test]
+fn spawns_without_pdeathsig_in_sibling_test() {
+    let _ = Command::new("ls").spawn();
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_path_allowed_when_gated() {
+    let _ = std::path::PathBuf::from("/tmp/ok");
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/alpha_unix_tests.rs",
+            """#[test]
+fn unix_path_allowed_when_parent_decl_is_unix_gated() {
+    let _ = std::path::PathBuf::from("/tmp/unix-only");
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/beta/mod.rs",
+            """pub fn ok() {}
+
+#[cfg(test)]
+mod tests;
+""",
+        )
+        write_file(
+            ok_repo / "src/beta/tests/mod.rs",
+            """mod helpers;
+
+#[test]
+fn calls_helper() {
+    helpers::spawn_helper();
+}
+""",
+        )
+        write_file(
+            ok_repo / "src/beta/tests/helpers.rs",
+            """pub fn spawn_helper() {
+    let _ = std::process::Command::new("ls").spawn();
+}
+""",
+        )
+        self.assert_checks_pass(ok_repo)
+
+        # 2. Test-only violations inside sibling test files (both #[path = "..."] in either
+        # attribute order, mod tests;, and nested submodule) MUST fire.
+        bad_repo = self.make_repo("sibling-tests-violations")
+        write_file(
+            bad_repo / "src/one.rs",
+            """pub fn ok() {}
+
+#[path = "one_tests.rs"]
+#[cfg(test)]
+mod tests;
+""",
+        )
+        write_file(
+            bad_repo / "src/one_tests.rs",
+            """use std::os::unix::fs::PermissionsExt;
+
+#[cfg(unix)]
+fn unix_only_test_helper() {}
+
+#[cfg(unix)]
+fn uses_unix_imp(_: &PermissionsExt) {}
+
+#[test]
+fn bad_path_and_helper() {
+    let _ = std::path::PathBuf::from("/tmp/from-path-attr");
+    unix_only_test_helper();
+}
+""",
+        )
+        write_file(
+            bad_repo / "src/two.rs",
+            """pub fn ok() {}
+
+#[cfg(test)]
+mod tests;
+""",
+        )
+        write_file(
+            bad_repo / "src/two/tests.rs",
+            """mod nested;
+
+#[test]
+fn bad_path_in_dir_test() {
+    let _ = std::path::Path::new("/etc/hosts");
+}
+""",
+        )
+        write_file(
+            bad_repo / "src/two/nested.rs",
+            """#[test]
+fn bad_path_in_nested() {
+    let _ = Some("/var/tmp/bad");
+}
+""",
+        )
+        self.assert_checks_fail(
+            bad_repo,
+            "src/one_tests.rs:1:",
+            "PermissionsExt",
+            "src/one_tests.rs:11:",
+            "/tmp/from-path-attr",
+            "src/one_tests.rs:10:",
+            "unix_only_test_helper",
+            "src/two/tests.rs:5:",
+            "/etc/hosts",
+            "src/two/nested.rs:3:",
+            "/var/tmp/bad",
+        )
+
+    def test_pure_domain_directory_split_module(self) -> None:
+        ok_repo = self.make_repo("pure-domain-dir-ok")
+        (ok_repo / "src/prefs.rs").unlink()
+        write_file(ok_repo / "src/prefs/mod.rs", "mod sub;\npub fn ok() {}\n")
+        write_file(ok_repo / "src/prefs/sub.rs", "pub fn helper() -> i32 { 1 }\n")
+        self.assert_checks_pass(ok_repo)
+
+        bad_repo = self.make_repo("pure-domain-dir-bad")
+        (bad_repo / "src/prefs.rs").unlink()
+        write_file(bad_repo / "src/prefs/mod.rs", "mod sub;\n")
+        write_file(
+            bad_repo / "src/prefs/sub.rs",
+            "pub fn bad() {\n    let _ = gtk4::Application::default();\n}\n",
+        )
+        self.assert_checks_fail(bad_repo, "src/prefs/sub.rs:2:", "gtk4::")
+
+        ws_bad_repo = self.make_repo("pure-domain-dir-ws-bad")
+        write_file(
+            ws_bad_repo / "Cargo.toml",
+            '[workspace]\nmembers = ["crates/maple-core"]\n[package]\nname = "maple"\n',
+        )
+        write_file(
+            ws_bad_repo / "crates/maple-core/Cargo.toml",
+            '[package]\nname = "maple-core"\n',
+        )
+        (ws_bad_repo / "src/prefs.rs").unlink()
+        write_file(ws_bad_repo / "crates/maple-core/src/prefs/mod.rs", "mod sub;\n")
+        write_file(
+            ws_bad_repo / "crates/maple-core/src/prefs/sub.rs",
+            "pub fn bad() {\n    let _ = libc::getpid();\n}\n",
+        )
+        self.assert_checks_fail(
+            ws_bad_repo, "crates/maple-core/src/prefs/sub.rs:2:", "libc::"
+        )
+
+        missing_repo = self.make_repo("pure-domain-dir-missing")
+        (missing_repo / "src/prefs.rs").unlink()
+        self.assert_checks_fail(missing_repo, "src/prefs.rs: missing pure-domain module")
+
+    def test_recording_ui_directory_split_module(self) -> None:
+        repo = self.make_repo("recording-ui-dir-bad")
+        write_file(
+            repo / "src/ui/recording/mod.rs",
+            "mod actions;\n\n#[cfg(test)]\nmod tests;\n",
+        )
+        write_file(
+            repo / "src/ui/recording/actions.rs",
+            """pub fn bad(app: &AppHandle, bx: &gtk4::Box) {
+    let mut a = app.borrow_mut();
+    clear_box(bx);
+    a.dirty = true;
+}
+""",
+        )
+        write_file(
+            repo / "src/ui/recording/tests.rs",
+            """#[test]
+fn allowed_in_sibling_test_file() {
+    let mut a = app.borrow_mut();
+    clear_box(bx);
+    a.dirty = true;
+}
+""",
+        )
+        out = self.assert_checks_fail(
+            repo,
+            "src/ui/recording/actions.rs:3:",
+            "clear_box",
+        )
+        self.assertNotIn("src/ui/recording/tests.rs", out)
+
 
 if __name__ == "__main__":
     unittest.main()

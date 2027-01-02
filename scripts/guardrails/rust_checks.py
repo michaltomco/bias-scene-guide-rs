@@ -249,20 +249,40 @@ def check_pure_domain_modules(
     ctx: ScanContext | None = None,
 ) -> None:
     scan = ctx if ctx is not None else ScanContext(repo_root)
+    member_dirs = scan.workspace_member_dirs()
     for rel in modules:
-        path = repo_root / rel
-        if not path.is_file():
+        candidates = [repo_root / rel]
+        if rel.startswith("src/"):
+            candidates.extend(member / rel for member in member_dirs)
+        matched: list[pathlib.Path] = []
+        seen: set[pathlib.Path] = set()
+        for cand in candidates:
+            if cand.is_file():
+                resolved = cand.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    matched.append(cand)
+            dir_cand = cand.with_suffix("") if cand.suffix == ".rs" else cand
+            if dir_cand.is_dir():
+                for sub in sorted(dir_cand.rglob("*.rs")):
+                    resolved = sub.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        matched.append(sub)
+        if not matched:
             out_errors.append(f"{rel}: missing pure-domain module")
             continue
-        stripped = scan.stripped(path)
-        for line_no, line in enumerate(stripped.splitlines(), start=1):
-            for pattern in FORBIDDEN_PATTERNS:
-                match = pattern.search(line)
-                if match:
-                    out_errors.append(
-                        f"{rel}:{line_no}: forbidden dependency '{match.group(0)}' in pure-domain module"
-                    )
-                    break
+        for path in matched:
+            path_rel = path.relative_to(repo_root).as_posix()
+            stripped = scan.stripped(path)
+            for line_no, line in enumerate(stripped.splitlines(), start=1):
+                for pattern in FORBIDDEN_PATTERNS:
+                    match = pattern.search(line)
+                    if match:
+                        out_errors.append(
+                            f"{path_rel}:{line_no}: forbidden dependency '{match.group(0)}' in pure-domain module"
+                        )
+                        break
 
 
 def check_inner_clippy_allows(
@@ -597,6 +617,11 @@ def check_cfg_unix_imports(
         rel = path.relative_to(repo_root).as_posix()
         masked = scan.masked(path)
 
+        if scan.is_sibling_test_file(path):
+            if not scan.is_unix_gated_test_file(path):
+                _check_scope_unix_imports(rel, masked, 0, masked, out_errors, scan=scan)
+            continue
+
         # 1. Production scope (outside #[cfg(test)] items).
         prod = scan.masked_prod(path)
         _check_scope_unix_imports(
@@ -673,15 +698,30 @@ def check_cfg_unix_test_helpers(
     if not files:
         return
 
-    file_masked: list[tuple[str, str, list[tuple[int, int]]]] = []
+    file_masked: list[tuple[str, str, list[tuple[int, int]], bool]] = []
     unix_test_helpers: set[str] = set()
     ungated_defs: set[str] = set()
 
     for path in files:
         rel = path.relative_to(repo_root).as_posix()
         masked = scan.masked(path)
+        if scan.is_sibling_test_file(path):
+            is_unix = scan.is_unix_gated_test_file(path)
+            cfg_test_spans = [(0, len(masked))] if masked else []
+            file_masked.append((rel, masked, cfg_test_spans, is_unix))
+            if is_unix:
+                _collect_unix_helper_names(masked, unix_test_helpers)
+            else:
+                unix_spans = find_cfg_item_spans(masked, CFG_UNIX_OR_ALL_TEST_UNIX_RE)
+                non_unix_region = blank_spans(masked, unix_spans)
+                for m in ITEM_DEF_RE.finditer(non_unix_region):
+                    ungated_defs.add(m.group(1))
+                for us, ue in unix_spans:
+                    _collect_unix_helper_names(masked[us:ue], unix_test_helpers)
+            continue
+
         cfg_test_spans = scan.cfg_spans(masked, CFG_TEST_RE, allow_field=True)
-        file_masked.append((rel, masked, cfg_test_spans))
+        file_masked.append((rel, masked, cfg_test_spans, False))
 
         # Production non-unix defs satisfy cross-platform name lookups.
         prod = scan.masked_prod(path)
@@ -717,7 +757,9 @@ def check_cfg_unix_test_helpers(
         name: re.compile(r"\b" + re.escape(name) + r"\b") for name in gated_helpers
     }
 
-    for rel, masked, cfg_test_spans in file_masked:
+    for rel, masked, cfg_test_spans, is_unix_file in file_masked:
+        if is_unix_file:
+            continue
         for ts, te in cfg_test_spans:
             if _has_unix_gate_attr(_preceding_outer_attrs(masked, ts)):
                 continue
@@ -948,38 +990,48 @@ def check_recording_ui_borrow_mut_rebuilds(
     repo_root: pathlib.Path, out_errors: list[str], *, ctx: ScanContext | None = None
 ) -> None:
     """Reject Recording Mode UI rebuild or box-clearing calls while a borrow_mut guard is live."""
-    path = repo_root / "src" / "ui" / "recording.rs"
-    if not path.is_file():
+    targets: list[pathlib.Path] = []
+    rec_file = repo_root / "src" / "ui" / "recording.rs"
+    if rec_file.is_file():
+        targets.append(rec_file)
+    rec_dir = repo_root / "src" / "ui" / "recording"
+    if rec_dir.is_dir():
+        targets.extend(sorted(rec_dir.rglob("*.rs")))
+    if not targets:
         return
     scan = ctx if ctx is not None else ScanContext(repo_root)
-    rel = path.relative_to(repo_root).as_posix()
-    prod = scan.masked_prod(path)
+    for path in targets:
+        rel = path.relative_to(repo_root).as_posix()
+        prod = scan.masked_prod(path)
 
-    def _on_call(
-        call_name: str,
-        open_paren_idx: int,
-        is_method: bool,
-        active_guards: list[_BorrowGuard],
-    ) -> None:
-        if (not is_method and call_name in RECORDING_UI_REBUILD_HELPERS) or (
-            is_method and call_name in RECORDING_UI_BOX_CLEAR_METHODS
-        ):
-            call_line = prod.count("\n", 0, open_paren_idx) + 1
-            guard = active_guards[-1]
-            out_errors.append(
-                f"{rel}:{call_line}: Recording Mode helper '{call_name}(...)' called while "
-                f"'{guard.guard}' holds {guard.handle}.{guard.method}() from line {guard.line}; "
-                f"scope/drop '{guard.guard}' or defer the rebuild"
-            )
+        def _on_call(
+            call_name: str,
+            open_paren_idx: int,
+            is_method: bool,
+            active_guards: list[_BorrowGuard],
+            *,
+            _rel: str = rel,
+            _prod: str = prod,
+        ) -> None:
+            if (not is_method and call_name in RECORDING_UI_REBUILD_HELPERS) or (
+                is_method and call_name in RECORDING_UI_BOX_CLEAR_METHODS
+            ):
+                call_line = _prod.count("\n", 0, open_paren_idx) + 1
+                guard = active_guards[-1]
+                out_errors.append(
+                    f"{_rel}:{call_line}: Recording Mode helper '{call_name}(...)' called while "
+                    f"'{guard.guard}' holds {guard.handle}.{guard.method}() from line {guard.line}; "
+                    f"scope/drop '{guard.guard}' or defer the rebuild"
+                )
 
-    _scan_scoped_borrow_calls(
-        prod,
-        0,
-        len(prod),
-        methods=frozenset({"borrow_mut"}),
-        defer_callbacks=True,
-        on_call=_on_call,
-    )
+        _scan_scoped_borrow_calls(
+            prod,
+            0,
+            len(prod),
+            methods=frozenset({"borrow_mut"}),
+            defer_callbacks=True,
+            on_call=_on_call,
+        )
 
 def _update_delimiter_depths(
     ch: str, brace_depth: int, paren_depth: int, bracket_depth: int
@@ -1165,16 +1217,23 @@ def check_ungated_unix_test_paths(
     for path in scan.iter_rs_files("src"):
         rel = path.relative_to(repo_root).as_posix()
         stripped = scan.stripped(path)
-        for span_start, span_end in scan.cfg_spans(
-            stripped, CFG_TEST_RE, allow_field=True
-        ):
-            outer_attrs = (
-                _preceding_outer_attrs(stripped, span_start)
-                + "\n"
-                + _leading_outer_attrs_in_span(stripped, span_start, span_end)
-            )
-            if CFG_UNIX_ITEM_RE.search(outer_attrs):
+        if scan.is_sibling_test_file(path):
+            if scan.is_unix_gated_test_file(path):
                 continue
+            test_spans = [(0, len(stripped))]
+            is_sibling = True
+        else:
+            test_spans = scan.cfg_spans(stripped, CFG_TEST_RE, allow_field=True)
+            is_sibling = False
+        for span_start, span_end in test_spans:
+            if not is_sibling:
+                outer_attrs = (
+                    _preceding_outer_attrs(stripped, span_start)
+                    + "\n"
+                    + _leading_outer_attrs_in_span(stripped, span_start, span_end)
+                )
+                if CFG_UNIX_ITEM_RE.search(outer_attrs):
+                    continue
             span_src = stripped[span_start:span_end]
             unix_subspans = find_cfg_item_spans(
                 span_src, CFG_UNIX_ITEM_RE, allow_field=True
