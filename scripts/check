@@ -17,19 +17,34 @@ if [[ "${1:-}" == "--print-target-dir" ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "--print-linux-rustflags" ]]; then
+  maple_print_linux_rustflags
+  exit 0
+fi
+
 resolve_test_cmd() {
   local mode="${1:-quiet}"
+  local use_nextest=0
+  local -a base_cmd=(cargo test --locked)
+  if [[ -z "${MAPLE_USE_CARGO_TEST:-}" || "${MAPLE_USE_CARGO_TEST}" == "0" ]] && command -v cargo-nextest >/dev/null 2>&1; then
+    use_nextest=1
+    base_cmd=(cargo nextest run --locked)
+  fi
   if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
-    TEST_CMD=(cargo test --locked)
+    TEST_CMD=("${base_cmd[@]}")
   elif command -v xvfb-run >/dev/null 2>&1; then
-    TEST_CMD=(xvfb-run -a cargo test --locked)
+    TEST_CMD=(xvfb-run -a "${base_cmd[@]}")
   else
     echo "error: no display server (DISPLAY or WAYLAND_DISPLAY) and xvfb-run is not installed (install xorg-server-xvfb)" >&2
     return 1
   fi
   case "$mode" in
     quiet)
-      TEST_CMD+=(-q)
+      if [[ "$use_nextest" == "1" ]]; then
+        TEST_CMD+=(--cargo-quiet --status-level fail)
+      else
+        TEST_CMD+=(-q)
+      fi
       ;;
     verbose)
       ;;
@@ -111,13 +126,15 @@ if [[ "${1:-}" == "--ruff" ]]; then
 fi
 
 if [[ "${1:-}" == "--check" ]]; then
-  exec cargo check --locked --all-targets
+  shift
+  exec cargo check --locked --all-targets "$@"
 fi
 
 if [[ "${1:-}" == "--fast" ]]; then
+  shift
   cargo fmt --check
   ./scripts/check-guardrails
-  cargo clippy --locked --all-targets -- -D warnings
+  cargo clippy --locked --all-targets "$@" -- -D warnings
   exit 0
 fi
 
