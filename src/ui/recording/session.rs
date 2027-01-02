@@ -250,40 +250,23 @@ pub(in crate::ui) fn apply_record_launch_request(app: &Rc<RefCell<App>>, req: Re
 pub(in crate::ui) enum CtlIpcCommand {
     Record(RecordLaunchRequest),
     BiasOutput { sink: String },
+    Reload { slug: Option<String> },
 }
 
 fn dispatch_ctl_ipc_line(line: &str, on_cmd: &(impl Fn(CtlIpcCommand) + Send + 'static)) {
-    if !line.trim().is_empty()
-        && let Ok(v) = serde_json::from_str::<Value>(line)
-    {
-        match v.get("cmd").and_then(|c| c.as_str()) {
-            Some("record") => {
-                let slug = v
-                    .get("slug")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
-                let explicit_dir = v
-                    .get("dir")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from);
-                on_cmd(CtlIpcCommand::Record(RecordLaunchRequest {
-                    slug,
-                    explicit_dir,
-                }));
-            }
-            Some("bias_output") => {
-                let sink = v
-                    .get("sink")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                on_cmd(CtlIpcCommand::BiasOutput { sink });
-            }
-            _ => {}
+    let Some(wire_cmd) = maple_core::ctl_ipc::parse_ctl_ipc_line(line) else {
+        return;
+    };
+    let cmd = match wire_cmd {
+        maple_core::ctl_ipc::CtlIpcCommand::Record { slug, explicit_dir } => {
+            CtlIpcCommand::Record(RecordLaunchRequest { slug, explicit_dir })
         }
-    }
+        maple_core::ctl_ipc::CtlIpcCommand::BiasOutput { sink } => {
+            CtlIpcCommand::BiasOutput { sink }
+        }
+        maple_core::ctl_ipc::CtlIpcCommand::Reload { slug } => CtlIpcCommand::Reload { slug },
+    };
+    on_cmd(cmd);
 }
 
 #[cfg(unix)]

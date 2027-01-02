@@ -1335,3 +1335,133 @@ fn headless_instrument_detection_switch_updates_tabs_part_preferred_and_fallback
     );
     assert_eq!(player_load_count(&fallback_state), fallback_loads);
 }
+
+#[test]
+fn headless_reload_catalog_non_matching_slug_refreshes_catalog_only() {
+    let root = TempDir::new("reload-non-matching");
+    let (_tmp, mut state) = make_headless_state_with_tabs(&root.0, serde_json::json!({}));
+    let _ = activate_song_default(&mut state, "song-a");
+    let loads_before = player_load_count(&state);
+
+    let plan = state.reload_catalog(Some("song-b"));
+    assert!(plan.catalog_error.is_none());
+    assert!(plan.refresh_songs_dialog);
+    assert!(!plan.active_song_reloaded);
+    assert!(!plan.active_song_removed);
+    assert!(!plan.audio_reloaded);
+    assert!(plan.tabs_plan.is_none());
+    assert_eq!(player_load_count(&state), loads_before);
+}
+
+#[test]
+fn headless_reload_catalog_attaches_tabs_updates_anchors_loops_and_markers() {
+    let root = TempDir::new("reload-attach-tabs");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    assert!(!state.tabs_session.has_real_score());
+    let loads_before = player_load_count(&state);
+
+    // Copy/create a real minimal GP file for song-a using the same helper as seed_catalog_with_tabs.
+    let tabs_root = TempDir::new("reload-gp-src");
+    let _ = seed_catalog_with_tabs(&tabs_root.0, serde_json::json!({}));
+    let src_gp = tabs_root.0.join("songs/song-a/tab.gp");
+    let dst_gp = root.0.join("songs/song-a/tab.gp");
+    fs::copy(&src_gp, &dst_gp).expect("copy gp fixture");
+
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    json["songs"][0]["tabs"] = serde_json::json!({
+        "file": "song-a/tab.gp",
+        "default_part": 1,
+        "offset": 0.25,
+        "sync_anchors": [{ "bar": 1, "pass": 1, "time": 0.25 }]
+    });
+    json["songs"][0]["timelines"] = serde_json::json!({
+        "bass": [{ "time": 12.0, "scene": 2, "label": "Chorus" }],
+        "guitar": []
+    });
+    json["songs"][0]["loops"] = serde_json::json!([
+        { "id": "loop-1", "name": "Intro", "start_s": 1.0, "end_s": 8.0 }
+    ]);
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+
+    let plan = state.reload_catalog(Some("song-a"));
+    assert!(plan.catalog_error.is_none());
+    assert!(plan.refresh_songs_dialog);
+    assert!(plan.active_song_reloaded);
+    assert!(!plan.active_song_removed);
+    assert!(!plan.audio_reloaded);
+    assert!(plan.tabs_plan.is_some());
+    assert!(plan.playback.is_some());
+    assert!(plan.refresh_player_widgets);
+    assert!(plan.auto_btn_sensitive);
+    assert_eq!(player_load_count(&state), loads_before);
+    assert!(state.tabs_session.has_real_score());
+    assert_eq!(active_part_summary(&state), Some((1, "Bass".to_string())));
+    assert_eq!(state.setup_session.markers().len(), 1);
+    assert!((state.setup_session.markers()[0].time - 12.0).abs() < 1e-6);
+    assert_eq!(state.playback.state().loops.len(), 1);
+    assert_eq!(state.playback.state().loops[0].id, "loop-1");
+}
+
+#[test]
+fn headless_reload_catalog_handles_deleted_active_song_and_malformed_json() {
+    let root = TempDir::new("reload-deleted-and-bad");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    let songs_file = root.0.join("songs.json");
+
+    // 1. Malformed songs.json -> no-op plan, existing state preserved.
+    let valid_backup = fs::read_to_string(&songs_file).unwrap();
+    fs::write(&songs_file, "{bad json").unwrap();
+    let bad_plan = state.reload_catalog(None);
+    assert!(bad_plan.catalog_error.is_some());
+    assert!(!bad_plan.refresh_songs_dialog);
+    assert!(!bad_plan.active_song_reloaded);
+    assert!(!bad_plan.active_song_removed);
+    assert_eq!(
+        state.setup_session.song().map(|s| s.slug.as_str()),
+        Some("song-a")
+    );
+
+    // 2. Deleted active song (removed from catalog and disk) -> graceful flag, no panic.
+    let mut json: serde_json::Value = serde_json::from_str(&valid_backup).unwrap();
+    json["songs"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["slug"] != "song-a");
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+    fs::remove_dir_all(root.0.join("songs/song-a")).unwrap();
+
+    let del_plan = state.reload_catalog(None);
+    assert!(del_plan.catalog_error.is_none());
+    assert!(del_plan.refresh_songs_dialog);
+    assert!(!del_plan.active_song_reloaded);
+    assert!(del_plan.active_song_removed);
+    assert!(del_plan.tabs_plan.is_none());
+    assert_eq!(
+        state.setup_session.song().map(|s| s.slug.as_str()),
+        Some("song-a")
+    );
+}
+
+#[test]
+fn headless_reload_catalog_reloads_audio_when_duration_changes() {
+    let root = TempDir::new("reload-audio-change");
+    let (_tmp, mut state) = make_headless_state(&root.0);
+    let _ = activate_song_default(&mut state, "song-a");
+    let loads_before = player_load_count(&state);
+
+    let songs_file = root.0.join("songs.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&songs_file).unwrap()).unwrap();
+    json["songs"][0]["duration"] = serde_json::json!(245.5);
+    fs::write(&songs_file, serde_json::to_string_pretty(&json).unwrap()).unwrap();
+
+    let plan = state.reload_catalog(None);
+    assert!(plan.active_song_reloaded);
+    assert!(plan.audio_reloaded);
+    assert_eq!(player_load_count(&state), loads_before + 1);
+    assert!((state.loaded_song.as_ref().unwrap().duration - 245.5).abs() < 1e-6);
+}

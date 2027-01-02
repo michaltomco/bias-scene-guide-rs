@@ -6,7 +6,7 @@ mod waveform;
 pub use maple_core::tab_timing;
 use maple_core::{
     app_state, audio_codec, audio_io, audio_settings, bias_audio, bias_library, click_audio,
-    count_in, ffmpeg_decoder, focusrite_control, gp_parser, hypr, instrument_detection,
+    count_in, ctl_ipc, ffmpeg_decoder, focusrite_control, gp_parser, hypr, instrument_detection,
     instrument_detector, lick_library, metronome, midi, mpv, playback_coordinator, practice_groove,
     practice_rec, practice_routine, prefs, preset_set_editor, rec_controller, rec_store,
     recall_buffer, repertoire, retune, setup_session, song_bundle, song_catalog, song_picker,
@@ -14,15 +14,11 @@ use maple_core::{
     toolbar_dropdowns, tuner, tuner_session, util,
 };
 
-use serde_json::json;
 use std::fs;
 #[cfg(unix)]
 use std::fs::OpenOptions;
-use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +89,9 @@ enum CliAction {
     Import {
         args: Vec<String>,
     },
+    Reload {
+        args: Vec<String>,
+    },
     InstallBundlePresets {
         dir: PathBuf,
     },
@@ -137,6 +136,7 @@ fn format_top_level_usage() -> String {
         "  audio             Manage BIAS FX 2 audio utilities",
         "  export            Export a portable Song Bundle",
         "  import            Import a portable Song Bundle",
+        "  reload            Reload Song Catalog and Tabs in a running Maple instance",
         "",
         "Options:",
         "  --record [TARGET] Launch or forward to Recording Session",
@@ -194,6 +194,11 @@ fn parse_args_from(args: &[String]) -> CliAction {
             }
             "import" | "--import" => {
                 return CliAction::Import {
+                    args: args[1..].to_vec(),
+                };
+            }
+            "reload" | "--reload" => {
+                return CliAction::Reload {
                     args: args[1..].to_vec(),
                 };
             }
@@ -307,30 +312,8 @@ fn parse_gui_args(args: &[String]) -> CliAction {
 }
 
 fn forward_record_request(req: &RecordLaunchRequest) -> bool {
-    let payload = json!({
-        "cmd": "record",
-        "slug": req.slug,
-        "dir": req.explicit_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
-    });
-    let line = format!("{}\n", payload);
-    #[cfg(unix)]
-    {
-        let sock_path = util::ctl_sock_path();
-        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
-            return false;
-        };
-        stream.write_all(line.as_bytes()).is_ok()
-    }
-    #[cfg(windows)]
-    {
-        let Ok(mut pipe) = std::fs::OpenOptions::new()
-            .write(true)
-            .open(r"\\.\pipe\maple-ctl")
-        else {
-            return false;
-        };
-        pipe.write_all(line.as_bytes()).is_ok()
-    }
+    let line = ctl_ipc::encode_record_line(req.slug.as_deref(), req.explicit_dir.as_deref());
+    ctl_ipc::send_ctl_ipc_line(&line).is_ok()
 }
 
 fn resolve_repo_or_exit() -> std::path::PathBuf {
@@ -395,6 +378,9 @@ fn main() {
             let mut catalog =
                 song_catalog::SongCatalog::new(util::songs_file_path(), songs_dir.clone());
             std::process::exit(song_bundle::run_import_cli(&args, &songs_dir, &mut catalog));
+        }
+        CliAction::Reload { args } => {
+            std::process::exit(ctl_ipc::cmd_reload(&args));
         }
         CliAction::InstallBundlePresets { dir } => {
             std::process::exit(sync_data::cmd_install_bundle_presets(&dir));
@@ -523,6 +509,7 @@ mod tests {
             "audio",
             "export",
             "import",
+            "reload",
             "--record",
             "--sync-export",
             "--sync-restore",
@@ -643,6 +630,16 @@ mod tests {
             parse_args_from(&strs(&["--import", "bundle.zip"])),
             CliAction::Import {
                 args: strs(&["bundle.zip"]),
+            }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["reload"])),
+            CliAction::Reload { args: vec![] }
+        );
+        assert_eq!(
+            parse_args_from(&strs(&["--reload", "kin", "--if-running"])),
+            CliAction::Reload {
+                args: strs(&["kin", "--if-running"]),
             }
         );
         assert_eq!(
