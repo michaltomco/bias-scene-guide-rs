@@ -204,13 +204,16 @@ exit 0
         xvfb_bin = self.tmpdir / "nextest-xvfb-bin"
         write_file(xvfb_bin / "xvfb-run", "#!/usr/bin/env bash\nexit 0\n", executable=True)
 
-        # 1. --print-test-cmd auto-detects cargo-nextest (quiet uses --cargo-quiet --status-level fail, not -q)
+        # 1. --print-test-cmd auto-detects cargo-nextest (quiet uses --cargo-quiet --status-level fail --show-progress none)
         proc = run_cmd(
             [CHECK_SCRIPT, "--print-test-cmd"],
             env=base_env("WAYLAND_DISPLAY", "MAPLE_USE_CARGO_TEST", DISPLAY=":0", PATH=f"{nextest_bin}:{self.empty_bin}"),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "cargo nextest run --locked --cargo-quiet --status-level fail")
+        self.assertEqual(
+            proc.stdout.strip(),
+            "cargo nextest run --locked --cargo-quiet --status-level fail --show-progress none",
+        )
 
         # 2. Fallback to cargo test --locked -q when cargo-nextest is absent
         proc = run_cmd(
@@ -239,7 +242,10 @@ exit 0
             env=base_env("DISPLAY", "WAYLAND_DISPLAY", "MAPLE_USE_CARGO_TEST", PATH=f"{xvfb_bin}:{nextest_bin}:{self.empty_bin}"),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "xvfb-run -a cargo nextest run --locked --cargo-quiet --status-level fail")
+        self.assertEqual(
+            proc.stdout.strip(),
+            "xvfb-run -a cargo nextest run --locked --cargo-quiet --status-level fail --show-progress none",
+        )
 
         proc = run_cmd(
             [CHECK_SCRIPT, "--print-test-cmd"],
@@ -262,7 +268,7 @@ exit 0
             ),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "nextest run --locked -p maple-core my_filter")
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "nextest run --locked --show-progress none -p maple-core my_filter")
 
         # --test with nextest and -p <pkg> without filter
         cargo_log.write_text("", encoding="utf-8")
@@ -277,7 +283,7 @@ exit 0
             ),
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "nextest run --locked -p maple-core")
+        self.assertEqual(cargo_log.read_text(encoding="utf-8").strip(), "nextest run --locked --show-progress none -p maple-core")
 
         # --test with opt-out forces cargo test --locked -p <pkg> filter
         cargo_log.write_text("", encoding="utf-8")
@@ -317,7 +323,7 @@ exit 0
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(
-            "nextest run --locked --cargo-quiet --status-level fail --workspace",
+            "nextest run --locked --cargo-quiet --status-level fail --show-progress none --workspace",
             cargo_log.read_text(encoding="utf-8").splitlines(),
         )
 
@@ -1411,6 +1417,19 @@ exit 0
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Ran 1 test", proc.stderr)
 
+        # Bare substring filter auto-routes to unittest discover -k.
+        proc = run_cmd([script, "list_pure_domain_modules_is_deterministic"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 1 test", proc.stderr)
+
+    def test_check_help_flag(self) -> None:
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                proc = run_cmd([CHECK_SCRIPT, flag], env=base_env("DISPLAY", "WAYLAND_DISPLAY", PATH=str(self.empty_bin)))
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                for needle in ("--check", "--fast", "--test", "--fix-fmt", "--stems-test", "maple-core", "MAPLE_USE_CARGO_TEST"):
+                    self.assertIn(needle, proc.stdout)
+
     def test_ruff_flag_and_missing_behavior(self) -> None:
         ruff_log = self.tmpdir / "ruff.log"
         ruff_bin = self.tmpdir / "ruff-stub"
@@ -1538,7 +1557,7 @@ exit 0
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(
             cargo_log.read_text(encoding="utf-8").strip(),
-            "nextest run --locked -p maple-core my_filter",
+            "nextest run --locked --show-progress none -p maple-core my_filter",
         )
 
         # 3. Full-workspace, -p maple, mixed, and post-'--' selectors retain xvfb-run.

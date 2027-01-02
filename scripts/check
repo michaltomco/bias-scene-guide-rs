@@ -3,6 +3,36 @@ set -euo pipefail
 SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 cd "$SCRIPT_DIR/.."
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  printf '%s\n' \
+    'Usage: ./scripts/check [MODE] [ARGS...]' \
+    '' \
+    'Modes (default: full workspace check):' \
+    '  (none)                 Run shellcheck, actionlint, ruff, guardrails, clippy,' \
+    '                         guardrail tests, Rust tests, and stems tests' \
+    '  --fix-fmt              Same as default, running cargo fmt before checking' \
+    '  --check [-p <pkg>]     Run cargo check --locked --all-targets' \
+    '  --fast [-p <pkg>]      Run fmt --check, check-guardrails, and clippy -D warnings' \
+    '  --test [-p <pkg>] ...  Run Rust tests (auto-detects cargo-nextest when on PATH)' \
+    '  --stems-test [filter]  Run stems/ Python tests (prefers bias-stems venv)' \
+    '  --shellcheck           Lint shell scripts' \
+    '  --actionlint           Lint GitHub Actions workflows' \
+    '  --ruff                 Lint guardrail and stems Python scripts' \
+    '  --print-rustc-wrapper  Print resolved RUSTC_WRAPPER' \
+    '  --print-target-dir     Print resolved CARGO_TARGET_DIR' \
+    '  --print-linux-rustflags Print resolved Linux linker rustflags' \
+    '  --print-test-cmd       Print resolved quiet test command' \
+    '  -h, --help             Show this help message' \
+    '' \
+    'Notes:' \
+    '  - --check, --fast, --test, and full check default to --workspace when no' \
+    '    -p/--package selector is passed.' \
+    '  - Targeting only -p maple-core skips display checks and xvfb-run wrapping' \
+    '    so core tests run headless; full-workspace and -p maple keep xvfb-run.' \
+    '  - Set MAPLE_USE_CARGO_TEST=1 to force cargo test instead of cargo-nextest.'
+  exit 0
+fi
+
 # shellcheck source=scripts/cargo-env.sh
 source "$SCRIPT_DIR/cargo-env.sh"
 maple_setup_cargo_env
@@ -107,12 +137,15 @@ resolve_test_cmd() {
   case "$mode" in
     quiet)
       if [[ "$use_nextest" == "1" ]]; then
-        TEST_CMD+=(--cargo-quiet --status-level fail)
+        TEST_CMD+=(--cargo-quiet --status-level fail --show-progress none)
       else
         TEST_CMD+=(-q)
       fi
       ;;
     verbose)
+      if [[ "$use_nextest" == "1" ]]; then
+        TEST_CMD+=(--show-progress none)
+      fi
       ;;
     *)
       echo "error: unknown test command mode: $mode" >&2
