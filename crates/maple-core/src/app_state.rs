@@ -22,6 +22,7 @@ use crate::practice_routine::{
     PresetOverride, ResolvedTarget, RoutineEffect, RoutineItem, RoutineItemTarget,
     RoutineTargetResolver, SongCatalogResolver,
 };
+use crate::prefs::CorePrefs;
 use crate::retune::is_valid_tuning;
 use crate::setup_session::{ActivationRequest, ActivationTarget, SetupPlan, SetupSession};
 use crate::song_catalog::pick_default_mix_instrument;
@@ -361,6 +362,92 @@ pub struct ExitLickOutcome {
     pub restored_song: bool,
 }
 
+/// Canonical audio & MIDI device configuration shared across `AppState`,
+/// `DryDiHub`, `BiasAudioCoordinator`, and `InstrumentDetector`.
+#[derive(Clone, Debug)]
+pub struct DeviceConfig {
+    rec_input_port: Arc<Mutex<String>>,
+    bias_output_sink: Arc<Mutex<String>>,
+    midi_output_port: Arc<Mutex<String>>,
+}
+
+impl DeviceConfig {
+    pub fn new(rec_input_port: String, bias_output_sink: String, midi_output_port: String) -> Self {
+        Self::from_shared(
+            Arc::new(Mutex::new(rec_input_port)),
+            Arc::new(Mutex::new(bias_output_sink)),
+            Arc::new(Mutex::new(midi_output_port)),
+        )
+    }
+
+    pub fn from_shared(
+        rec_input_port: Arc<Mutex<String>>,
+        bias_output_sink: Arc<Mutex<String>>,
+        midi_output_port: Arc<Mutex<String>>,
+    ) -> Self {
+        Self {
+            rec_input_port,
+            bias_output_sink,
+            midi_output_port,
+        }
+    }
+
+    pub fn rec_input_port_handle(&self) -> Arc<Mutex<String>> {
+        self.rec_input_port.clone()
+    }
+
+    pub fn bias_output_sink_handle(&self) -> Arc<Mutex<String>> {
+        self.bias_output_sink.clone()
+    }
+
+    pub fn rec_input_port(&self) -> String {
+        self.rec_input_port
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn bias_output_sink(&self) -> String {
+        self.bias_output_sink
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn midi_output_port(&self) -> String {
+        self.midi_output_port
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_rec_input_port(&self, port: String) -> bool {
+        if let Ok(mut g) = self.rec_input_port.lock()
+            && *g != port
+        {
+            *g = port;
+            return true;
+        }
+        false
+    }
+
+    pub fn set_bias_output_sink(&self, sink: String) {
+        if let Ok(mut g) = self.bias_output_sink.lock() {
+            *g = sink;
+        }
+    }
+
+    pub fn set_midi_output_port(&self, port: String) -> bool {
+        if let Ok(mut g) = self.midi_output_port.lock()
+            && *g != port
+        {
+            *g = port;
+            return true;
+        }
+        false
+    }
+}
+
 /// Production dependencies assembled by `src/ui/run.rs` for [`AppState::from_parts`].
 pub struct AppStateParts<P> {
     pub catalog: SongCatalog,
@@ -375,6 +462,7 @@ pub struct AppStateParts<P> {
     pub session_mgr: PracticeSessionManager,
     pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
+    pub devices: DeviceConfig,
     pub codec: Arc<dyn crate::audio_codec::AudioCodec>,
     pub tab_converter: Arc<dyn crate::tabs_sourcing::ExternalTabConverter + Send + Sync>,
 }
@@ -443,6 +531,7 @@ pub struct AppState<P: PlayModePlayerAdapter> {
     pub session_mgr: PracticeSessionManager,
     pub routines: PracticeSessionStores,
     pub audio_settings: Arc<AudioMixSettings>,
+    pub devices: DeviceConfig,
     codec: Arc<dyn crate::audio_codec::AudioCodec>,
     tab_converter: Arc<dyn crate::tabs_sourcing::ExternalTabConverter + Send + Sync>,
     pending_catalog_reload: Option<PendingCatalogReload>,
@@ -706,10 +795,93 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             session_mgr: parts.session_mgr,
             routines: parts.routines,
             audio_settings: parts.audio_settings,
+            devices: parts.devices,
             codec: parts.codec,
             tab_converter: parts.tab_converter,
             pending_catalog_reload: None,
         }
+    }
+
+    pub fn metronome_volume(&self) -> i32 {
+        self.audio_settings.click_volume_pct().round() as i32
+    }
+
+    /// Update metronome click volume (`0.0..=100.0`) and auto-unmute above `0.5%`.
+    pub fn set_metronome_volume_pct(&self, pct: f32) -> i32 {
+        self.audio_settings
+            .set_click_volume_pct_with_auto_unmute(pct);
+        self.metronome_volume()
+    }
+
+    /// Update the canonical DI input port and propagate to `DryDiHub` and
+    /// `InstrumentDetector` (when `notify_detector` is true).
+    pub fn set_rec_input_port(&mut self, port: String, notify_detector: bool) -> bool {
+        let changed = self.devices.set_rec_input_port(port.clone());
+        if changed && notify_detector {
+            self.inst_detect.on_di_port_changed(port);
+        }
+        changed
+    }
+
+    pub fn set_bias_output_sink(&self, sink: String) {
+        self.devices.set_bias_output_sink(sink);
+    }
+
+    pub fn set_midi_output_port(&self, port: String) -> bool {
+        self.devices.set_midi_output_port(port)
+    }
+
+    /// Snapshot core domain preferences owned by `AppState`, separate from UI-chrome prefs.
+    pub fn export_core_prefs(&self) -> CorePrefs {
+        let (last_song, last_preset_uuid, last_preset_set_id) = self.setup_session.prefs_identity();
+        let pb = self.playback.state();
+        let det = self.inst_detect.snapshot();
+        CorePrefs {
+            auto_switch: self.setup_session.auto_switch(),
+            last_song,
+            last_preset_uuid,
+            last_preset_set_id,
+            last_preset_bass_uuid: self.setup_session.last_preset_bass_uuid().to_string(),
+            last_preset_guitar_uuid: self.setup_session.last_preset_guitar_uuid().to_string(),
+            rec_input_port: self.devices.rec_input_port(),
+            bias_output_sink: self.devices.bias_output_sink(),
+            midi_output_port: self.devices.midi_output_port(),
+            metronome_volume: self.metronome_volume(),
+            metronome_sound: self.audio_settings.metronome_sound(),
+            metronome_offset_ms: self.audio_settings.metronome_offset_ms(),
+            loop_count_in: pb.loop_count_in,
+            loop_silent_count_in: pb.loop_silent_count_in,
+            routine_cue_chime: self.routines.routine_cue_chime,
+            last_routine_id: self.routines.last_routine_id.clone(),
+            custom_tunings: self.tuner.custom_tunings().to_vec(),
+            tuner_tuning_midi: self.tuner.tuning_midi().to_vec(),
+            tuner_tuning_bass_midi: self.tuner.tuning_bass_midi().to_vec(),
+            tuner_tuning_guitar_midi: self.tuner.tuning_guitar_midi().to_vec(),
+            tuner_fold_octaves: self.tuner.fold_octaves(),
+            instrument_detection_enabled: det.enabled,
+            focusrite_auto_inst_air: det.focusrite_auto_inst_air,
+        }
+    }
+
+    /// Restore core domain preferences owned by `AppState` into live settings and device handles.
+    pub fn apply_core_prefs(&mut self, core: &CorePrefs, allow_detector_enable: bool) {
+        self.set_rec_input_port(core.rec_input_port.clone(), allow_detector_enable);
+        self.set_bias_output_sink(core.bias_output_sink.clone());
+        self.set_midi_output_port(core.midi_output_port.clone());
+        self.audio_settings
+            .set_click_volume_pct(core.metronome_volume as f32);
+        self.audio_settings
+            .set_metronome_sound(core.metronome_sound);
+        self.audio_settings
+            .set_metronome_offset_ms(core.metronome_offset_ms);
+        self.playback
+            .set_loop_count_in_prefs(core.loop_count_in, core.loop_silent_count_in);
+        self.routines.routine_cue_chime = core.routine_cue_chime;
+        self.routines.last_routine_id = core.last_routine_id.clone();
+        self.inst_detect
+            .set_focusrite_auto(core.focusrite_auto_inst_air);
+        self.inst_detect
+            .set_enabled(core.instrument_detection_enabled && allow_detector_enable);
     }
 
     /// Returns `true` when **Lick** mode is active.
@@ -744,15 +916,14 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
         use crate::rec_controller::RecordingController;
         use crate::recall_buffer::RecallAuditionPlayer;
         use crate::tuner_session::TunerSessionConfig;
-        use std::sync::Mutex;
 
         let audio_settings = Arc::new(AudioMixSettings::default());
         let wet_hub = WetAudioHub::new(deps.capture_io.clone(), crate::audio_io::CHUNK_FRAMES);
-        let di_port_shared = Arc::new(Mutex::new(deps.di_port.clone()));
+        let devices = DeviceConfig::new(deps.di_port.clone(), String::new(), String::new());
         let dry_hub = DryDiHub::new(
             deps.capture_io.clone(),
             crate::audio_io::CHUNK_FRAMES,
-            di_port_shared,
+            devices.rec_input_port_handle(),
         );
         let inst_audio = InstrumentAudioWorker::with_adapter(deps.instrument_audio.clone(), |_| {});
         let tuner = TunerSession::new(
@@ -818,6 +989,7 @@ impl<P: PlayModePlayerAdapter> AppState<P> {
             session_mgr: PracticeSessionManager::new(),
             routines: PracticeSessionStores::in_memory(),
             audio_settings,
+            devices,
             codec: codec_for_state,
             tab_converter: Arc::new(NullTabConverter),
         })

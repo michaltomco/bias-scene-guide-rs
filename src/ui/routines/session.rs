@@ -155,7 +155,7 @@ pub(super) fn apply_routine_effects(app: &Rc<RefCell<App>>, effects: Vec<Routine
                     let a = app.borrow();
                     (
                         a.practice_audio_io.clone() as Arc<dyn AudioPlayback>,
-                        a.metronome_volume,
+                        a.core.metronome_volume(),
                         a.core.routines.routine_cue_chime,
                     )
                 };

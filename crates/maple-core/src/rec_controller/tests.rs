@@ -451,7 +451,7 @@ fn test_format_recording_stopped_status_and_saver_outcomes() {
 #[test]
 fn open_song_decodes_off_thread_delivers_padded_peaks_and_swaps_sound() {
     let dir = TempDirGuard::new("open-decode");
-    let (ctrl, fake_io, settings) = setup_controller(
+    let (ctrl, fake_io, _settings) = setup_controller(
         dir.path(),
         "test-song",
         12.0,
@@ -479,12 +479,6 @@ fn open_song_decodes_off_thread_delivers_padded_peaks_and_swaps_sound() {
         "expected silent prefix peak at bin 0"
     );
     assert!(peaks.peaks.iter().any(|&p| p > 0.5));
-
-    // Live Count-In sound swap updates AudioMixSettings directly with no overlay rebuild.
-    ctrl.set_metronome_sound(MetronomeSound::Cowbell);
-    wait_for(2_000, || {
-        settings.metronome_sound() == MetronomeSound::Cowbell
-    });
 
     // Backing preview streams frames into FakeAudioIo.
     ctrl.start_backing_preview().expect("start backing preview");

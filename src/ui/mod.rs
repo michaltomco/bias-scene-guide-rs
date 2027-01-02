@@ -328,9 +328,6 @@ pub struct App {
 
     // Persistent shell views & GLib/GIO runtime handles live outside `RefCell<App>`
     // in `Rc<UiShell>` and `Rc<RefCell<UiRuntime>>` (see `src/ui/shell.rs`).
-    bias_output_sink: String,
-    bias_output_sink_shared: Arc<Mutex<String>>,
-    midi_output_port: String,
     bias_route_worker: BiasAudioCoordinator,
     bias_route_status: BiasRouteStatus,
     bias_sinks: Vec<AudioSinkInfo>,
@@ -359,12 +356,7 @@ pub struct App {
     inst_detect: InstrumentDetectionUi,
 
     // Recording state
-    rec_input_port: String,
-    rec_input_port_shared: Arc<Mutex<String>>,
     rec_dry_monitor: bool,
-    metronome_volume: i32,
-    metronome_sound: click_audio::MetronomeSound,
-    metronome_offset_ms: i32,
     rec_explicit_dir: Option<PathBuf>,
     rec_tabs_visible: bool,
     rec_play_pos_s: Option<f64>,
@@ -639,16 +631,17 @@ fn update_bias_sink_toggle_label(a: &App) {
         return;
     };
     let lbl = &views.transport.bias.sink_toggle_lbl;
+    let sink_pref = a.core.devices.bias_output_sink();
     let text = a
         .bias_route_status
         .output_sink
         .as_deref()
         .and_then(|active| a.bias_sinks.iter().find(|s| s.name == active))
         .or_else(|| {
-            if a.bias_output_sink.is_empty() {
+            if sink_pref.is_empty() {
                 None
             } else {
-                a.bias_sinks.iter().find(|s| s.name == a.bias_output_sink)
+                a.bias_sinks.iter().find(|s| s.name == sink_pref)
             }
         })
         .or_else(|| a.bias_sinks.first())
@@ -724,11 +717,8 @@ fn rebuild_bias_sinks_list(app: &Rc<RefCell<App>>) {
         let app_c = app.clone();
         btn.connect_clicked(move |_| {
             {
-                let mut a = app_c.borrow_mut();
-                a.bias_output_sink = target_pref.clone();
-                if let Ok(mut shared) = a.bias_output_sink_shared.lock() {
-                    *shared = target_pref.clone();
-                }
+                let a = app_c.borrow_mut();
+                a.core.set_bias_output_sink(target_pref.clone());
                 if let Some(views) = shell::try_ui_shell() {
                     views.transport.bias.sink_toggle_lbl.set_text(&chosen_label);
                 }
@@ -1379,52 +1369,28 @@ fn save_current_prefs(a: &App) {
         return;
     }
     let state_file = state_file_path();
-    let (last_song, last_preset_uuid, last_preset_set_id) = a.core.setup_session.prefs_identity();
-    if let Err(e) = prefs::save_prefs(
-        &state_file,
-        &prefs::UserPrefs {
-            auto_switch: a.core.setup_session.auto_switch(),
-            card_width: a.card_width,
-            card_height: a.card_height,
-            last_song,
-            last_preset_uuid,
-            last_preset_set_id,
-            rec_input_port: a.rec_input_port.clone(),
-            rec_dry_monitor: a.rec_dry_monitor,
-            bias_output_sink: a.bias_output_sink.clone(),
-            midi_output_port: a.midi_output_port.clone(),
-            metronome_volume: a.metronome_volume,
-            launch_bias_on_start: a.launch_bias_on_start,
-            metronome_sound: a.metronome_sound,
-            metronome_offset_ms: a.metronome_offset_ms,
-            loop_count_in: a.pb().loop_count_in,
-            loop_silent_count_in: a.pb().loop_silent_count_in,
-            practice_latency_ms: a.practice_latency_ms,
-            routine_cue_chime: a.core.routines.routine_cue_chime,
-            last_routine_id: a.core.routines.last_routine_id.clone(),
-            repertoire_sort: a.repertoire.sort,
-            recall_enabled: a.recall.session.enabled,
-            recall_duration_mins: a.recall.session.duration_mins,
-            recall_export_format: a.recall.session.export_format,
-            recall_export_dir: a.recall.session.export_dir.clone(),
-            tab_archive_dir: a.tab_archive_dir.clone(),
-            theme_mode: a.theme_mode,
-            hover_help_delay: shell::try_ui_shell()
-                .map(|s| s.help_ctrl.delay())
-                .unwrap_or_default(),
-            practice_hub_tab: a.licks.tab,
-            custom_tunings: a.core.tuner.custom_tunings().to_vec(),
-            tuner_tuning_midi: a.core.tuner.tuning_midi().to_vec(),
-            tuner_tuning_bass_midi: a.core.tuner.tuning_bass_midi().to_vec(),
-            tuner_tuning_guitar_midi: a.core.tuner.tuning_guitar_midi().to_vec(),
-            tuner_fold_octaves: a.core.tuner.fold_octaves(),
-            hover_dropdowns: a.hover_dropdowns,
-            instrument_detection_enabled: a.core.inst_detect.snapshot().enabled,
-            focusrite_auto_inst_air: a.core.inst_detect.snapshot().focusrite_auto_inst_air,
-            last_preset_bass_uuid: a.core.setup_session.last_preset_bass_uuid().to_string(),
-            last_preset_guitar_uuid: a.core.setup_session.last_preset_guitar_uuid().to_string(),
-        },
-    ) {
+    let mut to_save = prefs::UserPrefs {
+        card_width: a.card_width,
+        card_height: a.card_height,
+        rec_dry_monitor: a.rec_dry_monitor,
+        launch_bias_on_start: a.launch_bias_on_start,
+        practice_latency_ms: a.practice_latency_ms,
+        repertoire_sort: a.repertoire.sort,
+        recall_enabled: a.recall.session.enabled,
+        recall_duration_mins: a.recall.session.duration_mins,
+        recall_export_format: a.recall.session.export_format,
+        recall_export_dir: a.recall.session.export_dir.clone(),
+        tab_archive_dir: a.tab_archive_dir.clone(),
+        theme_mode: a.theme_mode,
+        hover_help_delay: shell::try_ui_shell()
+            .map(|s| s.help_ctrl.delay())
+            .unwrap_or_default(),
+        practice_hub_tab: a.licks.tab,
+        hover_dropdowns: a.hover_dropdowns,
+        ..prefs::UserPrefs::default()
+    };
+    to_save.apply_core_prefs(&a.core.export_core_prefs());
+    if let Err(e) = prefs::save_prefs(&state_file, &to_save) {
         eprintln!("failed to save prefs to {}: {}", state_file.display(), e);
     }
 }

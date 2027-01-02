@@ -137,11 +137,12 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         move |ev| det_tx.send(ev),
     );
     let (_route_ch, route_tx) = MainThreadChannel::<BiasRouteSnapshot>::new();
-    let rec_input_port_shared = Arc::new(Mutex::new(String::new()));
+    let devices =
+        maple_core::app_state::DeviceConfig::new(String::new(), String::new(), String::new());
     let route_worker = BiasAudioCoordinator::with_adapter(
         fake_io.clone(),
-        rec_input_port_shared.clone(),
-        Arc::new(Mutex::new(String::new())),
+        devices.rec_input_port_handle(),
+        devices.bias_output_sink_handle(),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         move |s| route_tx.send(s.route),
         || {},
@@ -209,6 +210,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         session_mgr: crate::practice_routine::PracticeSessionManager::new(),
         routines: crate::practice_routine::PracticeSessionStores::in_memory(),
         audio_settings,
+        devices,
         codec: Arc::new(crate::audio_codec::FakeAudioCodec::new()),
         tab_converter: Arc::new(crate::tabs_converter::SystemTabConverter::new()),
     });
@@ -234,9 +236,6 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         syncing_loop_speed: Cell::new(false),
         editing_loop_id: None,
         anim_active: false,
-        bias_output_sink: String::new(),
-        bias_output_sink_shared: Arc::new(Mutex::new(String::new())),
-        midi_output_port: String::new(),
         bias_route_worker: route_worker,
         bias_route_status: BiasRouteStatus::default(),
         bias_sinks: Vec::new(),
@@ -263,12 +262,7 @@ fn build_test_rec_app(tmp_dir: &std::path::Path) -> Rc<RefCell<App>> {
         tab_convert_emit: None,
         hover_dropdowns: false,
         inst_detect: InstrumentDetectionUi::new(),
-        rec_input_port: String::new(),
-        rec_input_port_shared,
         rec_dry_monitor: true,
-        metronome_volume: 50,
-        metronome_sound: click_audio::MetronomeSound::Woodblock,
-        metronome_offset_ms: 0,
         rec_explicit_dir: Some(tmp_dir.join("rec")),
         rec_tabs_visible: true,
         rec_play_pos_s: None,

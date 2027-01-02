@@ -234,7 +234,7 @@ pub(super) fn build_compact_overflow_popover(
         |a| {
             (
                 UiIcon::Volume {
-                    vol: a.metronome_volume.clamp(0, 100) as u8,
+                    vol: a.core.metronome_volume().clamp(0, 100) as u8,
                     muted: !a.pb().metronome_enabled,
                 },
                 a.pb().metronome_enabled,
@@ -255,8 +255,9 @@ pub(super) fn build_compact_overflow_popover(
     met_scale.set_hexpand(true);
     met_scale.set_draw_value(false);
     met_scale.set_focusable(false);
-    met_scale.set_value(app.borrow().metronome_volume as f64);
-    let met_pct = Label::new(Some(&format!("{}%", app.borrow().metronome_volume)));
+    let init_ov_vol = app.borrow().core.metronome_volume();
+    met_scale.set_value(init_ov_vol as f64);
+    let met_pct = Label::new(Some(&format!("{}%", init_ov_vol)));
     kit::add_class(&met_pct, kit::UiClass::TextMono);
     met_pct.set_width_chars(4);
     met_pct.set_xalign(1.0);
@@ -266,9 +267,8 @@ pub(super) fn build_compact_overflow_popover(
         let v = sc.value().round().clamp(0.0, 100.0);
         met_pct_c.set_text(&format!("{}%", v as i32));
         {
-            let mut a = app_ms.borrow_mut();
-            a.metronome_volume = v as i32;
-            a.core.audio_settings.set_click_volume_pct(v as f32);
+            let a = app_ms.borrow_mut();
+            a.core.set_metronome_volume_pct(v as f32);
             refresh_metro_dropdown_widgets(&a);
         }
         schedule_prefs_save(&app_ms, false);
@@ -280,7 +280,7 @@ pub(super) fn build_compact_overflow_popover(
     let met_sounds = gtk4::Box::new(Orientation::Horizontal, 2);
     kit::add_class(&met_sounds, kit::UiClass::MixBar);
     met_sounds.set_halign(Align::Center);
-    let init_ov_sound = app.borrow().metronome_sound;
+    let init_ov_sound = app.borrow().core.audio_settings.metronome_sound();
     let mut met_sound_btns = Vec::new();
     for &sound in click_audio::MetronomeSound::ALL {
         let sb = Button::new();
@@ -305,7 +305,7 @@ pub(super) fn build_compact_overflow_popover(
                 h as f64,
                 UiIcon::MetronomeSound(sound),
                 &pal,
-                a.metronome_sound == sound,
+                a.core.audio_settings.metronome_sound() == sound,
             );
         });
         ctx.registry.register_area(&si);
@@ -515,19 +515,13 @@ pub(super) fn build_app_settings_drawer(
     let rec_port_entry = Entry::new();
     kit::add_class(&rec_port_entry, kit::UiClass::Input);
     rec_port_entry.set_placeholder_text(Some("Auto (Scarlett Mic1)"));
-    rec_port_entry.set_text(&app.borrow().rec_input_port);
+    rec_port_entry.set_text(&app.borrow().core.devices.rec_input_port());
     let app_rpe = app.clone();
     rec_port_entry.connect_changed(move |e| {
         let txt = e.text().trim().to_string();
         let mut a = app_rpe.borrow_mut();
-        if a.rec_input_port != txt {
-            a.rec_input_port = txt.clone();
-            if let Ok(mut shared) = a.rec_input_port_shared.lock() {
-                *shared = txt.clone();
-            }
-            if !a.capture_mode {
-                a.core.inst_detect.on_di_port_changed(txt);
-            }
+        let notify = !a.capture_mode;
+        if a.core.set_rec_input_port(txt, notify) {
             drop(a);
             schedule_prefs_save(&app_rpe, false);
         }
@@ -547,7 +541,7 @@ pub(super) fn build_app_settings_drawer(
         let midi_entry = Entry::new();
         kit::add_class(&midi_entry, kit::UiClass::Input);
         midi_entry.set_placeholder_text(Some("Auto (Maple MIDI / loopMIDI)"));
-        let cur_midi_port = app.borrow().midi_output_port.clone();
+        let cur_midi_port = app.borrow().core.devices.midi_output_port();
         midi_entry.set_text(&cur_midi_port);
 
         let midi_status_lbl = Label::builder().xalign(0.0).wrap(true).build();
@@ -570,13 +564,8 @@ pub(super) fn build_app_settings_drawer(
         midi_entry.connect_changed(move |e| {
             let txt = e.text().trim().to_string();
             let changed = {
-                let mut a = app_mp.borrow_mut();
-                if a.midi_output_port != txt {
-                    a.midi_output_port = txt.clone();
-                    true
-                } else {
-                    false
-                }
+                let a = app_mp.borrow_mut();
+                a.core.set_midi_output_port(txt.clone())
             };
             if changed {
                 crate::midi::set_midi_output_port(txt.clone());
