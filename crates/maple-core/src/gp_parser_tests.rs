@@ -183,6 +183,15 @@ fn push_int_byte_size_str(out: &mut Vec<u8>, s: &str) {
 }
 
 fn build_minimal_gp34(version_str: &str, is_v4: bool) -> Vec<u8> {
+    build_gp34_with_prefix_beats(version_str, is_v4, 0, &[])
+}
+
+fn build_gp34_with_prefix_beats(
+    version_str: &str,
+    is_v4: bool,
+    prefix_beat_count: i32,
+    prefix_bytes: &[u8],
+) -> Vec<u8> {
     let mut out = Vec::new();
     push_byte_size_str(&mut out, 30, version_str);
     for s in ["Test Title", "", "Test Artist", "", "", "", "", ""] {
@@ -223,8 +232,9 @@ fn build_minimal_gp34(version_str: &str, is_v4: bool) -> Vec<u8> {
     out.extend_from_slice(&0i32.to_le_bytes()); // capo
     out.extend_from_slice(&0i32.to_le_bytes()); // color
 
-    // Measure 1, Track 1: 1 beat with 1 note on string 0 (high E, bit 6) fret 5
-    out.extend_from_slice(&1i32.to_le_bytes()); // beat_count
+    // Measure 1, Track 1: optional prefix beats + trailing note on string 0 fret 5 -> MIDI 69
+    out.extend_from_slice(&(prefix_beat_count + 1).to_le_bytes());
+    out.extend_from_slice(prefix_bytes);
     out.push(0); // beat flags
     out.push(0); // duration exp (quarter note)
     out.push(1 << 6); // string mask: string 0
@@ -556,61 +566,32 @@ impl Drop for TempTabFile {
 }
 
 fn build_gp34_with_chord_beat(version_str: &str, is_v4: bool, chord_bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    push_byte_size_str(&mut out, 30, version_str);
-    for s in ["Test Title", "", "Test Artist", "", "", "", "", ""] {
-        push_int_byte_size_str(&mut out, s);
-    }
-    out.extend_from_slice(&0i32.to_le_bytes()); // notice_count
-    out.push(0); // triplet feel
-    if is_v4 {
-        out.extend_from_slice(&0i32.to_le_bytes()); // lyric track
-        for _ in 0..5 {
-            out.extend_from_slice(&1i32.to_le_bytes());
-            out.extend_from_slice(&0i32.to_le_bytes());
-        }
-    }
-    out.extend_from_slice(&72i32.to_le_bytes()); // tempo
-    out.extend_from_slice(&3i32.to_le_bytes()); // key
-    if is_v4 {
-        out.push(0); // octave
-    }
-    out.resize(out.len() + 64 * 12, 0); // 64 MIDI channels
-    out.extend_from_slice(&1i32.to_le_bytes()); // measure_count
-    out.extend_from_slice(&1i32.to_le_bytes()); // track_count
+    let mut chord_beat = Vec::with_capacity(3 + chord_bytes.len());
+    chord_beat.push(0x02); // chord diagram flag
+    chord_beat.push(0); // quarter note
+    chord_beat.extend_from_slice(chord_bytes);
+    chord_beat.push(0); // str_mask (rest)
+    build_gp34_with_prefix_beats(version_str, is_v4, 1, &chord_beat)
+}
 
-    // Measure 1 header (no flags)
-    out.push(0);
-
-    // Track 1 metadata
-    out.push(0); // flags
-    push_byte_size_str(&mut out, 40, "Guitar");
-    out.extend_from_slice(&6i32.to_le_bytes()); // string count
-    for midi in [64i32, 59, 55, 50, 45, 40, 0] {
-        out.extend_from_slice(&midi.to_le_bytes());
+fn build_old_format_chord_bytes(name: &str, first_fret: i32) -> Vec<u8> {
+    let mut chord = Vec::new();
+    chord.push(0x00); // old format
+    push_int_byte_size_str(&mut chord, name);
+    chord.extend_from_slice(&first_fret.to_le_bytes());
+    if first_fret != 0 {
+        chord.resize(chord.len() + 6 * 4, 0);
     }
-    out.extend_from_slice(&1i32.to_le_bytes()); // port
-    out.extend_from_slice(&1i32.to_le_bytes()); // channel
-    out.extend_from_slice(&2i32.to_le_bytes()); // fx channel
-    out.extend_from_slice(&24i32.to_le_bytes()); // frets
-    out.extend_from_slice(&0i32.to_le_bytes()); // capo
-    out.extend_from_slice(&0i32.to_le_bytes()); // color
+    chord
+}
 
-    // Measure 1, Track 1: 2 beats
-    out.extend_from_slice(&2i32.to_le_bytes());
-    // Beat 0: chord diagram flag (0x02), quarter note, rest
-    out.push(0x02);
-    out.push(0);
-    out.extend_from_slice(chord_bytes);
-    out.push(0); // str_mask (rest)
-    // Beat 1: normal note on string 0 (high E, bit 6) fret 5 -> MIDI 69
-    out.push(0x00);
-    out.push(0);
-    out.push(1 << 6);
-    out.push(0x20);
-    out.push(1);
-    out.push(5);
-    out
+fn assert_chord_rest_then_a4_note(score: &TabScore) {
+    let beats = &score.parts[0].measures[0].beats;
+    assert_eq!(beats.len(), 2);
+    assert!(beats[0].rest);
+    assert_eq!(beats[1].notes.len(), 1);
+    assert_eq!(beats[1].notes[0].fret, Some(5));
+    assert_eq!(beats[1].notes[0].midi, Some(69));
 }
 
 #[test]
@@ -628,12 +609,7 @@ fn parse_tab_file_gp4_new_format_chord_diagram_reads_following_beat() {
         &build_gp34_with_chord_beat("FICHIER GUITAR PRO v4.06", true, &chord),
     );
     let score = parse_tab_file(fixture.path()).expect("parse GP4 with new-format chord diagram");
-    let beats = &score.parts[0].measures[0].beats;
-    assert_eq!(beats.len(), 2);
-    assert!(beats[0].rest);
-    assert_eq!(beats[1].notes.len(), 1);
-    assert_eq!(beats[1].notes[0].fret, Some(5));
-    assert_eq!(beats[1].notes[0].midi, Some(69));
+    assert_chord_rest_then_a4_note(&score);
 }
 
 #[test]
@@ -654,73 +630,50 @@ fn parse_tab_file_gp3_new_format_chord_diagram_reads_following_beat() {
         &build_gp34_with_chord_beat("FICHIER GUITAR PRO v3.00", false, &chord),
     );
     let score = parse_tab_file(fixture.path()).expect("parse GP3 with new-format chord diagram");
-    let beats = &score.parts[0].measures[0].beats;
-    assert_eq!(beats.len(), 2);
-    assert!(beats[0].rest);
-    assert_eq!(beats[1].notes.len(), 1);
-    assert_eq!(beats[1].notes[0].fret, Some(5));
-    assert_eq!(beats[1].notes[0].midi, Some(69));
+    assert_chord_rest_then_a4_note(&score);
 }
 
 #[test]
 fn parse_tab_file_gp3_old_format_chord_diagram_first_fret_zero_and_nonzero() {
-    let mut chord_zero = Vec::new();
-    chord_zero.push(0x00); // old format
-    push_int_byte_size_str(&mut chord_zero, "C");
-    chord_zero.extend_from_slice(&0i32.to_le_bytes()); // first_fret == 0 (no fret array)
-
     let fix_zero = TempTabFile::write(
         "gp3_old_chord_zero",
         "gp3",
-        &build_gp34_with_chord_beat("FICHIER GUITAR PRO v3.00", false, &chord_zero),
+        &build_gp34_with_chord_beat(
+            "FICHIER GUITAR PRO v3.00",
+            false,
+            &build_old_format_chord_bytes("C", 0),
+        ),
     );
     let sc_zero =
         parse_tab_file(fix_zero.path()).expect("parse GP3 old-format chord (first_fret=0)");
-    let beats_zero = &sc_zero.parts[0].measures[0].beats;
-    assert_eq!(beats_zero.len(), 2);
-    assert!(beats_zero[0].rest);
-    assert_eq!(beats_zero[1].notes[0].fret, Some(5));
-    assert_eq!(beats_zero[1].notes[0].midi, Some(69));
-
-    let mut chord_nz = Vec::new();
-    chord_nz.push(0x00); // old format
-    push_int_byte_size_str(&mut chord_nz, "G");
-    chord_nz.extend_from_slice(&1i32.to_le_bytes()); // first_fret != 0
-    chord_nz.resize(chord_nz.len() + 6 * 4, 0); // 6 i32 fret entries
+    assert_chord_rest_then_a4_note(&sc_zero);
 
     let fix_nz = TempTabFile::write(
         "gp3_old_chord_nz",
         "gp3",
-        &build_gp34_with_chord_beat("FICHIER GUITAR PRO v3.00", false, &chord_nz),
+        &build_gp34_with_chord_beat(
+            "FICHIER GUITAR PRO v3.00",
+            false,
+            &build_old_format_chord_bytes("G", 1),
+        ),
     );
     let sc_nz = parse_tab_file(fix_nz.path()).expect("parse GP3 old-format chord (first_fret=1)");
-    let beats_nz = &sc_nz.parts[0].measures[0].beats;
-    assert_eq!(beats_nz.len(), 2);
-    assert!(beats_nz[0].rest);
-    assert_eq!(beats_nz[1].notes[0].fret, Some(5));
-    assert_eq!(beats_nz[1].notes[0].midi, Some(69));
+    assert_chord_rest_then_a4_note(&sc_nz);
 }
 
 #[test]
 fn parse_tab_file_gp4_old_format_chord_diagram_reads_following_beat() {
-    let mut chord = Vec::new();
-    chord.push(0x00); // old format
-    push_int_byte_size_str(&mut chord, "Am");
-    chord.extend_from_slice(&1i32.to_le_bytes()); // first_fret != 0
-    chord.resize(chord.len() + 6 * 4, 0); // 6 i32 fret entries
-
     let fixture = TempTabFile::write(
         "gp4_old_chord",
         "gp4",
-        &build_gp34_with_chord_beat("FICHIER GUITAR PRO v4.06", true, &chord),
+        &build_gp34_with_chord_beat(
+            "FICHIER GUITAR PRO v4.06",
+            true,
+            &build_old_format_chord_bytes("Am", 1),
+        ),
     );
     let score = parse_tab_file(fixture.path()).expect("parse GP4 old-format chord diagram");
-    let beats = &score.parts[0].measures[0].beats;
-    assert_eq!(beats.len(), 2);
-    assert!(beats[0].rest);
-    assert_eq!(beats[1].notes.len(), 1);
-    assert_eq!(beats[1].notes[0].fret, Some(5));
-    assert_eq!(beats[1].notes[0].midi, Some(69));
+    assert_chord_rest_then_a4_note(&score);
 }
 
 #[test]
