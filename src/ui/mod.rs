@@ -68,7 +68,7 @@ use crate::click_audio;
 use crate::hypr::{self, BiasWinState};
 use crate::icons;
 use crate::metronome::{self, PlayMetronome};
-use crate::midi::{SwitchTarget, send_scene_midi, send_target};
+use crate::midi::{SwitchTarget, send_target};
 use crate::mpv::MpvPlayer;
 use crate::playback_coordinator::{
     DirtyUi, LoopSpec, PlaybackIntent, PlaybackState, RuntimeOutcome, SongSnapshot,
@@ -238,11 +238,9 @@ fn scene_hotkey_label(scene: i32) -> Option<&'static str> {
     }
 }
 
-fn dispatch_scene_midi(sc: i32, target_opt: Option<SwitchTarget>) {
-    if let Some(target) = target_opt {
-        send_target(target);
-    } else if (1..=4).contains(&sc) {
-        send_scene_midi(sc);
+fn dispatch_midi(midi_switch: Option<SwitchTarget>, send: impl FnOnce(SwitchTarget)) {
+    if let Some(target) = midi_switch {
+        send(target);
     }
 }
 
@@ -961,28 +959,19 @@ pub(super) fn execute_activated_setup_plan(
     ) = {
         let mut a = app.borrow_mut();
         // Manual Preset / Preset Set switch to an opposing Instrument pauses auto-switching.
-        if !plan.reload_song_audio_ui
-            && plan.midi_switch.is_some()
-            && let Some(chosen) = a.core.setup_session.active_setup().instrument()
-        {
+        if let Some(instrument) = plan.preset_override_instrument {
             a.core.inst_detect.notify_user_override_if_opposing(
-                crate::instrument_detector::UserOverrideKind::PresetSwitch {
-                    instrument: chosen.to_string(),
-                },
+                crate::instrument_detector::UserOverrideKind::PresetSwitch { instrument },
             );
         }
         if plan.prefs_patch.is_some() {
             save_current_prefs(&a);
         }
         let reload_song_opt = if plan.reload_song_audio_ui {
-            a.core.setup_session.clear_rec_dry_monitor();
             plan.song_loaded.clone()
         } else {
             None
         };
-        let suppress_midi = !plan.reload_song_audio_ui
-            && a.rec_open()
-            && a.core.setup_session.is_rec_dry_monitor_active();
         let mut playback_to_apply = None;
         if reload_song_opt.is_none() {
             if let Some(ref act) = activation {
@@ -1045,11 +1034,7 @@ pub(super) fn execute_activated_setup_plan(
             plan.rebuild_scene_semaphore,
             plan.refresh_scene_buttons,
             plan.refresh_player_widgets,
-            if suppress_midi {
-                None
-            } else {
-                plan.midi_switch
-            },
+            plan.midi_switch,
             plan.edit_error,
             plan.refresh_edit_set_bar,
             plan.auto_btn_sensitive,
@@ -1083,9 +1068,7 @@ pub(super) fn execute_activated_setup_plan(
     if rebuild_semaphore {
         rebuild_scene_semaphore(app);
     }
-    if let Some(target) = midi_switch {
-        send_target(target);
-    }
+    dispatch_midi(midi_switch, send_target);
     if refresh_scenes {
         refresh_scene_btns(&app.borrow());
     }
@@ -1189,22 +1172,21 @@ fn select_scene_manual(app: &Rc<RefCell<App>>, scene_num: i32) {
         }
         a.core.setup_session.select_scene_manual(scene_num)
     };
+    execute_scene_plan(app, plan);
+}
+
+fn execute_scene_plan(app: &Rc<RefCell<App>>, plan: SetupPlan) {
+    execute_scene_plan_with(app, plan, send_target);
+}
+
+fn execute_scene_plan_with(
+    app: &Rc<RefCell<App>>,
+    plan: SetupPlan,
+    send: impl FnOnce(SwitchTarget),
+) {
+    dispatch_midi(plan.midi_switch, send);
     if plan.refresh_scene_buttons {
-        let suppress_midi = {
-            let a = app.borrow();
-            a.rec_open() && a.core.setup_session.is_rec_dry_monitor_active()
-        };
-        let midi_switch = plan.midi_switch.clone();
-        execute_setup_plan(
-            app,
-            SetupPlan {
-                midi_switch: None,
-                ..plan
-            },
-        );
-        if !suppress_midi {
-            dispatch_scene_midi(scene_num, midi_switch);
-        }
+        refresh_scene_btns(&app.borrow());
     }
 }
 
@@ -1449,19 +1431,14 @@ fn preset_connected_for_auto(a: &App) -> bool {
 fn maybe_auto_switch(app: &Rc<RefCell<App>>, force: bool) {
     let plan = {
         let mut a = app.borrow_mut();
-        if a.licks.in_lick_mode()
-            || (a.rec_open() && a.core.setup_session.is_rec_dry_monitor_active())
-        {
+        if a.licks.in_lick_mode() {
             return;
         }
         let pos = a.pb().position_s;
         let playing = a.pb().playing;
         a.run_setup_transition(|ss, cat| ss.on_playhead_tick(cat, pos, playing, force))
     };
-    if let Some(target) = plan.midi_switch {
-        refresh_scene_btns(&app.borrow());
-        send_target(target);
-    }
+    execute_scene_plan(app, plan);
 }
 
 fn snap_tab_clock(a: &mut App, pos: Option<f64>) {

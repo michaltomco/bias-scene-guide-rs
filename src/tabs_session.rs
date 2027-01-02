@@ -919,26 +919,10 @@ impl TabsSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tab_timing::SyncAnchor;
-    use std::fs::{self, File};
+pub(crate) fn write_minimal_gp_fixture(path: &std::path::Path) {
+    use std::fs::File;
     use std::io::Write;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn tmp_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "maple-tabs-session-{}-{nanos}-{name}",
-            std::process::id()
-        ))
-    }
-
-    fn write_minimal_gp_fixture(path: &std::path::Path) {
-        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <GPIF>
   <MasterTrack>
     <Tracks>0 1</Tracks>
@@ -980,13 +964,31 @@ mod tests {
   </Rhythms>
   <Notes></Notes>
 </GPIF>"#;
-        let file = File::create(path).expect("create gp zip");
-        let mut zip = zip::ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default();
-        zip.start_file("Content/score.gpif", opts)
-            .expect("start gpif");
-        zip.write_all(xml.as_bytes()).expect("write gpif");
-        zip.finish().expect("finish zip");
+    let file = File::create(path).expect("create gp zip");
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.start_file("Content/score.gpif", opts)
+        .expect("start gpif");
+    zip.write_all(xml.as_bytes()).expect("write gpif");
+    zip.finish().expect("finish zip");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tab_timing::SyncAnchor;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn tmp_path(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "maple-tabs-session-{}-{nanos}-{name}",
+            std::process::id()
+        ))
     }
 
     fn mk_part(index: usize, name: &str) -> TabPart {
